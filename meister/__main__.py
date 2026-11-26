@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from .bridge import *
+from .bridge import __python__
 
 
 def main_codon(argv):
@@ -13,12 +13,13 @@ def main_codon(argv):
         tokenize_main(argv[1])
     elif mode == "scope":
         from . import ast, parser
-        from .passes.scope import ScopeCache
+        # from .passes.scope import ScopeCache
 
         try:
             node = parser.parse(file=argv[1])
             assert isinstance(node, ast.Stmt)
-            scoped = ScopeCache().scope(cast(ast.Stmt, node))
+            scoped = node
+            # scoped = ScopeCache().scope(cast(ast.Stmt, node))
             print(ast.dump(scoped, indent=2, include_attributes=True))
         except parser.pegen.CodonSyntaxError as error:
             print(f"{error.location}: {error.message}")

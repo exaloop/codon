@@ -82,6 +82,11 @@ class Node:
 
     _creation_context = ContextVar("ast_creation_context", default=None)
 
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_Node"):
+            return visitor.visit_Node(self)
+        return visitor.generic_visit(self)
+
     @staticmethod
     @contextmanager
     def creation_context(ctx):
@@ -261,6 +266,11 @@ class Expr(Node):
     """
     A Codon AST expression.
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_Expr"):
+            return visitor.visit_Expr(self)
+        return visitor.generic_visit(self)
+
 
     # Type of the expression.
     type: types.Type | None = None
@@ -303,6 +313,11 @@ class Expr(Node):
 @dataclass(init=False)
 class Param(Node):
     """Function signature parameter helper node (name: type = defaultValue)."""
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_Param"):
+            return visitor.visit_Param(self)
+        return visitor.generic_visit(self)
+
 
     class Status(Enum):
         Value = 0
@@ -362,12 +377,22 @@ class Param(Node):
 
 @dataclass(init=False)
 class NoneExpr(Expr):
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_NoneExpr"):
+            return visitor.visit_NoneExpr(self)
+        return visitor.generic_visit(self)
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
 
 @dataclass(init=False)
 class BoolExpr(Expr):
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_BoolExpr"):
+            return visitor.visit_BoolExpr(self)
+        return visitor.generic_visit(self)
+
     value: bool = False
 
     def __init__(self, value: bool = False, **kwargs):
@@ -383,6 +408,11 @@ class IntExpr(Expr):
     @li 13u
     @li 000_010b
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_IntExpr"):
+            return visitor.visit_IntExpr(self)
+        return visitor.generic_visit(self)
+
 
     # Expression value is stored as a string that is parsed during typechecking.
     value: str = ""
@@ -448,6 +478,11 @@ class FloatExpr(Expr):
     @li 13.15z
     @li e-12
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_FloatExpr"):
+            return visitor.visit_FloatExpr(self)
+        return visitor.generic_visit(self)
+
 
     # Expression value is stored as a string that is parsed during typechecking.
     value: str = ""
@@ -500,6 +535,11 @@ class StringExpr(Expr):
     @li s'ACGT'
     @li "fff"
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_StringExpr"):
+            return visitor.visit_StringExpr(self)
+        return visitor.generic_visit(self)
+
 
     @dataclass
     class FormatSpec:
@@ -510,6 +550,11 @@ class StringExpr(Expr):
     @dataclass(init=False)
     class String(Node):
         """Vector of {value, prefix} strings."""
+        def accept(self, visitor):
+            if hasattr(visitor, "visit_String"):
+                return visitor.visit_String(self)
+            return visitor.generic_visit(self)
+
 
         value: str = ""
         prefix: str = ""
@@ -565,6 +610,11 @@ class IdExpr(Expr):
     """
     Identifier expression (value).
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_IdExpr"):
+            return visitor.visit_IdExpr(self)
+        return visitor.generic_visit(self)
+
 
     value: str = ""
 
@@ -579,6 +629,11 @@ class StarExpr(Expr):
     Star (unpacking) expression (*what).
     @li *args
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_StarExpr"):
+            return visitor.visit_StarExpr(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
 
@@ -593,6 +648,11 @@ class KeywordStarExpr(Expr):
     KeywordStar (unpacking) expression (**what).
     @li **kwargs
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_KeywordStarExpr"):
+            return visitor.visit_KeywordStarExpr(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
 
@@ -607,6 +667,11 @@ class TupleExpr(Expr, ItemIterator):
     Tuple expression ((items...)).
     @li (1, a)
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_TupleExpr"):
+            return visitor.visit_TupleExpr(self)
+        return visitor.generic_visit(self)
+
 
     items: List[Expr]
 
@@ -621,6 +686,11 @@ class ListExpr(TupleExpr):
     List expression ([items...]).
     @li [1, 2]
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ListExpr"):
+            return visitor.visit_ListExpr(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -632,6 +702,11 @@ class SetExpr(TupleExpr):
     Set expression ({items...}).
     @li {1, 2}
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_SetExpr"):
+            return visitor.visit_SetExpr(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -644,6 +719,11 @@ class DictExpr(TupleExpr):
     Each (key, value) pair is stored as a TupleExpr.
     @li {'s': 1, 't': 2}
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_DictExpr"):
+            return visitor.visit_DictExpr(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -663,6 +743,11 @@ class GeneratorExpr(Expr):
     @li [i for i in j]
     @li (f + 1 for j in k if j for f in j)
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_GeneratorExpr"):
+            return visitor.visit_GeneratorExpr(self)
+        return visitor.generic_visit(self)
+
 
     class Kind(Enum):
         Generator = 0
@@ -736,6 +821,11 @@ class IfExpr(Expr):
     Conditional expression [cond if ifexpr else elsexpr].
     @li 1 if a else 2
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_IfExpr"):
+            return visitor.visit_IfExpr(self)
+        return visitor.generic_visit(self)
+
 
     cond: Expr
     ifexpr: Expr
@@ -754,6 +844,11 @@ class UnaryExpr(Expr):
     Unary expression [op expr].
     @li -56
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_UnaryExpr"):
+            return visitor.visit_UnaryExpr(self)
+        return visitor.generic_visit(self)
+
 
     op: str
     expr: Expr
@@ -771,6 +866,11 @@ class BinaryExpr(Expr):
     @li 1 + 2
     @li 3 or 4
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_BinaryExpr"):
+            return visitor.visit_BinaryExpr(self)
+        return visitor.generic_visit(self)
+
 
     lexpr: Expr
     op: str = ""
@@ -792,6 +892,11 @@ class ChainBinaryExpr(Expr):
     Chained binary expression.
     @li 1 <= x <= 2
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ChainBinaryExpr"):
+            return visitor.visit_ChainBinaryExpr(self)
+        return visitor.generic_visit(self)
+
 
     exprs: List[tuple[str, Expr]]
 
@@ -807,9 +912,19 @@ class PipeExpr(Expr, ItemIterator):
     op is either "" (only the first item), "|>" or "||>".
     @li a |> b ||> c
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_PipeExpr"):
+            return visitor.visit_PipeExpr(self)
+        return visitor.generic_visit(self)
+
 
     @dataclass(init=False)
     class Pipe(Node):
+        def accept(self, visitor):
+            if hasattr(visitor, "visit_Pipe"):
+                return visitor.visit_Pipe(self)
+            return visitor.generic_visit(self)
+
         op: str = ""
         expr: Expr
 
@@ -845,6 +960,11 @@ class IndexExpr(Expr):
     Index expression (expr[index]).
     @li a[5]
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_IndexExpr"):
+            return visitor.visit_IndexExpr(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
     index: Expr
@@ -861,9 +981,19 @@ class CallExpr(Expr, ItemIterator):
     Call expression (expr((name=value)...)).
     @li a(1, b=2)
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_CallExpr"):
+            return visitor.visit_CallExpr(self)
+        return visitor.generic_visit(self)
+
 
     @dataclass(init=False)
     class Arg(Node):
+        def accept(self, visitor):
+            if hasattr(visitor, "visit_Arg"):
+                return visitor.visit_Arg(self)
+            return visitor.generic_visit(self)
+
         name: str = ""
         value: Expr
 
@@ -910,6 +1040,11 @@ class DotExpr(Expr):
     Dot (access) expression (expr.member).
     @li a.b
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_DotExpr"):
+            return visitor.visit_DotExpr(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
     member: str = ""
@@ -928,6 +1063,11 @@ class SliceExpr(Expr):
     @li s::-1
     @li :::
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_SliceExpr"):
+            return visitor.visit_SliceExpr(self)
+        return visitor.generic_visit(self)
+
 
     # Any of these can be nullptr to account for partial slices.
     start: Expr | None = None
@@ -953,6 +1093,11 @@ class EllipsisExpr(Expr):
     Ellipsis expression.
     @li ...
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_EllipsisExpr"):
+            return visitor.visit_EllipsisExpr(self)
+        return visitor.generic_visit(self)
+
 
     class Kind(Enum):
         Pipe = 0
@@ -981,6 +1126,11 @@ class LambdaExpr(Expr, ItemIterator):
     Lambda expression (lambda (vars)...: expr).
     @li lambda a, b: a + b
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_LambdaExpr"):
+            return visitor.visit_LambdaExpr(self)
+        return visitor.generic_visit(self)
+
 
     items: List[Param]
     expr: Expr
@@ -997,6 +1147,11 @@ class YieldExpr(Expr):
     Yield (send to generator) expression.
     @li (yield)
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_YieldExpr"):
+            return visitor.visit_YieldExpr(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1008,6 +1163,11 @@ class AwaitExpr(Expr):
     Await expression (await expr).
     @li await a
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_AwaitExpr"):
+            return visitor.visit_AwaitExpr(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
     # True if a statement was transformed during type-checking stage
@@ -1026,6 +1186,11 @@ class AssignExpr(Expr):
     Assignment (walrus) expression (var := expr).
     @li a := 5 + 3
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_AssignExpr"):
+            return visitor.visit_AssignExpr(self)
+        return visitor.generic_visit(self)
+
 
     var: Expr
     expr: Expr
@@ -1043,6 +1208,11 @@ class RangeExpr(Expr):
     Used only in match-case statements.
     @li 1 ... 2
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_RangeExpr"):
+            return visitor.visit_RangeExpr(self)
+        return visitor.generic_visit(self)
+
 
     start: Expr
     stop: Expr
@@ -1064,6 +1234,11 @@ class StmtExpr(Expr, ItemIterator):
     @li (a = 1; b = 2; a + b)
     """
 
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_StmtExpr"):
+            return visitor.visit_StmtExpr(self)
+        return visitor.generic_visit(self)
+
     items: List[Stmt]
     expr: Expr
 
@@ -1082,6 +1257,11 @@ class InstantiateExpr(Expr, ItemIterator):
     Static tuple indexing expression (expr[index]).
     @li (1, 2, 3)[2]
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_InstantiateExpr"):
+            return visitor.visit_InstantiateExpr(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
     items: List[Expr]
@@ -1097,6 +1277,11 @@ class Stmt(Node):
     """
     A Codon AST statement.
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_Stmt"):
+            return visitor.visit_Stmt(self)
+        return visitor.generic_visit(self)
+
 
     # Flag that indicates if all types in a statement are inferred
     # (i.e. if a type-checking procedure was successful).
@@ -1120,6 +1305,11 @@ class SuiteStmt(Stmt, ItemIterator):
     Suite (block of statements) statement (stmt...).
     @li a = 5; foo(1)
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_SuiteStmt"):
+            return visitor.visit_SuiteStmt(self)
+        return visitor.generic_visit(self)
+
 
     items: List[Stmt]
 
@@ -1168,6 +1358,11 @@ class BreakStmt(Stmt):
     Break statement.
     @li break
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_BreakStmt"):
+            return visitor.visit_BreakStmt(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1179,6 +1374,11 @@ class ContinueStmt(Stmt):
     Continue statement.
     @li continue
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ContinueStmt"):
+            return visitor.visit_ContinueStmt(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1190,6 +1390,11 @@ class ExprStmt(Stmt):
     Expression statement (expr).
     @li 3 + foo()
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ExprStmt"):
+            return visitor.visit_ExprStmt(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
 
@@ -1206,6 +1411,11 @@ class AssignStmt(Stmt):
     @li a: Optional[int] = 5
     @li a, b, c = 5, *z
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_AssignStmt"):
+            return visitor.visit_AssignStmt(self)
+        return visitor.generic_visit(self)
+
 
     class Mode(Enum):
         Assign = 0
@@ -1261,6 +1471,11 @@ class DelStmt(ExprStmt):
     @li del a
     @li del a[5]
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_DelStmt"):
+            return visitor.visit_DelStmt(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1272,6 +1487,11 @@ class PrintStmt(Stmt):
     Print statement (print expr).
     @li print a, b
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_PrintStmt"):
+            return visitor.visit_PrintStmt(self)
+        return visitor.generic_visit(self)
+
 
     items: List[Expr]
     # True if there is a dangling comma after print: print a,
@@ -1293,6 +1513,11 @@ class ReturnStmt(ExprStmt):
     @li return
     @li return a
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ReturnStmt"):
+            return visitor.visit_ReturnStmt(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         kwargs.setdefault("expr", None)
@@ -1306,6 +1531,11 @@ class YieldStmt(ExprStmt):
     @li yield
     @li yield a
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_YieldStmt"):
+            return visitor.visit_YieldStmt(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         kwargs.setdefault("expr", None)
@@ -1319,6 +1549,11 @@ class AssertStmt(Stmt):
     @li assert a
     @li assert a, "Message"
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_AssertStmt"):
+            return visitor.visit_AssertStmt(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr
     message: Expr | None = None
@@ -1337,6 +1572,11 @@ class WhileStmt(Stmt):
     @li while True: break
     else: print
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_WhileStmt"):
+            return visitor.visit_WhileStmt(self)
+        return visitor.generic_visit(self)
+
 
     cond: Expr
     suite: SuiteStmt
@@ -1368,6 +1608,11 @@ class ForStmt(Stmt):
     @li for i in j: break
     else: print
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ForStmt"):
+            return visitor.visit_ForStmt(self)
+        return visitor.generic_visit(self)
+
 
     var: Expr
     iter: Expr
@@ -1417,6 +1662,11 @@ class IfStmt(Stmt):
     elif b: bar()
     else: baz()
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_IfStmt"):
+            return visitor.visit_IfStmt(self)
+        return visitor.generic_visit(self)
+
 
     cond: Expr
     if_suite: SuiteStmt
@@ -1439,9 +1689,19 @@ class MatchStmt(Stmt, ItemIterator):
     case 1: print
     case _: pass
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_MatchStmt"):
+            return visitor.visit_MatchStmt(self)
+        return visitor.generic_visit(self)
+
 
     @dataclass(init=False)
     class Case(Node):
+        def accept(self, visitor):
+            if hasattr(visitor, "visit_Case"):
+                return visitor.visit_Case(self)
+            return visitor.generic_visit(self)
+
         pattern: Expr
         guard: Expr | None = None
         suite: SuiteStmt
@@ -1483,6 +1743,11 @@ class ImportStmt(Stmt):
     @li from python.numpy import array
     @li from python import numpy.array(int) -> int as na
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ImportStmt"):
+            return visitor.visit_ImportStmt(self)
+        return visitor.generic_visit(self)
+
 
     what: Expr | None = None
     from_expr: Expr | None = None
@@ -1554,9 +1819,19 @@ class TryStmt(Stmt, ItemIterator):
     except: pass
     finally: print
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_TryStmt"):
+            return visitor.visit_TryStmt(self)
+        return visitor.generic_visit(self)
+
 
     @dataclass(init=False)
     class Except(Stmt):
+        def accept(self, visitor):
+            if hasattr(visitor, "visit_Except"):
+                return visitor.visit_Except(self)
+            return visitor.generic_visit(self)
+
         # empty string if an except is unnamed.
         var: str = ""
         exc: Expr | None
@@ -1600,6 +1875,11 @@ class ThrowStmt(Stmt):
     Throw statement (raise expr).
     @li: raise a
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ThrowStmt"):
+            return visitor.visit_ThrowStmt(self)
+        return visitor.generic_visit(self)
+
 
     expr: Expr | None = None
     from_expr: Expr | None = None
@@ -1626,6 +1906,11 @@ class GlobalStmt(Stmt):
     Global variable statement (global var).
     @li: global a
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_GlobalStmt"):
+            return visitor.visit_GlobalStmt(self)
+        return visitor.generic_visit(self)
+
 
     var: str = ""
     non_local: bool = False
@@ -1643,6 +1928,11 @@ class FunctionStmt(Stmt, ItemIterator):
     @li: @decorator
     def foo[T=int, U: int](a, b: int = 0) -> list[T]: pass
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_FunctionStmt"):
+            return visitor.visit_FunctionStmt(self)
+        return visitor.generic_visit(self)
+
 
     @dataclass(init=False)
     class CallLayout:
@@ -1875,6 +2165,11 @@ class ClassStmt(Stmt, ItemIterator):
     m: T
     def __new__() -> F[T]: ...
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_ClassStmt"):
+            return visitor.visit_ClassStmt(self)
+        return visitor.generic_visit(self)
+
 
     name: str = ""
     items: List[Param]
@@ -2039,6 +2334,11 @@ class YieldFromStmt(ExprStmt):
     Yield-from statement (yield from expr).
     @li: yield from it
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_YieldFromStmt"):
+            return visitor.visit_YieldFromStmt(self)
+        return visitor.generic_visit(self)
+
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -2050,6 +2350,11 @@ class WithStmt(Stmt):
     With statement (with (item as var)...: suite).
     @li: with foo(), bar() as b: pass
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_WithStmt"):
+            return visitor.visit_WithStmt(self)
+        return visitor.generic_visit(self)
+
 
     items: List[Expr]
     # empty string if a corresponding item is unnamed
@@ -2079,6 +2384,11 @@ class CustomStmt(Stmt):
     Custom block statement (foo: ...).
     @li: pt_tree: pass
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_CustomStmt"):
+            return visitor.visit_CustomStmt(self)
+        return visitor.generic_visit(self)
+
 
     keyword: str = ""
     expr: Expr | None = None
@@ -2099,6 +2409,11 @@ class CustomStmt(Stmt):
 
 @dataclass(init=False)
 class DirectiveStmt(Stmt):
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_DirectiveStmt"):
+            return visitor.visit_DirectiveStmt(self)
+        return visitor.generic_visit(self)
+
     key: str = ""
     value: str = ""
 
@@ -2116,6 +2431,11 @@ class AssignMemberStmt(Stmt):
     Member assignment statement (lhs.member = rhs).
     @li: a.x = b
     """
+
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_AssignMemberStmt"):
+            return visitor.visit_AssignMemberStmt(self)
+        return visitor.generic_visit(self)
 
     lhs: Expr
     member: str
@@ -2143,6 +2463,11 @@ class CommentStmt(Stmt):
     Comment statement (# comment).
     Currently used only for pretty-printing.
     """
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_CommentStmt"):
+            return visitor.visit_CommentStmt(self)
+        return visitor.generic_visit(self)
+
 
     comment: str = ""
 
@@ -2468,10 +2793,7 @@ def iter_child_nodes(node) -> Iterator[Node]:
 class NodeVisitor:
     def visit(self, node):
         """Visit a node."""
-
-        method = "visit_" + node.__class__.__name__
-        visitor = getattr(self, method, self.generic_visit)
-        return visitor(node)
+        return node.accept(self)
 
     def generic_visit(self, node):
         """

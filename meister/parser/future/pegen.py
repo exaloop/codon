@@ -1,9 +1,7 @@
-from ..bridge import *
-from . import ast
-from . import tokenize
-
 import os
 
+from ..bridge import *
+from . import ast, tokenize
 
 ### File: pegen/{parser,grammar,tokenizer}.py
 
@@ -52,6 +50,7 @@ def shorttok(tok: tokenize.TokenInfo) -> str:
     return f"{formatted:<25.25}"
 
 
+@dataclass(init=False, eq=False, repr=False)
 class Tokenizer:
     """Caching wrapper for the tokenize module.
 
@@ -345,6 +344,7 @@ def memoize_left_rec(method):
     return memoize_left_rec_wrapper
 
 
+@dataclass(init=False, eq=False, repr=False)
 class BaseParser:
     """Parsing base class."""
 
@@ -501,7 +501,8 @@ class BaseParser:
 
 
 def simple_parser_main(parser_class, argv):
-    import time, sys
+    import sys
+    import time
 
     argparser = argparse.ArgumentParser()
     argparser.add_argument(
@@ -577,10 +578,12 @@ def simple_parser_main(parser_class, argv):
         ## print_memstats()
 
 
+@dataclass(init=False, eq=False, repr=False)
 class CodonIndentationError(Exception):
     def __init__(self, message: str = ""):
         super().__init__(message)
 
+@dataclass(init=False, eq=False, repr=False)
 class CodonSyntaxError(SyntaxError):
     location: Tuple[str, int, int, str, int, int]
     def __init__(self, message: str = "", location = ("", 0, 0, "", 0, 0)):
@@ -626,12 +629,14 @@ def parse_string(
     return parser.parse(mode if mode == "eval" else "file")
 
 
+@dataclass(init=False, eq=False, repr=False)
 class Target:
     FOR_TARGETS = 1
     STAR_TARGETS = 2
     DEL_TARGETS = 3
 
 
+@dataclass(init=False, eq=False, repr=False)
 class Parser(BaseParser):
     #: Name of the source file, used in error reports
     filename: str

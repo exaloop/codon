@@ -161,6 +161,7 @@ class Tokenizer:
     _index: int
     _verbose: bool
     _lines: Dict[int, str]
+    _comments: Dict[int, tokenize.TokenInfo]
     _path: str
 
     def __init__(

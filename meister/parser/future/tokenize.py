@@ -2,6 +2,7 @@
 
 from ..bridge import *
 
+@dataclass(init=False, eq=False, repr=False)
 class Tokens:
     ENDMARKER = 0
     NAME = 1
@@ -164,6 +165,7 @@ class Tokens:
         return Tokens.tok_name[token]
 
 
+@dataclass(init=False, eq=False, repr=False)
 class TokenInfo:
     type: int
     string: str
@@ -200,6 +202,7 @@ class TokenInfo:
             return self.type
 
 
+@dataclass(init=False, eq=False, repr=False)
 class TokenPatterns:
     specials: Dict[str, List[str]]
     single_quoted: Set[str]
@@ -476,6 +479,7 @@ class TokenPatterns:
         self.prev_token = None
 
 
+@dataclass(init=False, eq=False, repr=False)
 class TokenError(Exception):
     args: Tuple[str, Tuple[int, int]]
 
@@ -484,6 +488,7 @@ class TokenError(Exception):
         self.args = args
 
 
+@dataclass(init=False, eq=False, repr=False)
 class IndentationError(Exception):
     args: Tuple[str, Tuple[str, int, int, str]]
 
@@ -492,6 +497,7 @@ class IndentationError(Exception):
         self.args = args
 
 
+@dataclass(init=False, eq=False, repr=False)
 class StopTokenizing(Exception):
     def __init__(self, message: str = ""):
         super().__init__(message)

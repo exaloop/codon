@@ -29,20 +29,20 @@ class AST:
     attrs: Optional[Dict[int, Attribute]]
 
     @abstractmethod
-    def __init__(
-        self, lineno=0, col_offset=0, end_lineno=0, end_col_offset=0, **kwargs
-    ):
+    def __init__(self, lineno=0, col_offset=0, end_lineno=0, end_col_offset=0, **kwargs):
         self.loc = AST.SrcInfo(lineno, col_offset, end_lineno, end_col_offset)
         self.flags = None
         self.attrs = None
 
     def __str__(self):
         return dump(self)
+
     def __repr__(self):
         return self.__str__()
 
     def has(self, flag: int):
         return (self.flags and flag in self.flags) or (self.attrs and flag in self.attrs)
+
     def set(self, flag: int, attr: Optional[Attribute] = None):
         if not attr:
             if not self.flags:
@@ -56,12 +56,15 @@ class AST:
     @property
     def lineno(self):
         return self.loc.lineno
+
     @property
     def col_offset(self):
         return self.loc.col_offset
+
     @property
     def end_lineno(self):
         return self.loc.end_lineno
+
     @property
     def end_col_offset(self):
         return self.loc.end_col_offset
@@ -204,14 +207,12 @@ class FormattedValue(BaseExpression):  ## OLD: StringExpr.String
         return visitor.visit_FormattedValue(self)
 
 
-class JoinedStr(BaseExpression):   ## OLD: StringExpr
+class JoinedStr(BaseExpression):  ## OLD: StringExpr
     values: list[BaseExpression]  # FormattedValue | Constant
 
     def __init__(self, values=None, **kwargs):
         super().__init__(**kwargs)
-        self.values = (
-            [cast(BaseExpression, i) for i in values] if values is not None else []
-        )
+        self.values = [cast(BaseExpression, i) for i in values] if values is not None else []
 
     def accept(self, visitor):
         return visitor.visit_JoinedStr(self)
@@ -267,14 +268,8 @@ class DictEx(BaseExpression):
 
     def __init__(self, keys=None, values=None, **kwargs):
         super().__init__(**kwargs)
-        self.keys = (
-            [cast(Optional[BaseExpression], i) for i in keys]
-            if keys is not None
-            else []
-        )
-        self.values = (
-            [cast(BaseExpression, i) for i in values] if values is not None else []
-        )
+        self.keys = [cast(Optional[BaseExpression], i) for i in keys] if keys is not None else []
+        self.values = [cast(BaseExpression, i) for i in values] if values is not None else []
 
     def accept(self, visitor):
         return visitor.visit_DictEx(self)
@@ -355,9 +350,7 @@ class BinOp(BaseExpression):
     def __init__(self, op: int, values=None, **kwargs):
         super().__init__(**kwargs)
         self.op = op
-        self.values = (
-            [cast(BaseExpression, i) for i in values] if values is not None else []
-        )
+        self.values = [cast(BaseExpression, i) for i in values] if values is not None else []
 
     def accept(self, visitor):
         return visitor.visit_BinOp(self)
@@ -393,9 +386,7 @@ class BoolOp(BaseExpression):
     def __init__(self, op: int, values=None, **kwargs):
         super().__init__(**kwargs)
         self.op = op
-        self.values = (
-            [cast(BaseExpression, i) for i in values] if values is not None else []
-        )
+        self.values = [cast(BaseExpression, i) for i in values] if values is not None else []
 
     def accept(self, visitor):
         return visitor.visit_BoolOp(self)
@@ -424,9 +415,7 @@ class Compare(BaseExpression):
         self.left = left
         self.ops = ops if ops is not None else []
         self.comparators = (
-            [cast(BaseExpression, i) for i in comparators]
-            if comparators is not None
-            else []
+            [cast(BaseExpression, i) for i in comparators] if comparators is not None else []
         )
 
     def accept(self, visitor):
@@ -652,9 +641,7 @@ class Assign(BaseStatement):
 
     def __init__(self, targets, value: Optional[BaseExpression] = None, **kwargs):
         super().__init__(**kwargs)
-        self.targets = (
-            [cast(BaseExpression, i) for i in targets] if targets is not None else []
-        )
+        self.targets = [cast(BaseExpression, i) for i in targets] if targets is not None else []
         self.value = value
 
     def accept(self, visitor):
@@ -667,7 +654,14 @@ class AnnAssign(BaseStatement):
     value: Optional[BaseExpression]
     simple: bool
 
-    def __init__(self, target, annotation: Optional[BaseExpression] = None, value: Optional[BaseExpression] = None, simple=False, **kwargs):
+    def __init__(
+        self,
+        target,
+        annotation: Optional[BaseExpression] = None,
+        value: Optional[BaseExpression] = None,
+        simple=False,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.target = target
         self.annotation = annotation
@@ -724,9 +718,7 @@ class Delete(BaseStatement):
 
     def __init__(self, targets=None, **kwargs):
         super().__init__(**kwargs)
-        self.targets = (
-            [cast(BaseExpression, i) for i in targets] if targets is not None else []
-        )
+        self.targets = [cast(BaseExpression, i) for i in targets] if targets is not None else []
 
     def accept(self, visitor):
         return visitor.visit_Delete(self)
@@ -750,9 +742,9 @@ class Alias(AST):
         self,
         name="",
         asname: Optional[str] = None,
-        params = None,
+        params=None,
         ret: Optional[BaseExpression] = None,
-        **kwargs
+        **kwargs,
     ):
         super().__init__(**kwargs)
         self.name = name
@@ -802,9 +794,7 @@ class If(BaseStatement):
         super().__init__(**kwargs)
         self.test = test
         self.body = [cast(BaseStatement, i) for i in body] if body is not None else []
-        self.orelse = (
-            [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
-        )
+        self.orelse = [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
 
     def accept(self, visitor):
         return visitor.visit_If(self)
@@ -822,13 +812,9 @@ class For(BaseStatement):
         self.target = target
         self.iter = iter
         self.body = [cast(BaseStatement, i) for i in body] if body is not None else []
-        self.orelse = (
-            [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
-        )
+        self.orelse = [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
         self.decorator_list = (
-            [cast(BaseExpression, i) for i in decorator_list]
-            if decorator_list is not None
-            else []
+            [cast(BaseExpression, i) for i in decorator_list] if decorator_list is not None else []
         )
 
     def accept(self, visitor):
@@ -844,9 +830,7 @@ class While(BaseStatement):
         super().__init__(**kwargs)
         self.test = test
         self.body = [cast(BaseStatement, i) for i in body] if body is not None else []
-        self.orelse = (
-            [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
-        )
+        self.orelse = [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
 
     def accept(self, visitor):
         return visitor.visit_While(self)
@@ -899,9 +883,7 @@ class Try(BaseStatement):
         super().__init__(**kwargs)
         self.body = [cast(BaseStatement, i) for i in body] if body is not None else []
         self.handlers = handlers if handlers is not None else []
-        self.orelse = (
-            [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
-        )
+        self.orelse = [cast(BaseStatement, i) for i in orelse] if orelse is not None else []
         self.finalbody = (
             [cast(BaseStatement, i) for i in finalbody] if finalbody is not None else []
         )
@@ -914,9 +896,7 @@ class WithItem(AST):
     context_expr: BaseExpression
     optional_vars: Optional[BaseExpression]
 
-    def __init__(
-        self, context_expr, optional_vars: Optional[BaseExpression] = None, **kwargs
-    ):
+    def __init__(self, context_expr, optional_vars: Optional[BaseExpression] = None, **kwargs):
         super().__init__(**kwargs)
         self.context_expr = context_expr
         self.optional_vars = optional_vars
@@ -976,9 +956,7 @@ class MatchSequence(MatchPattern):
 
     def __init__(self, patterns=None, **kwargs):
         super().__init__(**kwargs)
-        self.patterns = (
-            [cast(MatchPattern, i) for i in patterns] if patterns is not None else []
-        )
+        self.patterns = [cast(MatchPattern, i) for i in patterns] if patterns is not None else []
 
     def accept(self, visitor):
         return visitor.visit_MatchSequence(self)
@@ -1003,9 +981,7 @@ class MatchMapping(MatchPattern):
     def __init__(self, keys=None, patterns=None, rest: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
         self.keys = [cast(BaseExpression, i) for i in keys] if keys is not None else []
-        self.patterns = (
-            [cast(MatchPattern, i) for i in patterns] if patterns is not None else []
-        )
+        self.patterns = [cast(MatchPattern, i) for i in patterns] if patterns is not None else []
         self.rest = rest
 
     def accept(self, visitor):
@@ -1021,14 +997,10 @@ class MatchClass(MatchPattern):
     def __init__(self, cls, patterns=None, kwd_attrs=None, kwd_patterns=None, **kwargs):
         super().__init__(**kwargs)
         self.cls = cls
-        self.patterns = (
-            [cast(MatchPattern, i) for i in patterns] if patterns is not None else []
-        )
+        self.patterns = [cast(MatchPattern, i) for i in patterns] if patterns is not None else []
         self.kwd_attrs = kwd_attrs if kwd_attrs is not None else []
         self.kwd_patterns = (
-            [cast(MatchPattern, i) for i in kwd_patterns]
-            if kwd_patterns is not None
-            else []
+            [cast(MatchPattern, i) for i in kwd_patterns] if kwd_patterns is not None else []
         )
 
     def accept(self, visitor):
@@ -1058,9 +1030,7 @@ class MatchOr(MatchPattern):
 
     def __init__(self, pattern=None, **kwargs):
         super().__init__(**kwargs)
-        self.pattern = (
-            [cast(MatchPattern, i) for i in pattern] if pattern is not None else []
-        )
+        self.pattern = [cast(MatchPattern, i) for i in pattern] if pattern is not None else []
 
     def accept(self, visitor):
         return visitor.visit_MatchOr(self)
@@ -1071,9 +1041,7 @@ class MatchCase(AST):
     guard: Optional[BaseExpression]
     body: list[BaseStatement]
 
-    def __init__(
-        self, pattern, guard: Optional[BaseExpression] = None, body=None, **kwargs
-    ):
+    def __init__(self, pattern, guard: Optional[BaseExpression] = None, body=None, **kwargs):
         super().__init__(**kwargs)
         self.pattern = pattern
         self.guard = guard
@@ -1177,11 +1145,7 @@ class Arguments(AST):
             else []
         )
         self.kwarg = kwarg
-        self.defaults = (
-            [cast(BaseExpression, i) for i in defaults]
-            if defaults is not None
-            else []
-        )
+        self.defaults = [cast(BaseExpression, i) for i in defaults] if defaults is not None else []
         self.types = types if types is not None else []
         self.type_defaults = (
             [cast(Optional[BaseExpression], i) for i in type_defaults]
@@ -1220,9 +1184,7 @@ class FunctionDef(BaseStatement):
         self.body = [cast(BaseStatement, i) for i in body] if body is not None else []
         self.returns = returns
         self.decorator_list = (
-            [cast(BaseExpression, i) for i in decorator_list]
-            if decorator_list is not None
-            else []
+            [cast(BaseExpression, i) for i in decorator_list] if decorator_list is not None else []
         )
         self.type_params = type_params if type_params is not None else []
 
@@ -1318,15 +1280,11 @@ class ClassDef(BaseStatement):
     ):
         super().__init__(**kwargs)
         self.name = name
-        self.bases = (
-            [cast(BaseExpression, i) for i in bases] if bases is not None else []
-        )
+        self.bases = [cast(BaseExpression, i) for i in bases] if bases is not None else []
         self.keywords = keywords if keywords is not None else []
         self.body = [cast(BaseStatement, i) for i in body] if body is not None else []
         self.decorator_list = (
-            [cast(BaseExpression, i) for i in decorator_list]
-            if decorator_list is not None
-            else []
+            [cast(BaseExpression, i) for i in decorator_list] if decorator_list is not None else []
         )
         self.type_params = type_params if type_params is not None else []
 
@@ -1345,9 +1303,7 @@ class AsyncFunctionDef(FunctionDef):
         decorator_list=None,
         **kwargs,
     ):
-        super().__init__(
-            name, args, body, returns, type_params, decorator_list, **kwargs
-        )
+        super().__init__(name, args, body, returns, type_params, decorator_list, **kwargs)
 
     def accept(self, visitor):
         return visitor.visit_AsyncFunctionDef(self)
@@ -1364,9 +1320,7 @@ class LLVMFunctionDef(FunctionDef):
         decorator_list=None,
         **kwargs,
     ):
-        super().__init__(
-            name, args, body, returns, type_params, decorator_list, **kwargs
-        )
+        super().__init__(name, args, body, returns, type_params, decorator_list, **kwargs)
 
     def accept(self, visitor):
         return visitor.visit_LLVMFunctionDef(self)
@@ -1529,7 +1483,7 @@ def dump(
             args = []
             allsimple = True
             for name, value in Codon.any_members(node):
-                if name in ['attrs', 'loc']:
+                if name in ["attrs", "loc"]:
                     continue
                 value, simple = _format(value, level)
                 allsimple = allsimple and simple
@@ -1553,7 +1507,10 @@ def dump(
             return f"{node}", True
         else:
             if Any.is_tuple(node):
-                return f"({prefix}{sep.join(_format(x, level)[0] for x in cast(List[Any], node))})", False
+                return (
+                    f"({prefix}{sep.join(_format(x, level)[0] for x in cast(List[Any], node))})",
+                    False,
+                )
             elif Any.is_list(node):
                 n = cast(List[Any], node)
                 if not n:
@@ -1625,11 +1582,14 @@ def iter_child_nodes(node) -> Generator[AST]:
     Yield all direct child nodes of *node*, that is, all fields that are nodes
     and all items of fields that are lists of nodes.
     """
+
     def _get_node(a: Any) -> Any:
         if Any.is_optional(a):
             o = cast(Optional[Any], a)
-            if o: return Codon.unwrap(o)
+            if o:
+                return Codon.unwrap(o)
         return a
+
     for _, field in iter_fields(node):
         f = _get_node(field)
         if isinstance(f, AST):
@@ -1639,6 +1599,7 @@ def iter_child_nodes(node) -> Generator[AST]:
                 i = _get_node(item)
                 if isinstance(i, AST):
                     yield i
+
 
 def walk(node: AST):
     """
@@ -1683,91 +1644,260 @@ class _NodeVisitor[T]:
     def visit(self, node) -> T:
         return node.accept(self)
 
-    def visit_AST(self, node): return self.generic_visit(node)
-    def visit_BaseExpression(self, node): return self.generic_visit(node)
-    def visit_BaseStatement(self, node): return self.generic_visit(node)
-    def visit_Module(self, node): return self.generic_visit(node)
-    def visit_Interactive(self, node): return self.generic_visit(node)
-    def visit_Constant(self, node): return self.generic_visit(node)
-    def visit_Bool(self, node): return self.generic_visit(node)
-    def visit_Str(self, node): return self.generic_visit(node)
-    def visit_Num(self, node): return self.generic_visit(node)
-    def visit_Ellipsis(self, node): return self.generic_visit(node)
-    def visit_NoneValue(self, node): return self.generic_visit(node)
-    def visit_FormattedValue(self, node): return self.generic_visit(node)
-    def visit_JoinedStr(self, node): return self.generic_visit(node)
-    def visit_ListEx(self, node): return self.generic_visit(node)
-    def visit_TupleEx(self, node): return self.generic_visit(node)
-    def visit_SetEx(self, node): return self.generic_visit(node)
-    def visit_DictEx(self, node): return self.generic_visit(node)
-    def visit_Name(self, node): return self.generic_visit(node)
-    def visit_Starred(self, node): return self.generic_visit(node)
-    def visit_UnaryOp(self, node): return self.generic_visit(node)
-    def visit_BinOp(self, node): return self.generic_visit(node)
-    def visit_PipeOp(self, node): return self.generic_visit(node)
-    def visit_BoolOp(self, node): return self.generic_visit(node)
-    def visit_Compare(self, node): return self.generic_visit(node)
-    def visit_Keyword(self, node): return self.generic_visit(node)
-    def visit_Attribute(self, node): return self.generic_visit(node)
-    def visit_Call(self, node): return self.generic_visit(node)
-    def visit_PartialCall(self, node): return self.generic_visit(node)
-    def visit_IfExp(self, node): return self.generic_visit(node)
-    def visit_NamedExpr(self, node): return self.generic_visit(node)
-    def visit_Subscript(self, node): return self.generic_visit(node)
-    def visit_Slice(self, node): return self.generic_visit(node)
-    def visit_Comprehension(self, node): return self.generic_visit(node)
-    def visit_ListComp(self, node): return self.generic_visit(node)
-    def visit_SetComp(self, node): return self.generic_visit(node)
-    def visit_GeneratorExp(self, node): return self.generic_visit(node)
-    def visit_DictComp(self, node): return self.generic_visit(node)
-    def visit_Expr(self, node): return self.generic_visit(node)
-    def visit_Assign(self, node): return self.generic_visit(node)
-    def visit_AnnAssign(self, node): return self.generic_visit(node)
-    def visit_AugAssign(self, node): return self.generic_visit(node)
-    def visit_Raise(self, node): return self.generic_visit(node)
-    def visit_Assert(self, node): return self.generic_visit(node)
-    def visit_Delete(self, node): return self.generic_visit(node)
-    def visit_Pass(self, node): return self.generic_visit(node)
-    def visit_Alias(self, node): return self.generic_visit(node)
-    def visit_Import(self, node): return self.generic_visit(node)
-    def visit_ImportFrom(self, node): return self.generic_visit(node)
-    def visit_If(self, node): return self.generic_visit(node)
-    def visit_For(self, node): return self.generic_visit(node)
-    def visit_While(self, node): return self.generic_visit(node)
-    def visit_Break(self, node): return self.generic_visit(node)
-    def visit_Continue(self, node): return self.generic_visit(node)
-    def visit_ExceptHandler(self, node): return self.generic_visit(node)
-    def visit_Try(self, node): return self.generic_visit(node)
-    def visit_WithItem(self, node): return self.generic_visit(node)
-    def visit_With(self, node): return self.generic_visit(node)
-    def visit_MatchPattern(self, node): return self.generic_visit(node)
-    def visit_MatchValue(self, node): return self.generic_visit(node)
-    def visit_MatchSingleton(self, node): return self.generic_visit(node)
-    def visit_MatchSequence(self, node): return self.generic_visit(node)
-    def visit_MatchStar(self, node): return self.generic_visit(node)
-    def visit_MatchMapping(self, node): return self.generic_visit(node)
-    def visit_MatchClass(self, node): return self.generic_visit(node)
-    def visit_MatchAs(self, node): return self.generic_visit(node)
-    def visit_MatchOr(self, node): return self.generic_visit(node)
-    def visit_MatchCase(self, node): return self.generic_visit(node)
-    def visit_Match(self, node): return self.generic_visit(node)
-    def visit_TypeVar(self, node): return self.generic_visit(node)
-    def visit_Arg(self, node): return self.generic_visit(node)
-    def visit_Arguments(self, node): return self.generic_visit(node)
-    def visit_FunctionDef(self, node): return self.generic_visit(node)
-    def visit_Lambda(self, node): return self.generic_visit(node)
-    def visit_Return(self, node): return self.generic_visit(node)
-    def visit_Yield(self, node): return self.generic_visit(node)
-    def visit_YieldFrom(self, node): return self.generic_visit(node)
-    def visit_Global(self, node): return self.generic_visit(node)
-    def visit_Nonlocal(self, node): return self.generic_visit(node)
-    def visit_ClassDef(self, node): return self.generic_visit(node)
-    def visit_AsyncFunctionDef(self, node): return self.generic_visit(node)
-    def visit_LLVMFunctionDef(self, node): return self.generic_visit(node)
-    def visit_Await(self, node): return self.generic_visit(node)
-    def visit_AsyncFor(self, node): return self.generic_visit(node)
-    def visit_AsyncWith(self, node): return self.generic_visit(node)
-    def visit_Custom(self, node): return self.generic_visit(node)
+    def visit_AST(self, node):
+        return self.generic_visit(node)
+
+    def visit_BaseExpression(self, node):
+        return self.generic_visit(node)
+
+    def visit_BaseStatement(self, node):
+        return self.generic_visit(node)
+
+    def visit_Module(self, node):
+        return self.generic_visit(node)
+
+    def visit_Interactive(self, node):
+        return self.generic_visit(node)
+
+    def visit_Constant(self, node):
+        return self.generic_visit(node)
+
+    def visit_Bool(self, node):
+        return self.generic_visit(node)
+
+    def visit_Str(self, node):
+        return self.generic_visit(node)
+
+    def visit_Num(self, node):
+        return self.generic_visit(node)
+
+    def visit_Ellipsis(self, node):
+        return self.generic_visit(node)
+
+    def visit_NoneValue(self, node):
+        return self.generic_visit(node)
+
+    def visit_FormattedValue(self, node):
+        return self.generic_visit(node)
+
+    def visit_JoinedStr(self, node):
+        return self.generic_visit(node)
+
+    def visit_ListEx(self, node):
+        return self.generic_visit(node)
+
+    def visit_TupleEx(self, node):
+        return self.generic_visit(node)
+
+    def visit_SetEx(self, node):
+        return self.generic_visit(node)
+
+    def visit_DictEx(self, node):
+        return self.generic_visit(node)
+
+    def visit_Name(self, node):
+        return self.generic_visit(node)
+
+    def visit_Starred(self, node):
+        return self.generic_visit(node)
+
+    def visit_UnaryOp(self, node):
+        return self.generic_visit(node)
+
+    def visit_BinOp(self, node):
+        return self.generic_visit(node)
+
+    def visit_PipeOp(self, node):
+        return self.generic_visit(node)
+
+    def visit_BoolOp(self, node):
+        return self.generic_visit(node)
+
+    def visit_Compare(self, node):
+        return self.generic_visit(node)
+
+    def visit_Keyword(self, node):
+        return self.generic_visit(node)
+
+    def visit_Attribute(self, node):
+        return self.generic_visit(node)
+
+    def visit_Call(self, node):
+        return self.generic_visit(node)
+
+    def visit_PartialCall(self, node):
+        return self.generic_visit(node)
+
+    def visit_IfExp(self, node):
+        return self.generic_visit(node)
+
+    def visit_NamedExpr(self, node):
+        return self.generic_visit(node)
+
+    def visit_Subscript(self, node):
+        return self.generic_visit(node)
+
+    def visit_Slice(self, node):
+        return self.generic_visit(node)
+
+    def visit_Comprehension(self, node):
+        return self.generic_visit(node)
+
+    def visit_ListComp(self, node):
+        return self.generic_visit(node)
+
+    def visit_SetComp(self, node):
+        return self.generic_visit(node)
+
+    def visit_GeneratorExp(self, node):
+        return self.generic_visit(node)
+
+    def visit_DictComp(self, node):
+        return self.generic_visit(node)
+
+    def visit_Expr(self, node):
+        return self.generic_visit(node)
+
+    def visit_Assign(self, node):
+        return self.generic_visit(node)
+
+    def visit_AnnAssign(self, node):
+        return self.generic_visit(node)
+
+    def visit_AugAssign(self, node):
+        return self.generic_visit(node)
+
+    def visit_Raise(self, node):
+        return self.generic_visit(node)
+
+    def visit_Assert(self, node):
+        return self.generic_visit(node)
+
+    def visit_Delete(self, node):
+        return self.generic_visit(node)
+
+    def visit_Pass(self, node):
+        return self.generic_visit(node)
+
+    def visit_Alias(self, node):
+        return self.generic_visit(node)
+
+    def visit_Import(self, node):
+        return self.generic_visit(node)
+
+    def visit_ImportFrom(self, node):
+        return self.generic_visit(node)
+
+    def visit_If(self, node):
+        return self.generic_visit(node)
+
+    def visit_For(self, node):
+        return self.generic_visit(node)
+
+    def visit_While(self, node):
+        return self.generic_visit(node)
+
+    def visit_Break(self, node):
+        return self.generic_visit(node)
+
+    def visit_Continue(self, node):
+        return self.generic_visit(node)
+
+    def visit_ExceptHandler(self, node):
+        return self.generic_visit(node)
+
+    def visit_Try(self, node):
+        return self.generic_visit(node)
+
+    def visit_WithItem(self, node):
+        return self.generic_visit(node)
+
+    def visit_With(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchPattern(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchValue(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchSingleton(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchSequence(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchStar(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchMapping(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchClass(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchAs(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchOr(self, node):
+        return self.generic_visit(node)
+
+    def visit_MatchCase(self, node):
+        return self.generic_visit(node)
+
+    def visit_Match(self, node):
+        return self.generic_visit(node)
+
+    def visit_TypeVar(self, node):
+        return self.generic_visit(node)
+
+    def visit_Arg(self, node):
+        return self.generic_visit(node)
+
+    def visit_Arguments(self, node):
+        return self.generic_visit(node)
+
+    def visit_FunctionDef(self, node):
+        return self.generic_visit(node)
+
+    def visit_Lambda(self, node):
+        return self.generic_visit(node)
+
+    def visit_Return(self, node):
+        return self.generic_visit(node)
+
+    def visit_Yield(self, node):
+        return self.generic_visit(node)
+
+    def visit_YieldFrom(self, node):
+        return self.generic_visit(node)
+
+    def visit_Global(self, node):
+        return self.generic_visit(node)
+
+    def visit_Nonlocal(self, node):
+        return self.generic_visit(node)
+
+    def visit_ClassDef(self, node):
+        return self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node):
+        return self.generic_visit(node)
+
+    def visit_LLVMFunctionDef(self, node):
+        return self.generic_visit(node)
+
+    def visit_Await(self, node):
+        return self.generic_visit(node)
+
+    def visit_AsyncFor(self, node):
+        return self.generic_visit(node)
+
+    def visit_AsyncWith(self, node):
+        return self.generic_visit(node)
+
+    def visit_Custom(self, node):
+        return self.generic_visit(node)
 
 
 class NodeVisitor(_NodeVisitor[NoneType]):

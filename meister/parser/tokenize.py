@@ -1,6 +1,6 @@
 ### Codon tokenizer; f-string modes follow CPython 3.12 Parser/tokenizer.c.
 
-from ..bridge import ClassVar, Dict, Generator, List, Optional, Set, Tuple, static
+from ..bridge import ClassVar, Codon, Dict, Generator, List, Optional, Set, Tuple, static
 
 
 class Tokens:
@@ -82,7 +82,7 @@ class Tokens:
     # Special definitions for cooperation with parser
     NT_OFFSET = 256
 
-    EXACT_TOKEN_TYPES = {
+    EXACT_TOKEN_TYPES = {  # noqa
         "!": EXCLAMATION,
         "!=": NOTEQUAL,
         "%": PERCENT,
@@ -135,18 +135,22 @@ class Tokens:
         "||>": PARALLEL_PIPE,
     }
 
-    tok_name: ClassVar[Dict[int, str]] = {}
-    tok_value: ClassVar[Dict[str, int]] = {}
+    tok_name: ClassVar[Dict[int, str]] = {}  # noqa
+    tok_value: ClassVar[Dict[str, int]] = {}  # noqa
 
+    @staticmethod
     def ISTERMINAL(x):
         return x < Tokens.NT_OFFSET
 
+    @staticmethod
     def ISNONTERMINAL(x):
         return x >= Tokens.NT_OFFSET
 
+    @staticmethod
     def ISEOF(x):
         return x == Tokens.ENDMARKER
 
+    @staticmethod
     def init():
         for name, val in static.vars(Tokens):
             if isinstance(val, int):
@@ -155,11 +159,13 @@ class Tokens:
             if isinstance(val, int):
                 Tokens.tok_name[val] = name
 
+    @staticmethod
     def get_token(token_name: str):
         if not Tokens.tok_value:
             Tokens.init()
         return Tokens.tok_value.get(token_name)
 
+    @staticmethod
     def get_name(token: int):
         if not Tokens.tok_value:
             Tokens.init()
@@ -204,10 +210,9 @@ class TokenInfo:
 
 class TokenPatterns:
     specials: Dict[str, List[str]]
-    single_quoted: Set[str]
-    triple_quoted: Set[str]
     tabsize: int
 
+    @staticmethod
     def match_string(quote, number):
         def match(s, start=0):
             i = start
@@ -232,12 +237,14 @@ class TokenPatterns:
 
         return match
 
+    @staticmethod
     def _is_digit(c: str, base: int) -> bool:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)"""
         if "0" <= c <= "9":
             return ord(c) - ord("0") < base
         return base == 16 and ("a" <= c <= "f" or "A" <= c <= "F")
 
+    @staticmethod
     def _scan_digits(line: str, pos: int, base: int) -> int:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)
         Scan DIGIT ("_"? DIGIT)*, or return -1 if DIGIT is absent."""
@@ -254,6 +261,7 @@ class TokenPatterns:
                 break
         return pos
 
+    @staticmethod
     def _scan_exponent(line: str, pos: int) -> int:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)"""
         n = len(line)
@@ -264,6 +272,7 @@ class TokenPatterns:
             pos += 1
         return TokenPatterns._scan_digits(line, pos, 10)
 
+    @staticmethod
     def _scan_number(line: str, pos: int) -> int:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)
         Scan the Number production shared by Token and PseudoToken."""
@@ -343,6 +352,7 @@ class TokenPatterns:
                     return pos + len(special)
         return -1
 
+    @staticmethod
     def _scan_string(line: str, pos: int, allow_continuation: bool) -> int:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)
         Scan String or ContStr depending on allow_continuation."""
@@ -519,29 +529,47 @@ def tokenize(readline):
 
 generate_tokens = tokenize
 
-
-class _FStringMode:
-    # CPython's tokenizer_mode: literal text, regular expression code, or format text.
-    TEXT = 0
-    EXPR = 1
-    FORMAT = 2
-
-    def __init__(self, kind, quote, raw, start, depth=0):
-        self.kind = kind
-        self.quote = quote
-        self.raw = raw
-        self.start = start
-        self.depth = depth
-        self.brackets = []
-        self.after_middle = False
-
-
-class _LiteralLexer:
+class LiteralLexer:
     """Streaming, non-recursive string lexer sharing Codon's ordinary token scanner.
 
     Reference: CPython 3.12 Parser/tokenizer.c, tok_get_normal_mode and
     tok_get_fstring_mode. No fragments are synthesized or tokenized again.
     """
+
+    class FStringMode:
+        # CPython's tokenizer_mode: literal text, regular expression code, or format text.
+        TEXT = 0
+        EXPR = 1
+        FORMAT = 2
+
+        kind: int
+        quote: str
+        raw: bool
+        start: Tuple[int, int]
+        depth: int
+        brackets: List[str]
+        after_middle: bool
+
+        def __init__(self, kind, quote, raw, start, depth=0):
+            self.kind = kind
+            self.quote = quote
+            self.raw = raw
+            self.start = start
+            self.depth = depth
+            self.brackets = []
+            self.after_middle = False
+
+    readline: Generator[str]
+    line: str
+    lnum: int
+    pos: int
+    patterns: TokenPatterns
+    lines: List[str]
+    first_line: int
+    modes: List[FStringMode]
+    pending_token: Optional[TokenInfo]
+    number_end: Tuple[int, int]
+    fstring_count: int
 
     def __init__(self, readline, line, lnum, pos, patterns):
         self.readline = readline
@@ -583,22 +611,24 @@ class _LiteralLexer:
             + self.lines[last][: end[1]]
         )
 
-    def open_literal(self, prefix=None):
+    def open_literal(self, prefix=None) -> TokenInfo:
         char = self.line[self.pos]
         quote = char * 3 if self.line.startswith(char * 3, self.pos) else char
-        if prefix and prefix.string.lower() in {"f", "fr", "rf"}:
+        if prefix is not None and prefix.string.lower() in {"f", "fr", "rf"}:
             if self.fstring_count + 1 >= 150:
                 raise TokenError("too many nested f-strings", prefix.start)
             self.pos += len(quote)
             self.modes.append(
-                _FStringMode(_FStringMode.TEXT, quote, "r" in prefix.string.lower(), prefix.start)
+                LiteralLexer.FStringMode(
+                    LiteralLexer.FStringMode.TEXT, quote, "r" in prefix.string.lower(), prefix.start
+                )
             )
             self.fstring_count += 1
             return self.token(
                 Tokens.FSTRING_START, prefix.string + quote, prefix.start, (self.lnum, self.pos)
             )
         string = self.scan_string(quote)
-        if prefix:
+        if prefix is not None:
             self.pending_token = string
             return prefix
         return string
@@ -648,7 +678,7 @@ class _LiteralLexer:
                 value = "".join(pieces) + self.line[piece_start : self.pos]
                 # Doubled braces are escapes only in literal mode, not format specs.
                 if (
-                    mode.kind == _FStringMode.TEXT
+                    mode.kind == LiteralLexer.FStringMode.TEXT
                     and char in "{}"
                     and self.line.startswith(char * 2, self.pos)
                 ):
@@ -658,7 +688,7 @@ class _LiteralLexer:
                     mode.after_middle = False
                     return self.token(Tokens.FSTRING_MIDDLE, value + char, start, end)
                 if value or (
-                    mode.kind == _FStringMode.FORMAT
+                    mode.kind == LiteralLexer.FStringMode.FORMAT
                     and (char != "{" or self.line.startswith("{{", self.pos))
                     and not mode.after_middle
                 ):
@@ -670,21 +700,27 @@ class _LiteralLexer:
                     mode.after_middle = False
                     self.pos += 1
                     self.modes.append(
-                        _FStringMode(_FStringMode.EXPR, mode.quote, mode.raw, start, mode.depth + 1)
+                        LiteralLexer.FStringMode(
+                            LiteralLexer.FStringMode.EXPR,
+                            mode.quote,
+                            mode.raw,
+                            start,
+                            mode.depth + 1,
+                        )
                     )
                     return self.token(Tokens.OP, "{", start, (self.lnum, self.pos))
                 if char == "}":
-                    if mode.kind == _FStringMode.TEXT:
+                    if mode.kind == LiteralLexer.FStringMode.TEXT:
                         raise TokenError("single '}' is not allowed in f-string", start)
                     self.pos += 1
                     self.modes.pop()
                     return self.token(Tokens.OP, "}", start, (self.lnum, self.pos))
-                if char in "\r\n" and mode.kind == _FStringMode.FORMAT:
+                if char in "\r\n" and mode.kind == LiteralLexer.FStringMode.FORMAT:
                     # CPython resumes regular lexing for a newline terminating a
                     # single-quoted format spec; the field's closing brace follows.
-                    mode.kind = _FStringMode.EXPR
+                    mode.kind = LiteralLexer.FStringMode.EXPR
                     return self.scan_expr(mode)
-                if mode.kind == _FStringMode.FORMAT:
+                if mode.kind == LiteralLexer.FStringMode.FORMAT:
                     raise TokenError("f-string: expecting '}'", start)
                 if char in "\r\n":
                     raise TokenError("unterminated f-string literal", mode.start)
@@ -733,7 +769,7 @@ class _LiteralLexer:
             start = (self.lnum, self.pos)
             char = self.line[self.pos]
             if char == ":" and not mode.brackets:
-                mode.kind = _FStringMode.FORMAT
+                mode.kind = LiteralLexer.FStringMode.FORMAT
                 mode.after_middle = False
                 self.pos += 1
                 return self.token(Tokens.OP, ":", start, (self.lnum, self.pos))
@@ -795,9 +831,11 @@ class _LiteralLexer:
             else:
                 mode = self.modes[-1]
                 token = (
-                    self.scan_expr(mode) if mode.kind == _FStringMode.EXPR else self.scan_text(mode)
+                    self.scan_expr(mode)
+                    if mode.kind == LiteralLexer.FStringMode.EXPR
+                    else self.scan_text(mode)
                 )
-            yield token
+            yield Codon.unwrap(token)
 
 
 def _tokenize(readline, token_patterns) -> Generator[TokenInfo]:
@@ -814,8 +852,8 @@ def _tokenize(readline, token_patterns) -> Generator[TokenInfo]:
     numchars = "0123456789"
     indents = [0]
 
-    last_line = b""
-    line = b""
+    last_line = ""
+    line = ""
     while True:  # loop over lines in stream
         try:
             # We capture the value of the line variable here because
@@ -825,7 +863,7 @@ def _tokenize(readline, token_patterns) -> Generator[TokenInfo]:
             last_line = line
             line = next(readline)
         except StopIteration:
-            line = b""
+            line = ""
 
         lnum += 1
         pos, max = 0, len(line)
@@ -936,7 +974,7 @@ def _tokenize(readline, token_patterns) -> Generator[TokenInfo]:
             if pos == max:
                 break
             if line[pos] in "\"'":
-                lexer = _LiteralLexer(readline, line, lnum, pos, token_patterns)
+                lexer = LiteralLexer(readline, line, lnum, pos, token_patterns)
                 yield from lexer.scan(str_prefix)
                 str_prefix = None
                 line, lnum, pos = lexer.line, lexer.lnum, lexer.pos

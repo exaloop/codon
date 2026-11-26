@@ -6,7 +6,7 @@ __python__: Literal[bool] = not hasattr(str, "from_ptr")
 if __python__:
     from .shim import *
 else:
-    from python import argparse
+    # from python import argparse
 
     # TODO: needed to avoid bug when one-branch-dominated type becomes non-type here due to dangling declaration
 
