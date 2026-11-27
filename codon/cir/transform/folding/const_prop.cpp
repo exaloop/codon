@@ -6,6 +6,7 @@
 #include "codon/cir/analyze/module/global_vars.h"
 #include "codon/cir/util/cloning.h"
 #include "codon/cir/util/irtools.h"
+#include "codon/parser/cache.h"
 
 namespace codon {
 namespace ir {
@@ -100,7 +101,7 @@ void ConstPropPass::handle(ExtractInstr *v) {
     return;
 
   auto *tuple = cast<RecordType>(func->getParentType());
-  if (!tuple || tuple->getName() != "Tuple")
+  if (!tuple || tuple->getName() != ast::StdlibTypes::Tuple)
     return;
 
   auto idx = cast<RecordType>(v->getVal()->getType())->getMemberIndex(v->getField());

@@ -10,6 +10,7 @@
 
 #include "codon/cir/util/cloning.h"
 #include "codon/cir/util/irtools.h"
+#include "codon/parser/cache.h"
 
 namespace codon {
 namespace ir {
@@ -379,7 +380,7 @@ resolvePart(const Part &part, const std::vector<Type *> &elementTypes, Module *m
 
     if (access.kind == FieldAccess::INTEGER_ELEMENT) {
       auto *record = cast<RecordType>(resolved.type);
-      if (record && record->getName() == "Tuple") {
+      if (record && record->getName() == ast::StdlibTypes::Tuple) {
         const auto field = "item" + std::to_string(access.index + 1);
         if (!(resolved.type = record->getMemberType(field)))
           return std::nullopt;

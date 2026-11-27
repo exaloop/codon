@@ -1077,6 +1077,8 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
 
       std::string fname;
       Expr *retFn = nullptr, *dataArg = nullptr, *dataType = nullptr;
+      auto cobj =
+          N<IndexExpr>(N<IdExpr>(StdlibTypes::Ptr), N<IdExpr>(StdlibTypes::UInt8));
       if (exprClass->getPartial()) {
         auto rf = realize(exprClass);
         fname = rf->realizedName();
@@ -1085,12 +1087,12 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
                                                       N<IdExpr>(rf->realizedName())),
                                          N<IdExpr>("data")),
                              N<IntExpr>(0));
-        dataType = N<IdExpr>(StdlibTypes::CObj);
+        dataType = clone(cobj);
       } else if (exprClass->getFunc()) {
         fname = exprClass->getFunc()->getFuncName();
         retFn = N<IdExpr>(fname);
-        dataArg = N<CallExpr>(N<IdExpr>(StdlibTypes::CObj));
-        dataType = N<IdExpr>(StdlibTypes::CObj);
+        dataArg = N<CallExpr>(clone(cobj));
+        dataType = clone(cobj);
       } else {
         seqassert(exprClass->is(StdlibTypes::Function), "bad type: {}",
                   exprClass->debugString(2));
@@ -1098,7 +1100,7 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
         seqassert(rf, "not realizable");
         fname = rf->realizedName();
         retFn = N<CallExpr>(N<IdExpr>(rf->realizedName()), N<IdExpr>("data"));
-        dataType = N<IdExpr>(StdlibTypes::CObj);
+        dataType = clone(cobj);
       }
       // One stored template can adapt to several input/return signatures.
       fname = fmt::format(".proxy.{}.{}", fname, expectedClass->realizedName());

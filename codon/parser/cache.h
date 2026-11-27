@@ -53,7 +53,6 @@ extern CODON_API const std::string BaseException;
 extern CODON_API const std::string Bool;
 extern CODON_API const std::string Callable;
 extern CODON_API const std::string Capsule;
-extern CODON_API const std::string CObj;
 extern CODON_API const std::string Complex;
 extern CODON_API const std::string Complex64;
 extern CODON_API const std::string Coroutine;

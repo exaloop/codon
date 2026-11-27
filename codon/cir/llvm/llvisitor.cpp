@@ -31,6 +31,7 @@
 #include "codon/compiler/debug_listener.h"
 #include "codon/compiler/memory_manager.h"
 #include "codon/parser/common.h"
+#include "codon/parser/cache.h"
 #include "codon/runtime/lib.h"
 #include "codon/runtime/rtti.h"
 #include "codon/util/common.h"
@@ -4644,7 +4645,7 @@ llvm::GlobalVariable *LLVMVisitor::getRuntimeTypeInfo(Type *type) {
       valueSize <= runtime::ANY_INLINE_BYTES &&
       (cast<IntType>(type) || cast<BoolType>(type) || cast<FloatType>(type) ||
        cast<Float32Type>(type) || cast<Float16Type>(type) || cast<BFloat16Type>(type) ||
-       info->baseName == "NoneType");
+       info->baseName == ast::StdlibTypes::NoneType);
   auto *initializer = llvm::ConstantStruct::get(
       getRuntimeTypeInfoType(), {B->getInt64(info->id),
                                  B->getInt64(mro.size()),
