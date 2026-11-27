@@ -74,7 +74,7 @@ bool isCopyIndexType(Type *type, NumPyPrimitiveTypes &types) {
   if (index.isArray())
     return index.ndim > 0 && (index.dtype == NumPyType::NP_TYPE_ARR_BOOL ||
                               index.dtype == NumPyType::NP_TYPE_ARR_I64);
-  if (type->getName().rfind("Tuple[", 0) != 0)
+  if (type->getName().rfind(ast::StdlibTypes::Tuple + "[", 0) != 0)
     return false;
   bool hasArray = false;
   for (const auto &generic : type->getGenerics()) {
@@ -1090,7 +1090,7 @@ bool isBasicIndexType(Type *type, NumPyPrimitiveTypes &types) {
     return true;
   auto slice = ast::getMangledClass("std.internal.types.slice", "Slice") + "[";
   bool isSlice = type->getName().rfind(slice, 0) == 0;
-  if (!isSlice && type->getName().rfind("Tuple[", 0) != 0)
+  if (!isSlice && type->getName().rfind(ast::StdlibTypes::Tuple + "[", 0) != 0)
     return false;
   auto generics = type->getGenerics();
   return !generics.empty() &&
@@ -1131,7 +1131,7 @@ bool isSafeFusionLeaf(Value *value, NumPyPrimitiveTypes &types,
                     return type && !type.isArray();
                   });
   safeRead |= call->numArgs() == 1 &&
-              callee->getName().rfind("Int.__suffix_j__:", 0) == 0 &&
+              callee->getName().rfind(ast::StdlibTypes::Int + ".__suffix_j__:", 0) == 0 &&
               call->front()->getType()->is(types.i64);
   safeRead |= arrayMethod && name == Module::GETITEM_MAGIC_NAME &&
               call->numArgs() == 2 &&
@@ -1601,7 +1601,9 @@ struct ExtractArrayExpressions : public util::Operator {
           auto *empty = cast<CallInstr>(bound);
           auto *emptyFunc = empty ? util::getFunc(empty->getCallee()) : nullptr;
           if (!emptyFunc || !bound->getType()->is(optionalInt) ||
-              emptyFunc->getName().rfind("Optional[Int[64]]:Optional.__new__:", 0) !=
+              emptyFunc->getName().rfind(ast::StdlibTypes::Optional + "[" +
+                                             ast::StdlibTypes::Int64 + "]:" +
+                                             ast::StdlibTypes::Optional + ".__new__:", 0) !=
                   0 ||
               empty->numArgs() != 0)
             assignment = false;
@@ -1917,7 +1919,8 @@ void NumPyLifetimePass::visit(BodiedFunc *func) {
                          : nullptr;
       if (callee && result && result->getValue() == call &&
           callee->getUnmangledName() == Module::NEW_MAGIC_NAME &&
-          callee->getParentType() && callee->getParentType()->getName() == "Tuple")
+          callee->getParentType() &&
+          callee->getParentType()->getName() == ast::StdlibTypes::Tuple)
         return true;
       if (!callee || call->numArgs() == 0 || call->front() != read)
         return false;
@@ -1986,7 +1989,7 @@ void NumPyLifetimePass::visit(BodiedFunc *func) {
       bool safe = read && safeRead(read);
       for (auto *variable : value->getUsedVariables()) {
         if (isArrayType(variable->getType()) ||
-            variable->getType()->getName().rfind("Tuple[", 0) == 0)
+            variable->getType()->getName().rfind(ast::StdlibTypes::Tuple + "[", 0) == 0)
           uses[variable->getId()].push_back(
               {value, {parent_begin(), parent_end()}, safe});
       }
@@ -2010,7 +2013,7 @@ void NumPyLifetimePass::visit(BodiedFunc *func) {
       auto *constructor = cast<CallInstr>(reaching.front().assignee);
       auto *callee = constructor ? util::getFunc(constructor->getCallee()) : nullptr;
       auto *tupleType = callee ? cast<RecordType>(callee->getParentType()) : nullptr;
-      if (!tupleType || tupleType->getName() != "Tuple" ||
+      if (!tupleType || tupleType->getName() != ast::StdlibTypes::Tuple ||
           callee->getUnmangledName() != Module::NEW_MAGIC_NAME)
         continue;
       auto field =

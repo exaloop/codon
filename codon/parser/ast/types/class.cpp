@@ -321,7 +321,10 @@ std::string ClassType::debugString(char mode) const {
         gi++;
       }
     }
-    if (!args.empty() && args.back() != StdlibTypes::Tuple) {
+    auto *lastArg = args.empty() ? nullptr
+                                 : generics[1].type->getClass()->generics.back().type->getClass();
+    if (!args.empty() && !(lastArg && lastArg->is(StdlibTypes::Tuple) &&
+                           lastArg->generics.empty())) {
       // unused *args (by default always 0 in mask)
       as.push_back(args.back());
     }

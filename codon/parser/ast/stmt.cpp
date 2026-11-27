@@ -785,7 +785,7 @@ bool ClassStmt::isClassVar(const Param &p) {
   if (!p.type)
     return true;
   if (auto i = cast<IndexExpr>(p.type))
-    return isId(i->getExpr(), "ClassVar");
+    return isId(i->getExpr(), "ClassVar") || isId(i->getExpr(), StdlibTypes::ClassVar);
   return false;
 }
 std::string ClassStmt::getDocstr() const {

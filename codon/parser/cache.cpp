@@ -351,7 +351,6 @@ const std::string BaseException =
 const std::string Bool = ".bool";
 const std::string Callable = ".Callable";
 const std::string Capsule = ".Capsule";
-const std::string CObj = ".cobj";
 const std::string Complex = getMangledClass("std.internal.types.complex", "complex");
 const std::string Complex64 =
     getMangledClass("std.internal.types.complex", "complex64");

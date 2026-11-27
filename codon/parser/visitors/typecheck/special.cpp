@@ -1898,7 +1898,7 @@ TypecheckVisitor::populateStaticTupleLoop(Expr *iter,
   for (auto &a : *call) {
     stmt->rhs = transform(clean_clone(a.value));
     if (auto st = stmt->rhs->getType()->getStatic()) {
-      stmt->type = N<IdExpr>(StdlibTypes::Literal + st->name);
+      stmt->type = N<IdExpr>(types::Type::stringFromLiteral(st->getStaticKind()));
     } else {
       stmt->type = nullptr;
     }
