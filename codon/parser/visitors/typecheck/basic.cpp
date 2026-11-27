@@ -16,7 +16,8 @@ void TypecheckVisitor::visit(NoneExpr *expr) {
   unify(expr->getType(), instantiateType(getStdLibType(StdlibTypes::Optional)));
   if (realize(expr->getType())) {
     // Keep the None provisional until inference resolves or defaults it to NoneType.
-    auto name = expr->getType()->is(StdlibTypes::Optional) ? "Optional" : "NoneType";
+    auto name = expr->getType()->is(StdlibTypes::Optional) ? StdlibTypes::Optional
+                                                           : StdlibTypes::NoneType;
     auto f = ctx->forceFind(getMangledMethod("", name, "__new__"))->getType();
     auto t = realize(instantiateType(f, extractClassType(expr)));
     expr->setDone();
@@ -40,7 +41,7 @@ void TypecheckVisitor::visit(FloatExpr *expr) { resultExpr = transformFloat(expr
 void TypecheckVisitor::visit(StringExpr *expr) {
   if (expr->isSimple()) {
     unify(expr->getType(), expr->begin()->prefix == "b"
-                               ? getStdLibType("bytes")->shared_from_this()
+                               ? getStdLibType(StdlibTypes::Bytes)->shared_from_this()
                                : instantiateStatic(expr->getValue()));
     expr->setDone();
   } else {
@@ -54,7 +55,7 @@ void TypecheckVisitor::visit(StringExpr *expr) {
           format += ":" + p.format.spec;
         format += "}";
         p.expr = N<CallExpr>(N<DotExpr>(N<StringExpr>(format), "format"), p.expr);
-        p.expr = N<CallExpr>(N<IdExpr>("str"), p.expr);
+        p.expr = N<CallExpr>(N<IdExpr>(StdlibTypes::String), p.expr);
         if (!p.value.empty()) {
           p.expr = N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::String), "cat"),
                                N<StringExpr>(p.value), p.expr);
@@ -129,7 +130,8 @@ Expr *TypecheckVisitor::transformInt(IntExpr *expr) {
   } else {
     // Custom suffix: call `int.__suffix_[suffix]__(value)`
     return transform(N<CallExpr>(
-        N<DotExpr>(N<IdExpr>("Int"), fmt::format("__suffix_{}__", suffix)), holder));
+        N<DotExpr>(N<IdExpr>(StdlibTypes::Int), fmt::format("__suffix_{}__", suffix)),
+        holder));
   }
 }
 
@@ -148,15 +150,17 @@ Expr *TypecheckVisitor::transformFloat(FloatExpr *expr) {
 
   if (suffix.empty() && expr->hasStoredValue()) {
     // A normal float (double)
-    unify(expr->getType(), getStdLibType("float"));
+    unify(expr->getType(), getStdLibType(StdlibTypes::Float));
     expr->setDone();
     return nullptr;
   } else if (suffix.empty()) {
-    return transform(N<CallExpr>(N<DotExpr>(N<IdExpr>("float"), "__new__"), holder));
+    return transform(
+        N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Float), "__new__"), holder));
   } else {
     // Custom suffix: call `float.__suffix_[suffix]__(value)`
     return transform(N<CallExpr>(
-        N<DotExpr>(N<IdExpr>("float"), fmt::format("__suffix_{}__", suffix)), holder));
+        N<DotExpr>(N<IdExpr>(StdlibTypes::Float), fmt::format("__suffix_{}__", suffix)),
+        holder));
   }
 }
 

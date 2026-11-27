@@ -9,6 +9,10 @@
 
 namespace codon::ast::types {
 
+ClassType *ClassType::getPartial() {
+  return name == StdlibTypes::Partial ? getClass() : nullptr;
+}
+
 std::string ClassType::Generic::debugString(char mode) const {
   if (!staticKind && type->getStatic() && mode != 2)
     return type->getStatic()->getNonStaticType()->debugString(mode);
@@ -59,7 +63,7 @@ bool ClassType::freeze() {
   // Do not freeze mutable function signatures, unions, NTuple expansion, or
   // stored templates.
   if (typeid(*this) != typeid(ClassType) || name == StdlibTypes::UnrealizedType ||
-      name == "__NTuple__")
+      name == StdlibTypes::NTuple)
     return false;
   auto stable = [](const Generic &generic) {
     if (!generic.type)
@@ -105,7 +109,7 @@ int ClassType::unify(Type *typ, Unification *us) {
     }
 
     int s1 = 3, s = 0;
-    if (name == "__NTuple__" && tc->name == name) {
+    if (name == StdlibTypes::NTuple && tc->name == name) {
       auto n1 = generics[0].getType()->getIntStatic();
       auto n2 = tc->generics[0].getType()->getIntStatic();
       if (n1 && n2) {
@@ -122,9 +126,9 @@ int ClassType::unify(Type *typ, Unification *us) {
         }
         return s1;
       }
-    } else if (tc->name == "__NTuple__") {
+    } else if (tc->name == StdlibTypes::NTuple) {
       return tc->unify(this, us);
-    } else if (name == "__NTuple__" && tc->name == StdlibTypes::Tuple) {
+    } else if (name == StdlibTypes::NTuple && tc->name == StdlibTypes::Tuple) {
       auto n1 = generics[0].getType()->getIntStatic();
       if (!n1) {
         auto n = tc->generics.size();
@@ -290,7 +294,7 @@ bool ClassType::isInstantiated() const {
 std::string ClassType::debugString(char mode) const {
   if (auto canonical = canonicalOptional())
     return canonical->debugString(mode);
-  if (name == "Partial" && generics[3].type->getClass() && mode != 2) {
+  if (name == StdlibTypes::Partial && generics[3].type->getClass() && mode != 2) {
     // Name: function[full_args](instantiated_args...)
     std::vector<std::string> as;
     auto known = getPartialMask();
@@ -365,7 +369,7 @@ std::string ClassType::realizedName() const {
     return _rn;
 
   std::string s;
-  if (name == "Partial") {
+  if (name == StdlibTypes::Partial) {
     s = debugString(1);
   } else {
     std::vector<std::string> gs;
@@ -406,20 +410,20 @@ ClassType *ClassType::getClass() {
 }
 
 FuncType *ClassType::getPartialFunc() const {
-  seqassert(name == "Partial", "not a partial");
+  seqassert(name == StdlibTypes::Partial, "not a partial");
   auto n = generics[3].type->getClass()->generics[0].type;
   seqassert(n->getFunc(), "not a partial func");
   return n->getFunc();
 }
 
 std::string ClassType::getPartialMask() const {
-  seqassert(name == "Partial", "not a partial");
+  seqassert(name == StdlibTypes::Partial, "not a partial");
   auto n = generics[0].type->getStrStatic()->value;
   return isPartialVirtual() ? n.substr(1) : n;
 }
 
 bool ClassType::isPartialVirtual() const {
-  seqassert(name == "Partial", "not a partial");
+  seqassert(name == StdlibTypes::Partial, "not a partial");
   return generics[0].type->getStrStatic()->value.starts_with("v");
 }
 

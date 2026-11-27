@@ -141,12 +141,13 @@ class FieldInitializationVisitor : public CallbackASTVisitor<void, void> {
     if (identifier)
       return state.aliases.count(identifier->getValue());
     if (auto member = cast<DotExpr>(expr)) {
-      if (member->getMember() == "_obj" && member->getExpr()->getType()->is("Super"))
+      if (member->getMember() == "_obj" &&
+          member->getExpr()->getType()->is(StdlibTypes::SuperType))
         return isInstance(member->getExpr());
       if (auto arguments = cast<DotExpr>(member->getExpr());
           arguments && member->getMember() == "item1" &&
           arguments->getMember() == "args" &&
-          arguments->getExpr()->getType()->is("Partial"))
+          arguments->getExpr()->getType()->is(StdlibTypes::Partial))
         return isInstance(arguments->getExpr());
     }
     if (auto call = cast<CallExpr>(expr); call && !call->empty()) {
@@ -156,10 +157,10 @@ class FieldInitializationVisitor : public CallbackASTVisitor<void, void> {
         return false;
       auto name = function->getFuncName();
       if (startswith(name, getMangledFunc("std.internal.types.rtti", "force_cast")) ||
-          startswith(name, getMangledMethod("", "type", "_force_cast")) ||
-          startswith(name, getMangledMethod("", "Super", "__getattr__")))
+          startswith(name, getMangledMethod("", StdlibTypes::Type, "_force_cast")) ||
+          startswith(name, getMangledMethod("", StdlibTypes::SuperType, "__getattr__")))
         return isInstance(call->front().getExpr());
-      if (startswith(name, getMangledMethod("", "Super", "__new__")))
+      if (startswith(name, getMangledMethod("", StdlibTypes::SuperType, "__new__")))
         for (const auto &argument : *call)
           if (isInstance(argument.getExpr()))
             return true;
@@ -743,7 +744,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       }
 
     // Debug information
-    if (!startswith(canonicalName, "Tuple")) {
+    if (!startswith(canonicalName, StdlibTypes::Tuple)) {
       LOG_REALIZE("[class] {} -> {:c} / {}", canonicalName, *typ, cls.fields.size());
       for (auto &m : cls.fields)
         LOG_REALIZE("       - member: {}: {:c}", m.name, *(m.type));
@@ -768,15 +769,14 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     c->setDone();
     clsStmts.push_back(c);
 
-    if (canonicalName == "Int") {
+    if (canonicalName == StdlibTypes::Int) {
       // Auto-realize int64
       auto rt = instantiateType(typ);
-      auto rn = "Int[64]";
+      auto rn = StdlibTypes::Int + "[64]";
       auto val = std::make_shared<TypecheckItem>(rn, "", ctx->getModule(), rt);
       val->type = instantiateTypeVar(rt.get());
       ctx->addAlwaysVisible(val, true);
       ctx->cache->typeCtx->add("int", val);
-
       unify(extractClassGeneric(rt.get()), instantiateStatic(int64_t(64)));
 
       auto realization = getClass(canonicalName)->realizations[rn] =
@@ -843,7 +843,9 @@ std::vector<Stmt *> TypecheckVisitor::prepareEnum(ClassStmt *stmt, ClassType *ty
   auto helper = [&](const std::string &name) {
     return N<IdExpr>(getMangledFunc("std.enum", name));
   };
-  auto classVar = [&]() { return N<IndexExpr>(N<IdExpr>("ClassVar"), self()); };
+  auto classVar = [&]() {
+    return N<IndexExpr>(N<IdExpr>(StdlibTypes::ClassVar), self());
+  };
 
   // enum_test: class-body references use raw values (B = A + 1), and each
   // initializer runs once. Bindings are replaced by members later in visit(ClassStmt).
@@ -923,17 +925,18 @@ std::vector<Stmt *> TypecheckVisitor::prepareEnum(ClassStmt *stmt, ClassType *ty
         N<IdExpr>(getMangledClass("std.enum", "_ValueIndex")),
         N<TupleExpr>(std::vector<Expr *>{N<IdExpr>(realized->realizedName()), self()}));
     stmt->items.emplace_back("__value_index__",
-                             N<IndexExpr>(N<IdExpr>("ClassVar"), indexType));
-    init.insert(init.begin(),
-                N<AssignStmt>(N<IdExpr>(memberBuffer),
-                              N<CallExpr>(N<IndexExpr>(N<IdExpr>("Ptr"), self()),
-                                          N<IntExpr>(members.size()))));
+                             N<IndexExpr>(N<IdExpr>(StdlibTypes::ClassVar), indexType));
+    init.insert(
+        init.begin(),
+        N<AssignStmt>(N<IdExpr>(memberBuffer),
+                      N<CallExpr>(N<IndexExpr>(N<IdExpr>(StdlibTypes::Ptr), self()),
+                                  N<IntExpr>(members.size()))));
   }
   auto mappingType = N<IndexExpr>(
       N<IdExpr>(getMangledClass("std.internal.types.collections.dict", "OrderedDict")),
       N<TupleExpr>(std::vector<Expr *>{N<IdExpr>(StdlibTypes::String), self()}));
-  stmt->items.emplace_back("__members__",
-                           N<IndexExpr>(N<IdExpr>("ClassVar"), clone(mappingType)));
+  stmt->items.emplace_back("__members__", N<IndexExpr>(N<IdExpr>(StdlibTypes::ClassVar),
+                                                       clone(mappingType)));
   std::vector<Expr *> entries;
   for (size_t i = 0; i < names.size(); ++i)
     entries.push_back(
@@ -1202,7 +1205,7 @@ void TypecheckVisitor::transformNestedClasses(const ClassStmt *stmt,
 Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
                                      const std::vector<Param> &allArgs, bool isRecord) {
 #define I(s) N<IdExpr>(s)
-#define NS(x) N<DotExpr>(N<IdExpr>("__magic__"), (x))
+#define NS(x) N<DotExpr>(N<IdExpr>(StdlibTypes::Magic), (x))
   seqassert(typExpr, "typExpr is null");
   Expr *ret = nullptr;
   std::vector<Param> fargs;
@@ -1234,9 +1237,10 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
     stmts.push_back(N<IfStmt>(
         N<CallExpr>(N<IdExpr>(getMangledFunc("std.internal.static", "has_rtti")),
                     clone(typExpr)),
-        N<ExprStmt>(N<CallExpr>(N<DotExpr>(N<CallExpr>(N<IdExpr>("super")), "__init__"),
-                                N<StarExpr>(N<IdExpr>("_args")),
-                                N<KeywordStarExpr>(N<IdExpr>("_kwargs"))))));
+        N<ExprStmt>(N<CallExpr>(
+            N<DotExpr>(N<CallExpr>(N<IdExpr>(StdlibTypes::Super)), "__init__"),
+            N<StarExpr>(N<IdExpr>("_args")),
+            N<KeywordStarExpr>(N<IdExpr>("_kwargs"))))));
     for (auto &a : args) {
       fargs.emplace_back(a.getName(), clean_clone(a.getType()), clone(a.getDefault()));
       stmts.push_back(
@@ -1251,12 +1255,12 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"))));
   } else if (op == "tuplesize") {
     // def __tuplesize__() -> int
-    ret = I("int");
+    ret = I(StdlibTypes::Int64);
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op))));
   } else if (op == "getitem") {
     // Tuples: def __getitem__(self: T, index: int)
     fargs.emplace_back("self", clone(typExpr));
-    fargs.emplace_back("index", I("int"));
+    fargs.emplace_back("index", I(StdlibTypes::Int64));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"), I("index"))));
   } else if (op == "iter") {
     // Tuples: def __iter__(self: T)
@@ -1278,22 +1282,23 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
   } else if (op == "hash" || op == "len") {
     // def __hash__(self: T) -> int
     fargs.emplace_back("self", clone(typExpr));
-    ret = I("int");
+    ret = I(StdlibTypes::Int64);
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"))));
   } else if (op == "pickle") {
     // def __pickle__(self: T, dest: Ptr[u8])
     fargs.emplace_back("self", clone(typExpr));
-    fargs.emplace_back("dest", N<IndexExpr>(I(StdlibTypes::Ptr), I("u8")));
+    fargs.emplace_back("dest",
+                       N<IndexExpr>(I(StdlibTypes::Ptr), I(StdlibTypes::UInt8)));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"), I("dest"))));
   } else if (op == "unpickle" || op == "from_py") {
     // def __unpickle__(src: Ptr[u8]) -> T
-    fargs.emplace_back("src", N<IndexExpr>(I(StdlibTypes::Ptr), I("u8")));
+    fargs.emplace_back("src", N<IndexExpr>(I(StdlibTypes::Ptr), I(StdlibTypes::UInt8)));
     ret = clone(typExpr);
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("src"), clone(typExpr))));
   } else if (op == "to_py") {
     // def __to_py__(self: T) -> Ptr[u8]
     fargs.emplace_back("self", clone(typExpr));
-    ret = N<IndexExpr>(I(StdlibTypes::Ptr), I("u8"));
+    ret = N<IndexExpr>(I(StdlibTypes::Ptr), I(StdlibTypes::UInt8));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"))));
   } else if (op == "to_gpu") {
     // def __to_gpu__(self: T, cache) -> T
@@ -1329,7 +1334,7 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
   } else if (op == "mul") {
     // def __mul__(self, i: Literal[int])
     fargs.emplace_back("self", clone(typExpr));
-    fargs.emplace_back("i", N<IndexExpr>(I("Literal"), I("int")));
+    fargs.emplace_back("i", I(StdlibTypes::LiteralInt));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"), I("i"))));
   } else {
     seqassert(false, "invalid magic {}", op);

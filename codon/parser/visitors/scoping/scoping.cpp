@@ -926,8 +926,14 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
   if (adding) {
     if (auto p = in(ctx->captures, name)) {
       if (*p == BindingsAttribute::CaptureType::Read) {
-        addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name, src);
-        return false;
+        if (ctx->functionScope) {
+          addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name, src);
+          return false;
+        }
+        // Module assignments do not make earlier reads local to a function.
+        // Those reads can resolve to a builtin or an existing global binding.
+        ctx->captures.erase(name);
+        ctx->map[name].emplace_front(src, ctx->getScope(), root);
       } else if (root) { // global, nonlocal
         switchToUpdate(root, name, false);
       }

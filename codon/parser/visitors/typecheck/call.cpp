@@ -46,7 +46,7 @@ void TypecheckVisitor::visit(EllipsisExpr *expr) {
   if (expr->isPipe() && realize(expr->getType())) {
     expr->setDone();
   } else if (expr->isStandalone()) {
-    resultExpr = transform(N<CallExpr>(N<IdExpr>("ellipsis")));
+    resultExpr = transform(N<CallExpr>(N<IdExpr>(StdlibTypes::Ellipsis)));
     unify(expr->getType(), resultExpr->getType());
   }
 }
@@ -117,7 +117,7 @@ void TypecheckVisitor::visit(CallExpr *expr) {
     return;
   // Early dispatch modifier
   if (isDispatch(calleeFn.get())) {
-    if (startswith(calleeFn->getFuncName(), "Tuple.__new__")) {
+    if (startswith(calleeFn->getFuncName(), StdlibTypes::Tuple + ".__new__")) {
       generateTuple(expr->size());
     }
     std::unique_ptr<std::vector<FuncType *>> m = nullptr;
@@ -309,7 +309,7 @@ bool TypecheckVisitor::transformCallArgs(CallExpr *expr, PartialCallData &part) 
       }
       if (!typ) // Process later
         return false;
-      bool fixed = typ->is(getMangledClass("", "FixedDict"));
+      bool fixed = typ->is(StdlibTypes::FixedDict);
       if (fixed) {
         star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "keys")));
         typ = star->getExpr()->getClassType();
@@ -352,7 +352,7 @@ bool TypecheckVisitor::transformCallArgs(CallExpr *expr, PartialCallData &part) 
         lead = N<AssignExpr>(N<IdExpr>(var), head);
         head = N<IdExpr>(var);
       }
-      bool fixed = typ->is(getMangledClass("", "FixedDict"));
+      bool fixed = typ->is(StdlibTypes::FixedDict);
       if (typ->isRecord()) {
         const auto fields = getRecordFields(typ);
         if (fields.empty() && lead)
@@ -527,7 +527,7 @@ TypecheckVisitor::getCalleeFn(CallExpr *expr, PartialCallData &part) {
       // class_custom_new: a factory may return another type, in which case its
       // result must not be initialized as T.
       stmts.push_back(customNew ? static_cast<Stmt *>(N<IfStmt>(
-                                      N<CallExpr>(N<IdExpr>("isinstance"), clone(var),
+                                      N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), clone(var),
                                                   clone(expr->getExpr())),
                                       init))
                                 : init);
@@ -1039,7 +1039,7 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
               auto tup = transform(N<CallExpr>(N<IdExpr>(name), callExpr->items));
               if (startswith((*calleeFn->ast)[i].getName(), "**")) {
                 args[si].value = transform(N<CallExpr>(
-                    N<IdExpr>(getMangledMethod("", "FixedDict", "__new__")), tup,
+                    N<IdExpr>(getMangledMethod("", StdlibTypes::FixedDict, "__new__")), tup,
                     N<IntExpr>(extractClassGeneric(args[si].getExpr()->getType())
                                    ->getIntStatic()
                                    ->value)));
@@ -1146,9 +1146,9 @@ std::pair<bool, Expr *> TypecheckVisitor::transformSpecialCall(CallExpr *expr) {
     else
       return val->getValue() == getMangledMethod(module, cls, name);
   };
-  if (isF(ei, "", "superf")) {
+  if (isF(ei, "", StdlibTypes::SuperF)) {
     return {true, transformSuperF(expr)};
-  } else if (isF(ei, "", "FixedDict", "_index")) {
+  } else if (isF(ei, "", StdlibTypes::FixedDict, "_index")) {
     auto *function = ei->getType()->getFunc();
     auto *shape = extractFuncGeneric(function, 0);
     auto *key = extractFuncGeneric(function, 1);
@@ -1159,27 +1159,27 @@ std::pair<bool, Expr *> TypecheckVisitor::transformSpecialCall(CallExpr *expr) {
     auto position = std::find(names.begin(), names.end(), name);
     auto index = position == names.end() ? -1 : std::distance(names.begin(), position);
     return {true, transform(N<IntExpr>(index))};
-  } else if (isF(ei, "", "super") && expr->empty()) {
+  } else if (isF(ei, "", StdlibTypes::Super) && expr->empty()) {
     return {true, transformSuper()};
-  } else if (isF(ei, "", "__ptr__")) {
+  } else if (isF(ei, "", StdlibTypes::PtrOf)) {
     return {true, transformPtr(expr)};
-  } else if (isF(ei, "", "__array__", "__new__")) {
+  } else if (isF(ei, "", StdlibTypes::InternalArray, "__new__")) {
     return {true, transformArray(expr)};
-  } else if (isF(ei, "", "isinstance")) { // static
+  } else if (isF(ei, "", StdlibTypes::IsInstance)) { // static
     return {true, transformIsInstance(expr)};
   } else if (isF(ei, "std.internal.static", "len")) { // static
     return {true, transformStaticLen(expr)};
-  } else if (isF(ei, "", "hasattr")) {
+  } else if (isF(ei, "", StdlibTypes::HasAttr)) {
     return {true, transformHasAttr(expr)};
-  } else if (isF(ei, "", "hasattr_dynamic")) { // static
+  } else if (isF(ei, "", StdlibTypes::HasAttrDynamic)) { // static
     return {true, transformHasAttr(expr, true)};
-  } else if (isF(ei, "", "_getattr")) {
+  } else if (isF(ei, "", StdlibTypes::GetAttr)) {
     return {true, transformGetAttr(expr)};
-  } else if (isF(ei, "", "setattr")) {
+  } else if (isF(ei, "", StdlibTypes::SetAttr)) {
     return {true, transformSetAttr(expr)};
-  } else if (isF(ei, "", "type", "__new__")) {
+  } else if (isF(ei, "", StdlibTypes::Type, "__new__")) {
     return {true, transformTypeFn(expr)};
-  } else if (isF(ei, "", "compile_error")) {
+  } else if (isF(ei, "", StdlibTypes::CompileError)) {
     return {true, transformCompileError(expr)};
   } else if (isF(ei, "std.internal.static", "print")) {
     return {false, transformStaticPrintFn(expr)};
@@ -1257,7 +1257,7 @@ Expr *TypecheckVisitor::generatePartialCall(const std::string &mask,
                                std::vector<types::Type *>{fn->getFunc()}));
   efn->setDone();
   Expr *call = N<CallExpr>(
-      N<IdExpr>("Partial"),
+      N<IdExpr>(StdlibTypes::Partial),
       std::vector<CallArg>{CallArg{"args", args}, CallArg{"kwargs", kwargs},
                            CallArg{"M", N<StringExpr>(mask)}, CallArg{"F", efn}});
   return call;

@@ -44,7 +44,7 @@ void TypecheckVisitor::visit(SetExpr *expr) {
 void TypecheckVisitor::visit(DictExpr *expr) {
   expr->setType(instantiateUnbound());
   if (auto *expected = expr->getExpectedType();
-      expected && expected->is(getMangledClass("", "FixedDict"))) {
+      expected && expected->is(StdlibTypes::FixedDict)) {
     prepareDictLiteral(expr, true);
     resultExpr = transformFixedDict(expr->items);
     return;
@@ -103,7 +103,7 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
       auto *type = value->getClassType();
       if (!type)
         return nullptr;
-      if (!type->is(getMangledClass("", "FixedDict")))
+      if (!type->is(StdlibTypes::FixedDict))
         E(Error::CUSTOM, spread,
           "fixed dictionary literals can only expand fixed dictionaries");
       auto *shape = extractClassGeneric(type, 0);
@@ -134,7 +134,7 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
     append(name, N<IndexExpr>(N<IdExpr>(temporary), N<IntExpr>(1)));
   }
   return transform(N<StmtExpr>(
-      statements, N<CallExpr>(N<IdExpr>(getMangledClass("", "FixedDict")),
+      statements, N<CallExpr>(N<IdExpr>(StdlibTypes::FixedDict),
                               N<TupleExpr>(values), N<IntExpr>(generateKwId(names)))));
 }
 
@@ -179,7 +179,7 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
                           N<CallExpr>(N<DotExpr>(N<IdExpr>(optimizeVar), "__len__")))),
           (*cast<SuiteStmt>(optStmt))[1]);
       resultExpr = N<IfExpr>(
-          N<CallExpr>(N<IdExpr>("hasattr"), clone(origIter), N<StringExpr>("__len__")),
+          N<CallExpr>(N<IdExpr>(StdlibTypes::HasAttr), clone(origIter), N<StringExpr>("__len__")),
           N<StmtExpr>(optStmt, clone(var)), N<StmtExpr>(noOptStmt, var));
     } else {
       resultExpr = N<StmtExpr>(noOptStmt, var);
@@ -236,7 +236,7 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
         "generator cannot be compiled. If using static tuple generator, use tuple(...) "
         "instead.");
     }
-    unify(expr->getType(), instantiateType(getStdLibType("Generator"),
+    unify(expr->getType(), instantiateType(getStdLibType(StdlibTypes::Generator),
                                            {expr->getFinalExpr()->getType()}));
     if (realize(expr->getType()))
       expr->setDone();
@@ -280,7 +280,7 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
                  : instantiateType(getStdLibType(StdlibTypes::Optional),
                                    std::vector<Type *>{member});
     }
-    if (collectionCls->is("Int") && ti->is("float")) {
+    if (collectionCls->is(StdlibTypes::Int) && ti->is(StdlibTypes::Float)) {
       // Rule: int derives from float
       return ti->shared_from_this();
     } else if (collectionCls->name != StdlibTypes::Optional &&
@@ -292,7 +292,7 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
                ti->name != StdlibTypes::Optional) {
       return instantiateType(getStdLibType(StdlibTypes::Optional),
                              std::vector<types::Type *>{ti});
-    } else if (!collectionCls->is("pyobj") && ti->is("pyobj")) {
+    } else if (!collectionCls->is(StdlibTypes::PyObject) && ti->is(StdlibTypes::PyObject)) {
       // Rule: anything derives from pyobj
       return ti->shared_from_this();
     } else if (collectionCls->name != ti->name) {
@@ -333,7 +333,7 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
     if (!isDict && cast<StarExpr>(i)) {
       auto star = cast<StarExpr>(i);
       star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "__iter__")));
-      if (star->getExpr()->getType()->is("Generator"))
+      if (star->getExpr()->getType()->is(StdlibTypes::Generator))
         typ = extractClassGeneric(star->getExpr()->getType())->getClass();
     } else if (isDict && cast<KeywordStarExpr>(i)) {
       auto star = cast<KeywordStarExpr>(i);
@@ -343,7 +343,7 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
           !star->getExpr()->getClassType()->size())
         continue;
       star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "__iter__")));
-      if (star->getExpr()->getType()->is("Generator"))
+      if (star->getExpr()->getType()->is(StdlibTypes::Generator))
         typ = extractClassGeneric(star->getExpr()->getType())->getClass();
     } else {
       i = transform(i);

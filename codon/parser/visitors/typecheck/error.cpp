@@ -22,10 +22,10 @@ using namespace error;
 void TypecheckVisitor::visit(AssertStmt *stmt) {
   Expr *msg = N<StringExpr>("");
   if (stmt->getMessage())
-    msg = N<CallExpr>(N<IdExpr>("str"), stmt->getMessage());
+    msg = N<CallExpr>(N<IdExpr>(StdlibTypes::String), stmt->getMessage());
   auto test = ctx->inFunction() && ctx->getBase()->func->hasAttribute(Attr::Test);
   auto ex = N<CallExpr>(
-      N<DotExpr>(N<IdExpr>("__internal__"), test ? "seq_assert_test" : "seq_assert"),
+      N<DotExpr>(N<IdExpr>(StdlibTypes::Internal), test ? "seq_assert_test" : "seq_assert"),
       N<StringExpr>(stmt->getSrcInfo().file), N<IntExpr>(stmt->getSrcInfo().line), msg);
   auto cond = N<UnaryExpr>("!", stmt->getExpr());
   if (test) {
@@ -82,7 +82,7 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
       c->var = val->canonicalName;
     }
     c->exc = transform(c->getException());
-    if (c->getException() && extractClassType(c->getException())->is("pyobj")) {
+    if (c->getException() && extractClassType(c->getException())->is(StdlibTypes::PyObject)) {
       // Transform python.Error exceptions
 
       if (!stmt->hasAttribute(Attr::TryPyVar))
@@ -95,7 +95,7 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
             c->getSuite());
       }
       c->suite = SuiteStmt::wrap(N<IfStmt>(
-          N<CallExpr>(N<IdExpr>("isinstance"), N<DotExpr>(N<IdExpr>(pyVar), "pytype"),
+          N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), N<DotExpr>(N<IdExpr>(pyVar), "pytype"),
                       c->getException()),
           N<SuiteStmt>(c->getSuite(), N<BreakStmt>()), nullptr));
       cast<SuiteStmt>(pyCatchStmt->getSuite())->addStmt(c->getSuite());

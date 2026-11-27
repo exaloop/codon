@@ -294,7 +294,7 @@ void TypecheckVisitor::visit(PipeExpr *expr) {
 
   // Return T if t is of type `Generator[T]`; otherwise just `type(t)`
   auto getIterableType = [&](Type *t) {
-    if (t->is("Generator")) {
+    if (t->is(StdlibTypes::Generator)) {
       hasGenerator = true;
       return extractClassGeneric(t);
     }
@@ -450,7 +450,7 @@ void TypecheckVisitor::visit(IndexExpr *expr) {
     return;
   }
 
-  if (cls->is(getMangledClass("", "FixedDict"))) {
+  if (cls->is(StdlibTypes::FixedDict)) {
     auto *constant = expr->getIndex()->getType()->getStrStatic();
     if (constant) {
       if (!extractClassGeneric(cls, 0)->canRealize())
@@ -509,7 +509,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
         auto et = N<InstantiateExpr>(
             N<IdExpr>(StdlibTypes::Tuple),
             std::vector<Expr *>(expr->items.begin() + 1, expr->items.end()));
-        resultExpr = transform(N<InstantiateExpr>(N<IdExpr>("__NTuple__"),
+        resultExpr = transform(N<InstantiateExpr>(N<IdExpr>(StdlibTypes::NTuple),
                                                   std::vector<Expr *>{(*expr)[0], et}));
         return;
       }
@@ -651,7 +651,8 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
 /// @example
 ///   `start::step` -> `Slice(start, Optional.__new__(), step)`
 void TypecheckVisitor::visit(SliceExpr *expr) {
-  Expr *none = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Optional", "__new__")));
+  Expr *none =
+      N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "__new__")));
   resultExpr = transform(N<CallExpr>(N<IdExpr>(StdlibTypes::Slice),
                                      expr->getStart() ? expr->getStart() : clone(none),
                                      expr->getStop() ? expr->getStop() : clone(none),
@@ -971,8 +972,9 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
   }
   if (!lc->getClass()->isRecord() && !rc->getClass()->isRecord()) {
     // Both reference types: `return type._is(lhs, rhs)`
-    return transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "type", "_is")),
-                                 expr->getLhs(), expr->getRhs()));
+    return transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_is")),
+                    expr->getLhs(), expr->getRhs()));
   }
   if (lc->is(StdlibTypes::Optional)) {
     // lhs is optional: `return lhs.__is_optional__(rhs)`
@@ -1031,7 +1033,7 @@ Expr *TypecheckVisitor::transformBinaryInplaceMagic(BinaryExpr *expr, bool isAto
                                std::vector<types::Type *>{lt});
     if ((method = findBestMethod(lt, fmt::format("__atomic_{}__", magic),
                                  {ptr.get(), expr->getRhs()->getType()}))) {
-      expr->lexpr = N<CallExpr>(N<IdExpr>("__ptr__"), expr->getLhs());
+      expr->lexpr = N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), expr->getLhs());
     }
   }
 
@@ -1059,11 +1061,11 @@ Expr *TypecheckVisitor::transformBinaryMagic(const BinaryExpr *expr) {
   // (e.g. an array plus an int-or-complex scalar). Select both active types through
   // a helper that evaluates operands once, in source order, before testing their tags.
   if (lt->getUnion() || rt->getUnion())
-    return transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_binary")),
-                                 expr->getLhs(), expr->getRhs(),
-                                 N<StringExpr>(expr->getOp())));
+    return transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_binary")),
+                    expr->getLhs(), expr->getRhs(), N<StringExpr>(expr->getOp())));
 
-  if (!lt->is("pyobj") && rt->is("pyobj")) {
+  if (!lt->is(StdlibTypes::PyObject) && rt->is(StdlibTypes::PyObject)) {
     // Special case: `obj op pyobj` -> `rhs.__rmagic__(lhs)` on lhs
     // Assumes that pyobj implements all left and right magics
     auto l = getTemporaryVar("l");

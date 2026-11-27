@@ -111,9 +111,9 @@ void TypecheckVisitor::prepareVTables() {
       parameters.emplace_back(name, N<IdExpr>(argumentType->realizedName()));
       Expr *argument = N<IdExpr>(name);
       if (!index)
-        argument = N<CallExpr>(N<IdExpr>(getMangledMethod("", "type", "_force_cast")),
-                               argument,
-                               N<IdExpr>(extractFuncArgType(target)->realizedName()));
+        argument = N<CallExpr>(
+            N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_force_cast")), argument,
+            N<IdExpr>(extractFuncArgType(target)->realizedName()));
       else if (argumentStars[index] == 1)
         argument = N<StarExpr>(argument);
       else if (argumentStars[index] == 2)
@@ -294,9 +294,11 @@ void TypecheckVisitor::prepareVTables() {
   };
 
   auto realize_value_methods = [&]() {
-    auto *hashFunction = getFunction(getMangledMethod("", "Any", "__hash__"));
-    auto *equalFunction = getFunction(getMangledMethod("", "Any", "__eq__"));
-    auto *dictFunction = getFunction(getMangledMethod("", "TypeInfo", "value_dict"));
+    auto *hashFunction =
+        getFunction(getMangledMethod("", StdlibTypes::Any, "__hash__"));
+    auto *equalFunction = getFunction(getMangledMethod("", StdlibTypes::Any, "__eq__"));
+    auto *dictFunction =
+        getFunction(getMangledMethod("", StdlibTypes::TypeInfo, "value_dict"));
     bool needHash = hashFunction && !hashFunction->realizations.empty();
     bool needEqual = equalFunction && !equalFunction->realizations.empty();
     bool needDict = dictFunction && !dictFunction->realizations.empty();
@@ -304,7 +306,7 @@ void TypecheckVisitor::prepareVTables() {
       return false;
     auto *dictType = needDict ? getStdLibType(StdlibTypes::Dict)->getClass() : nullptr;
     std::vector<ir::Type *> pending;
-    auto *getInfo = getFunction(getMangledMethod("", "TypeInfo", "_get"));
+    auto *getInfo = getFunction(getMangledMethod("", StdlibTypes::TypeInfo, "_get"));
     for (const auto &[name, realization] : sorted_view(getInfo->realizations))
       pending.push_back(
           makeIRType(extractFuncGeneric(realization->getType())->getClass()));
@@ -326,7 +328,7 @@ void TypecheckVisitor::prepareVTables() {
       pending.pop_back();
       if (!type || !seen.insert(type).second)
         continue;
-      if (type->getAstType() && type->getAstType()->is(getMangledClass("", "Any")))
+      if (type->getAstType() && type->getAstType()->is(StdlibTypes::Any))
         continue;
       for (auto *used : type->getUsedTypes())
         pending.push_back(used);
@@ -351,8 +353,7 @@ void TypecheckVisitor::prepareVTables() {
         if (info->methods.count(id))
           return;
         auto pointer =
-            getClassFieldTypes(getStdLibType(getMangledClass("", "Any"))->getClass())
-                .front();
+            getClassFieldTypes(getStdLibType(StdlibTypes::Any)->getClass()).front();
         std::vector<CallArg> arguments;
         for (size_t index = 0; index < count; ++index)
           arguments.emplace_back("", typed_argument(pointer));
@@ -510,7 +511,7 @@ SuiteStmt *TypecheckVisitor::generateUnionTagAST(FuncType *type) {
     E(Error::CUSTOM, getSrcInfo(), "bad union tag");
   auto selfVar = type->ast->begin()->name;
   auto suite = N<SuiteStmt>(N<ReturnStmt>(
-      N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_data")),
+      N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
                   N<IdExpr>(selfVar), N<IdExpr>(unionTypes[tag]->realizedName()))));
   return suite;
 }
@@ -559,16 +560,18 @@ SuiteStmt *TypecheckVisitor::generateUnionIteratorAST(FuncType *type) {
     if (!iterableAlternatives[tag])
       continue;
     auto iterable =
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_data")),
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
                     N<IdExpr>("union"), N<IdExpr>(alternatives[tag]->realizedName()));
     Expr *iterator = N<CallExpr>(N<DotExpr>(iterable, "__iter__"));
     if (elementType)
-      iterator = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_iter_union")),
-                             iterator, clone(elementType));
+      iterator = N<CallExpr>(
+          N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_iter_union")), iterator,
+          clone(elementType));
     suite->addStmt(N<IfStmt>(
-        N<BinaryExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_tag")),
-                                  N<IdExpr>("union")),
-                      "==", N<IntExpr>(tag)),
+        N<BinaryExpr>(
+            N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
+                        N<IdExpr>("union")),
+            "==", N<IntExpr>(tag)),
         N<ReturnStmt>(iterator)));
   }
   suite->addStmt(clone(type->ast->getSuite()));
@@ -616,20 +619,20 @@ SuiteStmt *TypecheckVisitor::generateUnionBinaryAST(FuncType *type) {
       Expr *rightValue = N<IdExpr>("right");
       Expr *condition = nullptr;
       if (left->getUnion()) {
-        leftValue =
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_data")),
-                        leftValue, N<IdExpr>(leftTypes[leftTag]->realizedName()));
+        leftValue = N<CallExpr>(
+            N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")), leftValue,
+            N<IdExpr>(leftTypes[leftTag]->realizedName()));
         condition = N<BinaryExpr>(
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_tag")),
+            N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
                         N<IdExpr>("left")),
             "==", N<IntExpr>(leftTag));
       }
       if (right->getUnion()) {
-        rightValue =
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_data")),
-                        rightValue, N<IdExpr>(rightTypes[rightTag]->realizedName()));
+        rightValue = N<CallExpr>(
+            N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
+            rightValue, N<IdExpr>(rightTypes[rightTag]->realizedName()));
         Expr *selected = N<BinaryExpr>(
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_tag")),
+            N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
                         N<IdExpr>("right")),
             "==", N<IntExpr>(rightTag));
         condition = condition ? N<BinaryExpr>(condition, "&&", selected) : selected;
@@ -650,8 +653,8 @@ SuiteStmt *TypecheckVisitor::generateUnionBinaryAST(FuncType *type) {
   auto suite = N<SuiteStmt>();
   for (auto &[condition, value] : candidates) {
     if (resultType)
-      value = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_new")), value,
-                          clone(resultType));
+      value = N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_new")),
+                          value, clone(resultType));
     suite->addStmt(N<IfStmt>(condition, N<ReturnStmt>(value)));
   }
   // The original generated-method stub reports unsupported active operand pairs.
@@ -693,20 +696,22 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
     Expr *value = name.empty() ? N<IndexExpr>(N<IdExpr>(args), N<IntExpr>(index))
                                : N<IndexExpr>(N<IdExpr>(kwargs), N<StringExpr>(name));
     if (selected && selected != original && original->getUnion())
-      value = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_data")), value,
-                          N<IdExpr>(selected->realizedName()));
+      value =
+          N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
+                      value, N<IdExpr>(selected->realizedName()));
     return value;
   };
   std::vector<std::pair<Expr *, Expr *>> candidates;
   std::map<std::string, Type *> unionTypes;
   size_t tag = 0;
   for (auto &t : unionTyp->getRealizationTypes()) {
-    Expr *condition =
-        N<BinaryExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_tag")),
-                                  N<IdExpr>("union")),
-                      "==", N<IntExpr>(tag++));
-    Expr *receiver = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_data")),
-                                 N<IdExpr>("union"), N<IdExpr>(t->realizedName()));
+    Expr *condition = N<BinaryExpr>(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
+                    N<IdExpr>("union")),
+        "==", N<IntExpr>(tag++));
+    Expr *receiver =
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
+                    N<IdExpr>("union"), N<IdExpr>(t->realizedName()));
     Type *typ = nullptr;
     if (isCall) {
       // Splitting N int|str arguments creates 2^N branches even if their declared
@@ -754,8 +759,9 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
             for (auto member : alternatives->getRealizationTypes()) {
               selected[index] = member;
               auto matches = N<BinaryExpr>(
-                  N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get_tag")),
-                              argumentValue(index, nullptr, "args", "kwargs")),
+                  N<CallExpr>(
+                      N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
+                      argumentValue(index, nullptr, "args", "kwargs")),
                   "==", N<IntExpr>(argumentTag++));
               self(self, index + 1,
                    N<BinaryExpr>(clone(selectedCondition), "&&", matches));
@@ -837,9 +843,9 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
     std::vector<Expr *> args;
     for (auto &i : unionTypes | std::views::keys)
       args.push_back(N<IdExpr>(i));
-    auto w = N<InstantiateExpr>(N<IdExpr>(getMangledClass("", "Union")), args);
+    auto w = N<InstantiateExpr>(N<IdExpr>(StdlibTypes::Union), args);
     for (auto &[_, e] : candidates)
-      e = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_new")),
+      e = N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_new")),
                       std::vector<Expr *>{e, w});
   }
   for (auto &[condition, expr] : candidates)
@@ -888,22 +894,26 @@ SuiteStmt *TypecheckVisitor::generateSpecialAst(types::FuncType *type) {
              isHeterogenous(extractFuncArgType(type, 0))) {
     // Special case: do not realize auto-generated heterogenous __getitem__
     E(Error::EXPECTED_TYPE, getSrcInfo(), "iterable");
-  } else if (startswith(ast->name, "Function.__call_internal__") ||
+  } else if (startswith(ast->name, StdlibTypes::Function + ".__call_internal__") ||
              startswith(ast->name, getMangledFunc("std.internal.dlopen", "_call_c"))) {
     return generateFunctionCallInternalAST(type);
-  } else if (startswith(ast->name, "Union.__new__")) {
+  } else if (startswith(ast->name, StdlibTypes::Union + ".__new__")) {
     return generateUnionNewAST(type);
-  } else if (startswith(ast->name, getMangledMethod("", "Union", "_tag"))) {
+  } else if (startswith(ast->name, getMangledMethod("", StdlibTypes::Union, "_tag"))) {
     return generateUnionTagAST(type);
-  } else if (startswith(ast->name, getMangledMethod("", "Union", "_dispatch"))) {
+  } else if (startswith(ast->name,
+                        getMangledMethod("", StdlibTypes::Union, "_dispatch"))) {
     return generateUnionDispatchAST(type);
-  } else if (startswith(ast->name, getMangledMethod("", "Union", "__iter__"))) {
+  } else if (startswith(ast->name,
+                        getMangledMethod("", StdlibTypes::Union, "__iter__"))) {
     return generateUnionIteratorAST(type);
-  } else if (startswith(ast->name, getMangledMethod("", "Union", "_binary"))) {
+  } else if (startswith(ast->name,
+                        getMangledMethod("", StdlibTypes::Union, "_binary"))) {
     return generateUnionBinaryAST(type);
-  } else if (startswith(ast->name, getMangledMethod("", "FixedDict", "_keys"))) {
+  } else if (startswith(ast->name,
+                        getMangledMethod("", StdlibTypes::FixedDict, "_keys"))) {
     return generateNamedKeysAST(type);
-  } else if (startswith(ast->name, getMangledMethod("", "__magic__", "mul"))) {
+  } else if (startswith(ast->name, getMangledMethod("", StdlibTypes::Magic, "mul"))) {
     return generateTupleMulAST(type);
   } else if (startswith(ast->name, getMangledMethod("", "TypeInfo", "_init_params"))) {
     return generateTypeInfoInitAST(type);
@@ -911,7 +921,8 @@ SuiteStmt *TypecheckVisitor::generateSpecialAst(types::FuncType *type) {
                         getMangledMethod("", "TypeInfo", "_value_method_id"))) {
     return N<SuiteStmt>(N<ReturnStmt>(
         N<IntExpr>(valueMethodId(getStrLiteral(extractFuncGeneric(type))))));
-  } else if (startswith(ast->name, getMangledMethod("", "Super", "_dispatch"))) {
+  } else if (startswith(ast->name,
+                        getMangledMethod("", StdlibTypes::SuperType, "_dispatch"))) {
     return generateSuperDispatchAST(type);
   }
   return nullptr;
@@ -1061,7 +1072,8 @@ Expr *TypecheckVisitor::transformSuper() {
   auto typExpr = N<IdExpr>(lexical->name);
   typExpr->setType(instantiateTypeVar(lexical));
   return transform(
-      N<CallExpr>(N<IdExpr>(getMangledMethod("", "Super", "__new__")), typExpr, self));
+      N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::SuperType, "__new__")),
+                  typExpr, self));
 }
 
 /// Typecheck __ptr__ method. This method creates a pointer to an object. Ensure that
@@ -1129,9 +1141,9 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
     if (typExpr->getOrigExpr() && cast<TupleExpr>(typExpr->getOrigExpr())) {
       Expr *result = transform(N<BoolExpr>(false));
       for (auto *i : *cast<TupleExpr>(typExpr->getOrigExpr())) {
-        result = transform(N<BinaryExpr>(
-            result, "||",
-            N<CallExpr>(N<IdExpr>("isinstance"), expr->begin()->getExpr(), i)));
+        result = transform(N<BinaryExpr>(result, "||",
+                                         N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
+                                                     expr->begin()->getExpr(), i)));
       }
       return result;
     }
@@ -1141,11 +1153,14 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
   if (isTypeExpr(typExpr) && extractType(typExpr)->is(StdlibTypes::Type)) {
     return transform(N<BoolExpr>(isTypeExpr(expr->begin()->value) ||
                                  typ->is(StdlibTypes::TypeWrap)));
-  } else if (tei && tei->getValue() == "type[Tuple]") {
+  } else if (tei &&
+             tei->getValue() == StdlibTypes::Type + "[" + StdlibTypes::Tuple + "]") {
     return transform(N<BoolExpr>(typ->is(StdlibTypes::Tuple)));
-  } else if (tei && tei->getValue() == "type[ByVal]") {
+  } else if (tei &&
+             tei->getValue() == StdlibTypes::Type + "[" + StdlibTypes::ByVal + "]") {
     return transform(N<BoolExpr>(typ->isRecord()));
-  } else if (tei && tei->getValue() == "type[ByRef]") {
+  } else if (tei &&
+             tei->getValue() == StdlibTypes::Type + "[" + StdlibTypes::ByRef + "]") {
     return transform(N<BoolExpr>(!typ->isRecord()));
   } else if (!extractType(typExpr)->getUnion() && typ->getUnion()) {
     auto unionTypes = typ->getUnion()->getRealizationTypes();
@@ -1168,8 +1183,8 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
         N<BinaryExpr>(N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_get_tag"),
                                   expr->begin()->getExpr()),
                       "==", N<IntExpr>(tag)));
-  } else if (typExpr->getType()->is("pyobj")) {
-    if (typ->is("pyobj")) {
+  } else if (typExpr->getType()->is(StdlibTypes::PyObject)) {
+    if (typ->is(StdlibTypes::PyObject)) {
       return transform(
           N<CallExpr>(N<IdExpr>(getMangledFunc("std.internal.python", "_isinstance")),
                       expr->begin()->getExpr(), (*expr)[1].getExpr()));
@@ -1192,8 +1207,9 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
 
   std::string instCall = "_isinstance";
   if (typ->is(StdlibTypes::Any) && !isTypeExpr(expr->begin()->value)) {
-    return transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Any", instCall)),
-                                 expr->begin()->getExpr(), (*expr)[1].getExpr()));
+    return transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Any, instCall)),
+                    expr->begin()->getExpr(), (*expr)[1].getExpr()));
   }
 
   if (getClass(targetType->getClass())->hasRTTI() &&
@@ -1213,9 +1229,9 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
     for (auto &tx : getMRO(targetType->getClass())) {
       types::Type::Unification us;
       if (tx->unify(typ, &us) >= 0) {
-        return transform(
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", "RTTIType", instCall)),
-                        expr->begin()->getExpr(), (*expr)[1].getExpr()));
+        return transform(N<CallExpr>(
+            N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, instCall)),
+            expr->begin()->getExpr(), (*expr)[1].getExpr()));
       }
       us.undo();
     }
@@ -1288,8 +1304,8 @@ Expr *TypecheckVisitor::transformHasAttr(CallExpr *expr, bool allow_dynamic) {
         return nullptr;
       auto te = N<IdExpr>(tu->getClass()->realizedName());
       auto e = N<BinaryExpr>(
-          N<CallExpr>(N<IdExpr>("isinstance"), (*expr)[0].getExpr(), te), "&&",
-          N<CallExpr>(N<IdExpr>("hasattr"), te, N<StringExpr>(attr)));
+          N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), (*expr)[0].getExpr(), te),
+          "&&", N<CallExpr>(N<IdExpr>(StdlibTypes::HasAttr), te, N<StringExpr>(attr)));
       cond = !cond ? e : N<BinaryExpr>(cond, "||", e);
     }
     if (!cond)
@@ -1307,7 +1323,7 @@ Expr *TypecheckVisitor::transformHasAttr(CallExpr *expr, bool allow_dynamic) {
 
   if (!exists && allow_dynamic && getClass(typ)->hasRTTI()) {
     return transform(
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", "RTTIType", "_hasattr")),
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, "_hasattr")),
                     expr->begin()->getExpr(), N<StringExpr>(attr)));
   }
   return transform(N<BoolExpr>(exists));
@@ -1325,10 +1341,10 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
     if (!typ)
       return nullptr;
     if (getClass(typ)->hasRTTI()) {
-      return transform(
-          N<CallExpr>(N<IdExpr>(getMangledMethod("", "RTTIType", "_getattr")),
-                      expr->begin()->getExpr(), N<StringExpr>(attr),
-                      N<IdExpr>(attrType->realizedName())));
+      return transform(N<CallExpr>(
+          N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, "_getattr")),
+          expr->begin()->getExpr(), N<StringExpr>(attr),
+          N<IdExpr>(attrType->realizedName())));
     } else {
       E(Error::DOT_NO_ATTR, expr, extractType(expr->begin()->getExpr())->prettyString(),
         attr);
@@ -1356,7 +1372,7 @@ Expr *TypecheckVisitor::transformSetAttr(CallExpr *expr) {
     auto [_, found] = getAttr(expr->begin()->getExpr(), attr);
     if (!found) {
       return transform(N<CallExpr>(
-          N<IdExpr>(getMangledMethod("", "RTTIType", "_setattr")),
+          N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, "_setattr")),
           expr->begin()->getExpr(), N<StringExpr>(attr), (*expr)[1].getExpr()));
     }
   }
@@ -1381,7 +1397,7 @@ Expr *TypecheckVisitor::transformTupleFn(CallExpr *expr) {
     return nullptr;
 
   if (!isTypeExpr(expr->begin()->getExpr())) {
-    if (cls->is(getMangledClass("", "FixedDict")))
+    if (cls->is(StdlibTypes::FixedDict))
       return transform(N<CallExpr>(N<DotExpr>(expr->begin()->getExpr(), "keys")));
   }
 
@@ -1774,8 +1790,9 @@ SuiteStmt *TypecheckVisitor::generateTypeInfoInitAST(FuncType *type) {
         N<DotExpr>(N<DotExpr>(N<IdExpr>("self"), "_fields"), "append"),
         N<TupleExpr>(std::vector<Expr *>{
             N<StringExpr>(fn), N<IntExpr>(getClassRealization(tp)->id),
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", "type", "_get_class_offset")),
-                        N<IdExpr>(t->realizedName()), N<IntExpr>(fi++))}))));
+            N<CallExpr>(
+                N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_get_class_offset")),
+                N<IdExpr>(t->realizedName()), N<IntExpr>(fi++))}))));
   }
   return suite;
 }
@@ -1825,7 +1842,7 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
       continue;
     auto *call = N<CallExpr>(
         N<DotExpr>(N<IdExpr>((*base)->realizedName()), attr->value),
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", "type", "_force_cast")),
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_force_cast")),
                     N<DotExpr>(N<IdExpr>("self"), "_obj"),
                     N<IdExpr>((*base)->realizedName())),
         N<StarExpr>(N<IdExpr>("args")), N<KeywordStarExpr>(N<IdExpr>("kwargs")));
@@ -1881,7 +1898,7 @@ TypecheckVisitor::populateStaticTupleLoop(Expr *iter,
   for (auto &a : *call) {
     stmt->rhs = transform(clean_clone(a.value));
     if (auto st = stmt->rhs->getType()->getStatic()) {
-      stmt->type = N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>(st->name));
+      stmt->type = N<IdExpr>(StdlibTypes::Literal + st->name);
     } else {
       stmt->type = nullptr;
     }
@@ -1904,7 +1921,7 @@ TypecheckVisitor::populateSimpleStaticRangeLoop(Expr *iter,
     E(Error::STATIC_RANGE_BOUNDS, fn, MAX_STATIC_ITER, ed);
   for (int64_t i = 0; i < ed; i++) {
     stmt->rhs = N<IntExpr>(i);
-    stmt->type = N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"));
+    stmt->type = N<IdExpr>(StdlibTypes::LiteralInt);
     block.push_back(clone(stmt));
   }
   return block;
@@ -1927,7 +1944,7 @@ TypecheckVisitor::populateStaticRangeLoop(Expr *iter,
       std::abs(st - ed) / std::abs(step));
   for (int64_t i = st; step > 0 ? i < ed : i > ed; i += step) {
     stmt->rhs = N<IntExpr>(i);
-    stmt->type = N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"));
+    stmt->type = N<IdExpr>(StdlibTypes::LiteralInt);
     block.push_back(clone(stmt));
   }
   return block;
@@ -2002,7 +2019,7 @@ TypecheckVisitor::populateStaticEnumerateLoop(Expr *iter,
     for (size_t i = 0; i < getClassFields(typ).size(); i++) {
       auto b = N<SuiteStmt>(std::vector<Stmt *>{
           N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(i),
-                        N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"))),
+                        N<IdExpr>(StdlibTypes::LiteralInt)),
           N<AssignStmt>(
               N<IdExpr>(vars[1]),
               N<IndexExpr>(clone((*cast<CallExpr>(iter))[0].value), N<IntExpr>(i)))});
@@ -2032,13 +2049,11 @@ TypecheckVisitor::populateStaticVarsLoop(Expr *iter,
          sorted_view(getClass(extractClassGeneric(typ))->classVars)) {
       std::vector<Stmt *> stmts;
       if (withIdx) {
-        stmts.push_back(
-            N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),
-                          N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"))));
+        stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),
+                                      N<IdExpr>(StdlibTypes::LiteralInt)));
       }
-      stmts.push_back(
-          N<AssignStmt>(N<IdExpr>(vars[withIdx]), N<StringExpr>(fieldName),
-                        N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("str"))));
+      stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[withIdx]), N<StringExpr>(fieldName),
+                                    N<IdExpr>(StdlibTypes::LiteralStr)));
       stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[withIdx + 1]), N<IdExpr>(fieldVar)));
       auto b = N<SuiteStmt>(stmts);
       block.push_back(b);
@@ -2048,13 +2063,11 @@ TypecheckVisitor::populateStaticVarsLoop(Expr *iter,
     for (auto &f : getClassFields(typ)) {
       std::vector<Stmt *> stmts;
       if (withIdx) {
-        stmts.push_back(
-            N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),
-                          N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"))));
+        stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),
+                                      N<IdExpr>(StdlibTypes::LiteralInt)));
       }
-      stmts.push_back(
-          N<AssignStmt>(N<IdExpr>(vars[withIdx]), N<StringExpr>(f.name),
-                        N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("str"))));
+      stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[withIdx]), N<StringExpr>(f.name),
+                                    N<IdExpr>(StdlibTypes::LiteralStr)));
       stmts.push_back(
           N<AssignStmt>(N<IdExpr>(vars[withIdx + 1]),
                         N<DotExpr>(clone((*cast<CallExpr>(iter))[0].value), f.name)));
@@ -2085,9 +2098,8 @@ TypecheckVisitor::populateStaticVarTypesLoop(Expr *iter,
     for (size_t i = 0; i < utyp->getRealizationTypes().size(); i++) {
       std::vector<Stmt *> stmts;
       if (withIdx) {
-        stmts.push_back(
-            N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(i),
-                          N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"))));
+        stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(i),
+                                      N<IdExpr>(StdlibTypes::LiteralInt)));
       }
       stmts.push_back(
           N<AssignStmt>(N<IdExpr>(vars[1]),
@@ -2102,9 +2114,8 @@ TypecheckVisitor::populateStaticVarTypesLoop(Expr *iter,
       seqassert(ta, "cannot realize '{}'", f.type->debugString(2));
       std::vector<Stmt *> stmts;
       if (withIdx) {
-        stmts.push_back(
-            N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),
-                          N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("int"))));
+        stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),
+                                      N<IdExpr>(StdlibTypes::LiteralInt)));
       }
       stmts.push_back(
           N<AssignStmt>(N<IdExpr>(vars[withIdx]), N<IdExpr>(ta->realizedName())));
@@ -2129,9 +2140,8 @@ TypecheckVisitor::populateStaticMethodsLoop(Expr *iter,
   std::vector<Stmt *> block;
   size_t idx = 0;
   for (const auto &[m, _] : sorted_view(getClass(typ->getClass())->methods)) {
-    auto b = N<SuiteStmt>(
-        N<AssignStmt>(N<IdExpr>(vars[0]), N<StringExpr>(m),
-                      N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>("str"))));
+    auto b = N<SuiteStmt>(N<AssignStmt>(N<IdExpr>(vars[0]), N<StringExpr>(m),
+                                        N<IdExpr>(StdlibTypes::LiteralStr)));
     block.push_back(b);
   }
   return block;

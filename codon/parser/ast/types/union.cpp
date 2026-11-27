@@ -69,7 +69,8 @@ std::string UnionType::debugString(char mode) const {
   for (auto &a : generics[0].type->getClass()->generics)
     gss.insert(a.debugString(mode));
   std::string s = join(gss, "|");
-  return (name + (s.empty() ? "" : ("[" + s + "]")));
+  return ((mode == 0 ? cache->rev(name) : name) +
+          (s.empty() ? "" : ("[" + s + "]")));
 }
 
 std::string UnionType::realizedName() const {

@@ -1,3 +1,21 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-# (empty)
+TYPE_CHECKING: Literal[bool] = False
+
+Any: type = Any
+Callable: type = Callable
+ClassVar: type = ClassVar
+Dict: type = Dict
+Iterator: type = Generator
+List: type = List
+# Literal = Literal
+NoReturn: type = NoneType
+Optional: type = Optional
+Set: type = Set
+Tuple: type = Tuple
+TypeVar: type = type
+Union: type = Union
+
+overload = overload
+cast = cast
+

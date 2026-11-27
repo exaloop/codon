@@ -28,7 +28,8 @@ TranslateVisitor::TranslateVisitor(std::shared_ptr<TranslateContext> ctx)
 
 ir::Func *TranslateVisitor::apply(Cache *cache, Stmt *stmts) {
   ir::BodiedFunc *main = nullptr;
-  auto none = cache->classes["NoneType"].realizations["NoneType"]->ir;
+  auto none =
+      cache->classes[StdlibTypes::NoneType].realizations[StdlibTypes::NoneType]->ir;
 
   if (cache->compiler->getOptions()->jit) {
     auto fnName = fmt::format("_jit_{}", cache->jitCell);
@@ -198,8 +199,8 @@ void TranslateVisitor::defaultVisit(Expr *n) {
 void TranslateVisitor::visit(NoneExpr *expr) {
   auto f = expr->getType()->is(StdlibTypes::Optional)
                ? expr->getType()->realizedName() + ":" +
-                     getMangledMethod("", "Optional", "__new__")
-               : getMangledMethod("", "NoneType", "__new__");
+                     getMangledMethod("", StdlibTypes::Optional, "__new__")
+               : getMangledMethod("", StdlibTypes::NoneType, "__new__");
   auto val = ctx->find(f);
   seqassert(val, "cannot find '{}'", f);
   result = make<ir::CallInstr>(expr, make<ir::VarValue>(expr, val->getFunc()),
@@ -219,7 +220,7 @@ void TranslateVisitor::visit(FloatExpr *expr) {
 }
 
 void TranslateVisitor::visit(StringExpr *expr) {
-  if (expr->getType()->is("bytes"))
+  if (expr->getType()->is(StdlibTypes::Bytes))
     result = make<ir::BytesConst>(expr, expr->getValue(), getType(expr->getType()));
   else
     result = make<ir::StringConst>(expr, expr->getValue(), getType(expr->getType()));
@@ -237,7 +238,7 @@ void TranslateVisitor::visit(IdExpr *expr) {
     result = make<ir::VarValue>(expr, f);
   } else {
     // Just use NoneType which is {} (same as type)
-    auto ntval = ctx->find(getMangledMethod("", "NoneType", "__new__"));
+    auto ntval = ctx->find(getMangledMethod("", StdlibTypes::NoneType, "__new__"));
     seqassert(ntval, "cannot find '{}'", "NoneType.__new__");
     result = make<ir::CallInstr>(expr, make<ir::VarValue>(expr, ntval->getFunc()),
                                  std::vector<ir::Value *>{});
@@ -319,7 +320,7 @@ void TranslateVisitor::visit(GeneratorExpr *expr) {
 
 void TranslateVisitor::visit(CallExpr *expr) {
   auto ei = cast<IdExpr>(expr->getExpr());
-  if (ei && ei->getValue() == getMangledFunc("", "__ptr__")) {
+  if (ei && ei->getValue() == getMangledFunc("", StdlibTypes::PtrOf)) {
     auto head = expr->begin()->getExpr();
     ir::FlowInstr *pre = cast<ir::FlowInstr>(transform(head));
     while (auto sexp = cast<StmtExpr>(head))
@@ -345,7 +346,8 @@ void TranslateVisitor::visit(CallExpr *expr) {
       result = pv;
     }
     return;
-  } else if (ei && ei->getValue() == getMangledMethod("", "__array__", "__new__")) {
+  } else if (ei && ei->getValue() ==
+                       getMangledMethod("", StdlibTypes::InternalArray, "__new__")) {
     auto fnt = expr->getExpr()->getType()->getFunc();
     auto sz = fnt->funcGenerics[0].type->getIntStatic()->value;
     auto typ = fnt->funcParent->getClass()->generics[0].getType();
@@ -355,8 +357,8 @@ void TranslateVisitor::visit(CallExpr *expr) {
     result = make<ir::StackAllocInstr>(expr, ptrType, sz);
     return;
   } else if (ei &&
-             startswith(ei->getValue(),
-                        getMangledMethod("", "Generator", "_yield_in_no_suspend"))) {
+             startswith(ei->getValue(), getMangledMethod("", StdlibTypes::Generator,
+                                                         "_yield_in_no_suspend"))) {
     result = make<ir::YieldInInstr>(expr, getType(expr->getType()), false);
     return;
   }
@@ -525,7 +527,7 @@ void TranslateVisitor::visit(ExprStmt *stmt) {
   IdExpr *ei = nullptr;
   auto ce = cast<CallExpr>(stmt->getExpr());
   if (ce && ((ei = cast<IdExpr>(ce->getExpr()))) &&
-      ei->getValue() == getMangledMethod("", "Generator", "_yield_final")) {
+      ei->getValue() == getMangledMethod("", StdlibTypes::Generator, "_yield_final")) {
     result = make<ir::YieldInstr>(stmt, transform((*ce)[0].value), true);
     ctx->getBase()->setGenerator();
   } else {

@@ -479,7 +479,7 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
     // Case: transform `pyobj.member = value` to `pyobj._setattr("member", value)`.
     // Mirrors the read path in @c getClassMember, deferring the attribute write to
     // CPython at runtime.
-    if (!member && lhsClass->is("pyobj")) {
+    if (!member && lhsClass->is(StdlibTypes::PyObject)) {
       resultStmt = transform(
           N<ExprStmt>(N<CallExpr>(N<DotExpr>(stmt->getLhs(), "_setattr"),
                                   N<StringExpr>(stmt->getMember()), stmt->getRhs())));
@@ -549,11 +549,11 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
 std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stmt) {
   // Case: capsule operations
   if (auto c = cast<CallExpr>(stmt->getLhs());
-      c && isFunctionExpr(c->getExpr(), getMangledMethod("", "Capsule", "_get"))) {
+      c && isFunctionExpr(c->getExpr(), getMangledMethod("", StdlibTypes::Capsule, "_get"))) {
     return {
         true,
         transform(N<AssignStmt>(
-            N<IndexExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Capsule", "_ptr")),
+            N<IndexExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Capsule, "_ptr")),
                                      c->begin()->getExpr()),
                          N<IntExpr>(0)),
             stmt->getRhs()))};
@@ -606,7 +606,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stm
         return {true,
                 transform(N<ExprStmt>(N<CallExpr>(
                     N<IdExpr>(method->getFuncName()),
-                    N<CallExpr>(N<IdExpr>("__ptr__"), stmt->getLhs()), (*call)[1])))};
+                    N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()), (*call)[1])))};
       }
     }
   }
@@ -623,7 +623,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stm
               findBestMethod(lhsClass, "__atomic_xchg__", {ptrType.get(), rhsClass})) {
         return {true, transform(N<ExprStmt>(
                           N<CallExpr>(N<IdExpr>(m->getFuncName()),
-                                      N<CallExpr>(N<IdExpr>("__ptr__"), stmt->getLhs()),
+                                      N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()),
                                       stmt->getRhs())))};
       }
     }
