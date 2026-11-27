@@ -114,9 +114,9 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
     if (auto ei = cast<IdExpr>(ci->getExpr());
         ei && ei->getType() && ei->getType()->getFunc() &&
         (startswith(ei->getType()->getFunc()->getFuncName(),
-                    getMangledMethod("", "RTTIType", "_isinstance")) ||
+                    getMangledMethod("", StdlibTypes::RTTIType, "_isinstance")) ||
          startswith(ei->getType()->getFunc()->getFuncName(),
-                    getMangledMethod("", "Any", "_isinstance")))) {
+                    getMangledMethod("", StdlibTypes::Any, "_isinstance")))) {
       if (auto arg = cast<IdExpr>((*ci)[0])) {
         // isinstance(a, T) ->
         // { if (c := isinstance(a, T)): i = getinstance(a, T)) } ; c
@@ -241,7 +241,7 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
 
   // Convenience function to generate `isinstance(e, typ)` calls
   auto isinstance = [&](Expr *e, const std::string &typ) -> Expr * {
-    return N<CallExpr>(N<IdExpr>("isinstance"), clone(e), N<IdExpr>(typ));
+    return N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), clone(e), N<IdExpr>(typ));
   };
   // Keep ellipsis gaps and also accept the *_ spelling
   auto findWildcard = [&](const std::vector<Expr *> &items) {
@@ -265,12 +265,12 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
   } else if (cast<IntExpr>(pattern) || cast<BoolExpr>(pattern)) {
     // Bool and int patterns
     return N<IfStmt>(
-        isinstance(var, cast<BoolExpr>(pattern) ? StdlibTypes::Bool : "int"),
+        isinstance(var, cast<BoolExpr>(pattern) ? StdlibTypes::Bool : StdlibTypes::Int),
         N<IfStmt>(N<BinaryExpr>(var, "==", pattern), suite));
   } else if (auto er = cast<RangeExpr>(pattern)) {
     // Range pattern
     return N<IfStmt>(
-        isinstance(var, "int"),
+        isinstance(var, StdlibTypes::Int),
         N<IfStmt>(N<BinaryExpr>(var, ">=", er->start),
                   N<IfStmt>(N<BinaryExpr>(clone(var), "<=", er->stop), suite)));
   } else if (cast<TupleExpr>(pattern) || cast<ListExpr>(pattern)) {
@@ -333,7 +333,8 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
           E(Error::CUSTOM, arg.getExpr(), "expected a keyword class pattern");
         auto attribute = getTemporaryVar("match_attr");
         suite = N<IfStmt>(
-            N<CallExpr>(N<IdExpr>("hasattr"), clone(var), N<StringExpr>(arg.getName())),
+            N<CallExpr>(N<IdExpr>(StdlibTypes::HasAttr), clone(var),
+                        N<StringExpr>(arg.getName())),
             N<TryStmt>(N<AssignStmt>(N<IdExpr>(attribute),
                                      N<DotExpr>(clone(var), arg.getName())),
                        std::vector<ExceptStmt *>{N<ExceptStmt>(
@@ -358,23 +359,23 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
               N<BinaryExpr>(clone(var), "is not", N<NoneExpr>()),
               N<SuiteStmt>(N<AssignStmt>(N<IdExpr>(temporary),
                                          N<CallExpr>(N<IdExpr>("unwrap"), clone(var))),
-                           N<IfStmt>(N<CallExpr>(N<IdExpr>("isinstance"),
+                           N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
                                                  N<IdExpr>(temporary), clone(head)),
                                      optionalSuite))),
-          N<IfStmt>(N<CallExpr>(N<IdExpr>("isinstance"), var, head), suite));
+          N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), var, head), suite));
     }
   }
 
   pattern = transform(pattern); // transform to check for pattern errors
   if (cast<EllipsisExpr>(pattern))
-    pattern = N<CallExpr>(N<IdExpr>("ellipsis"));
+    pattern = N<CallExpr>(N<IdExpr>(StdlibTypes::Ellipsis));
   // Fallback (`__match__`) pattern
   auto p = N<IfStmt>(
-      N<CallExpr>(N<IdExpr>("hasattr"), clone(var), N<StringExpr>("__match__"),
-                  clone(pattern)),
+      N<CallExpr>(N<IdExpr>(StdlibTypes::HasAttr), clone(var),
+                  N<StringExpr>("__match__"), clone(pattern)),
       N<IfStmt>(N<CallExpr>(N<DotExpr>(clone(var), "__match__"), clone(pattern)),
                 clone(suite)),
-      N<IfStmt>(N<CallExpr>(N<IdExpr>("isinstance"),
+      N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
                             N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(var)),
                             N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(pattern))),
                 N<IfStmt>(N<BinaryExpr>(var, "==", pattern), suite)));

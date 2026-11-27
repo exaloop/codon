@@ -25,12 +25,8 @@ Type *StaticType::getNonStaticType() const { return cache->findClass(name); }
 /*****************************************************************/
 
 IntStaticType::IntStaticType(Cache *cache, int64_t i)
-    : StaticType(cache, "Int"), value(i) {
-  _rn = "Int[64]";
-  // auto base = cache->findClass(name);
-  // seqassert(base, "cannot locate Int");
-  // generics = base->generics;
-  // isTuple = base->isTuple;
+    : StaticType(cache, StdlibTypes::Int), value(i) {
+  _rn = StdlibTypes::Int + "[64]";
 }
 
 int IntStaticType::unify(Type *typ, Unification *us) {
@@ -60,12 +56,14 @@ std::string IntStaticType::debugString(char mode) const {
 
 Expr *IntStaticType::getStaticExpr() const { return cache->N<IntExpr>(value); }
 
-Type *IntStaticType::getNonStaticType() const { return cache->findClass("Int[64]"); }
+Type *IntStaticType::getNonStaticType() const {
+  return cache->findClass(StdlibTypes::Int + "[64]");
+}
 
 /*****************************************************************/
 
 StrStaticType::StrStaticType(Cache *cache, std::string s)
-    : StaticType(cache, "str"), value(std::move(s)) {}
+    : StaticType(cache, StdlibTypes::String), value(std::move(s)) {}
 
 int StrStaticType::unify(Type *typ, Unification *us) {
   if (auto t = typ->getStrStatic()) {
@@ -98,7 +96,7 @@ Expr *StrStaticType::getStaticExpr() const { return cache->N<StringExpr>(value);
 /*****************************************************************/
 
 BoolStaticType::BoolStaticType(Cache *cache, bool b)
-    : StaticType(cache, "bool"), value(b) {}
+    : StaticType(cache, StdlibTypes::Bool), value(b) {}
 
 int BoolStaticType::unify(Type *typ, Unification *us) {
   if (auto t = typ->getBoolStatic()) {

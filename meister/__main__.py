@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from .bridge import __python__
+from .bridge import CODON
 
 
 def main_codon(argv):
@@ -222,7 +222,7 @@ def main(argv):
 #         pass
 
 if __name__ == "__main__":
-    if __python__:
-        raise SystemExit(main(sys.argv[1:]))
-    else:
+    if CODON:
         main_codon(sys.argv[1:])
+    else:
+        raise SystemExit(main(sys.argv[1:]))

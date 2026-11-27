@@ -1,13 +1,8 @@
 if not hasattr(str, "from_ptr"):
     from typing import Literal
+__codon__: Literal[bool] = hasattr(str, "from_ptr")
 
-__python__: Literal[bool] = not hasattr(str, "from_ptr")
-
-if __python__:
-    from .shim import *
-else:
-    # from python import argparse
-
+if __codon__:
     # TODO: needed to avoid bug when one-branch-dominated type becomes non-type here due to dangling declaration
 
     class SyntaxError(Exception):
@@ -41,5 +36,5 @@ else:
             return isinstance(self, List[Any])
         def is_optional(self):
             return isinstance(self, Optional[Any])
-
-
+else:
+    from .shim import *

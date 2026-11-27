@@ -272,7 +272,7 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   if (type->is(StdlibTypes::UnrealizedType))
     type->generics[0].type = extractClassGeneric(type)->generalize(0);
 
-  if (type->is("__NTuple__")) {
+  if (type->is(StdlibTypes::NTuple)) {
     auto n = std::max(static_cast<int64_t>(0), getIntLiteral(type));
     auto tt = extractClassGeneric(type, 1)->getClass();
     std::vector<ClassType::Generic> generics;
@@ -690,17 +690,17 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
     handle = module->getBoolType();
   } else if (t->name == StdlibTypes::Float) {
     handle = module->getFloatType();
-  } else if (t->name == "float32") {
+  } else if (t->name == StdlibTypes::Float32) {
     handle = module->getFloat32Type();
   } else if (t->name == StdlibTypes::Float16) {
     handle = module->getFloat16Type();
-  } else if (t->name == "bfloat16") {
+  } else if (t->name == StdlibTypes::BFloat16) {
     handle = module->getBFloat16Type();
-  } else if (t->name == "float128") {
+  } else if (t->name == StdlibTypes::Float128) {
     handle = module->getFloat128Type();
   } else if (t->name == StdlibTypes::String) {
     handle = module->getStringType();
-  } else if (t->name == "bytes") {
+  } else if (t->name == StdlibTypes::Bytes) {
     handle = module->getBytesType();
   } else if (t->name == StdlibTypes::Int || t->name == StdlibTypes::UInt) {
     handle = module->unsafeGetIntType(getIntLiteral(statics[0]),
@@ -708,7 +708,7 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   } else if (t->name == StdlibTypes::Ptr) {
     seqassert(types.size() == 1, "bad generics/statics");
     handle = module->unsafeGetPointerType(types[0]);
-  } else if (t->name == StdlibTypes::Generator || t->name == "AsyncGenerator") {
+  } else if (t->name == StdlibTypes::Generator || t->name == StdlibTypes::AsyncGenerator) {
     seqassert(types.size() == 1, "bad generics/statics");
     handle = module->unsafeGetGeneratorType(types[0]);
   } else if (t->name == StdlibTypes::Coroutine) {
@@ -758,7 +758,7 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
       std::vector<std::string> names;            // needed for IR
       std::map<std::string, SrcInfo> memberInfo; // needed for IR
 
-      seqassert(!t->is("__NTuple__"), "ntuple not inlined");
+      seqassert(!t->is(StdlibTypes::NTuple), "ntuple not inlined");
       auto ft = getClassFieldTypes(t->getClass());
       const auto &fields = cls->fields;
       for (size_t i = 0; i < ft.size(); i++) {
@@ -891,15 +891,19 @@ ir::Func *TypecheckVisitor::makeIRFunction(
   fn->realize(irType, names);
   // Identify builtins at the frontend boundary; CIR consumers use intrinsic IDs.
   if (auto *internal = ir::cast<ir::InternalFunc>(fn)) {
-    if (r->type->getFuncName() == getMangledMethod("", "type", "_ref_alloc")) {
+    if (r->type->getFuncName() ==
+        getMangledMethod("", StdlibTypes::Type, "_ref_alloc")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::ALLOCATE,
                              ir::cast<ir::FuncType>(irType)->getReturnType());
-    } else if (r->type->getFuncName() == getMangledMethod("", "type", "_force_cast") ||
-               r->type->getFuncName() == getMangledMethod("", "type", "_ref_raw") ||
+    } else if (r->type->getFuncName() ==
+                   getMangledMethod("", StdlibTypes::Type, "_force_cast") ||
                r->type->getFuncName() ==
-                   getMangledMethod("", "type", "_force_value_cast")) {
+                   getMangledMethod("", StdlibTypes::Type, "_ref_raw") ||
+               r->type->getFuncName() ==
+                   getMangledMethod("", StdlibTypes::Type, "_force_value_cast")) {
       auto *target = ir::cast<ir::FuncType>(irType)->getReturnType();
-      if (r->type->getFuncName() != getMangledMethod("", "type", "_force_value_cast")) {
+      if (r->type->getFuncName() !=
+          getMangledMethod("", StdlibTypes::Type, "_force_value_cast")) {
         auto pointerLike = [](ir::Type *type) {
           if (auto *optional = ir::cast<ir::OptionalType>(type))
             return ir::isA<ir::RefType>(optional->getBase());
@@ -911,24 +915,28 @@ ir::Func *TypecheckVisitor::makeIRFunction(
             "pointer cast requires pointer-like source and destination types");
       }
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::REPRESENTATION_CAST, target);
-    } else if (r->type->getFuncName() == getMangledMethod("", "type", "_ref_size")) {
+    } else if (r->type->getFuncName() ==
+               getMangledMethod("", StdlibTypes::Type, "_ref_size")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::ALLOCATION_SIZE,
                              makeIRType(extractFuncGeneric(r->getType())->getClass()));
-    } else if (r->type->getFuncName() == getMangledMethod("", "TypeInfo", "_get")) {
+    } else if (r->type->getFuncName() ==
+               getMangledMethod("", StdlibTypes::TypeInfo, "_get")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::TYPEINFO,
                              makeIRType(extractFuncGeneric(r->getType())->getClass()));
-    } else if (r->type->getFuncName() == getMangledMethod("", "TypeInfo", "_lookup")) {
+    } else if (r->type->getFuncName() ==
+               getMangledMethod("", StdlibTypes::TypeInfo, "_lookup")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::TYPEINFO_LOOKUP);
     } else if (r->type->getFuncName() ==
-               getMangledMethod("", "TypeInfo", "_lookup_method")) {
+               getMangledMethod("", StdlibTypes::TypeInfo, "_lookup_method")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::TYPEINFO_METHOD_LOOKUP);
     } else if ((unmangledName == "__new__" &&
                 ir::isA<ir::RecordType>(internal->getParentType())) ||
-               r->type->getFuncName() == getMangledMethod("", "Partial", "__new__")) {
+               r->type->getFuncName() ==
+                   getMangledMethod("", StdlibTypes::Partial, "__new__")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::RECORD_NEW,
                              ir::cast<ir::FuncType>(irType)->getReturnType());
     } else if (r->type->getFuncName() ==
-               getMangledMethod("", "Generator", "__promise__")) {
+               getMangledMethod("", StdlibTypes::Generator, "__promise__")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::GENERATOR_PROMISE,
                              internal->getParentType());
     }

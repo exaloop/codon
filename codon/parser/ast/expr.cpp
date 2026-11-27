@@ -282,9 +282,10 @@ std::string Expr::wrapType(const std::string &sexpr) const {
 Param::Param(std::string name, Expr *type, Expr *defaultValue, int status, Kind kind)
     : name(std::move(name)), type(type), defaultValue(defaultValue), kind(kind) {
   if (status == 0 &&
-      (match(getType(),
-             MOr(M<IdExpr>(StdlibTypes::Type), M<IdExpr>(StdlibTypes::TypeTrait),
-                 M<IndexExpr>(M<IdExpr>(StdlibTypes::TypeTrait), M_))) ||
+      (match(getType(), MOr(M<IdExpr>(StdlibTypes::Type), M<IdExpr>("type"),
+                            M<IdExpr>(StdlibTypes::TypeTrait), M<IdExpr>("TypeTrait"),
+                            M<IndexExpr>(M<IdExpr>(StdlibTypes::TypeTrait), M_),
+                            M<IndexExpr>(M<IdExpr>("TypeTrait"), M_))) ||
        getStaticGeneric(getType()))) {
     this->status = Generic;
   } else {
@@ -1091,9 +1092,20 @@ bool isId(Expr *e, const std::string &s) {
 }
 
 types::LiteralKind getStaticGeneric(Expr *e) {
+  if (auto id = cast<IdExpr>(e)) {
+    if (id->getValue() == StdlibTypes::LiteralInt)
+      return types::LiteralKind::Int;
+    if (id->getValue() == StdlibTypes::LiteralStr)
+      return types::LiteralKind::String;
+    if (id->getValue() == StdlibTypes::LiteralBool)
+      return types::LiteralKind::Bool;
+  }
   IdExpr *ie = nullptr;
   if (match(e, M<IndexExpr>(M<IdExpr>(MOr("Static", "Literal")), MVar<IdExpr>(ie)))) {
-    return types::Type::literalFromString(ie->getValue());
+    auto name = ie->getValue();
+    if (!name.empty() && name[0] == '.')
+      name.erase(0, 1);
+    return types::Type::literalFromString(name);
   }
   return types::LiteralKind::Runtime;
 }

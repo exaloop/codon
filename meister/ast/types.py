@@ -1,12 +1,12 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
-
 import copy
+from dataclasses import dataclass
+from enum import Enum
 from sys import intern
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from ..bridge import Callable, Dict, Enum, List, abstractmethod, cast, dataclass
+from ..bridge import Callable, abstractmethod
 from . import nodes as ast
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ class Type:
         Bool = 3
 
         @staticmethod
-        def literal_from_string(value: str) -> Type.Behaviour:
+        def literal_from_string(value: str):
             if value in {"int", "Int"}:
                 return Type.Behaviour.Int
             if value == "str":
@@ -137,20 +137,20 @@ class Type:
         """
 
         # List of unbound types that have been changed.
-        linked: List[Type]
+        linked: list[Type]
         # List of unbound types whose level has been changed.
-        leveled: List[tuple[Type, int]]
+        leveled: list[tuple[Type, int]]
         # List of assigned traits.
-        traits: List[Type]
+        traits: list[Type]
         # List of unbound types whose static status has been changed.
-        statics: List[Type]
+        statics: list[Type]
 
         def __init__(
             self,
-            linked: List[Type] | None = None,
-            leveled: List[tuple[Type, int]] | None = None,
-            traits: List[Type] | None = None,
-            statics: List[Type] | None = None,
+            linked: list[Type] | None = None,
+            leveled: list[tuple[Type, int]] | None = None,
+            traits: list[Type] | None = None,
+            statics: list[Type] | None = None,
         ):
             self.linked = [] if linked is None else linked
             self.leveled = [] if leveled is None else leveled
@@ -195,7 +195,6 @@ class Type:
         ⚠️ Destructive operation if undo is not null!
         (both the current and a given type are modified).
         """
-        pass
 
     @abstractmethod
     def generalize(self, level: int) -> Type:
@@ -204,11 +203,10 @@ class Type:
         This method replaces all unbound types with a generic types (e.g. ?1 -> T1).
         Note that the generalized type keeps the unbound type's ID.
         """
-        pass
 
     @dataclass
     class InstantiateContext:
-        cache: Dict[int, Type]
+        cache: dict[int, Type]
         next_unbound: Callable[[], int]
 
         def __init__(self, cache):
@@ -250,25 +248,22 @@ class Type:
         return False
 
     @abstractmethod
-    def get_unbounds(self, include_generics: bool) -> List[Link]:
+    def get_unbounds(self, include_generics: bool) -> list[Link]:
         """
         Obtain the list of internal unbound types.
         """
-        pass
 
     @abstractmethod
     def can_realize(self) -> bool:
         """
         True if a type is realizable.
         """
-        pass
 
     @abstractmethod
     def is_instantiated(self) -> bool:
         """
         True if a type is completely instantiated (has no unbounds or generics).
         """
-        pass
 
     def __repr__(self):
         return self.to_string(2)
@@ -285,7 +280,6 @@ class Type:
         """
         Pretty-print facility. mode is [0: pretty, 1: llvm, 2: debug]
         """
-        pass
 
     @abstractmethod
     def realized_name(self) -> str:
@@ -294,7 +288,6 @@ class Type:
         Similar to toString, but does not print the data unnecessary for realization
         (e.g. the function return type).
         """
-        pass
 
     @property
     def cls(self) -> Class | None:
@@ -653,7 +646,7 @@ class Link(Type):
             include_generics and self.kind is Link.Kind.Generic
         )
 
-    def get_unbounds(self, include_generics: bool) -> List[Link]:
+    def get_unbounds(self, include_generics: bool) -> list[Link]:
         if self.kind is Link.Kind.Link and self.type:
             return self.type.get_unbounds(include_generics)
         return [self] if self.has_unbounds(include_generics) else []
@@ -767,8 +760,8 @@ class Class(Type):
         Default = 2
 
     name: str = ""
-    generics: List[Generic]
-    hidden_generics: List[Generic]
+    generics: list[Generic]
+    hidden_generics: list[Generic]
     is_tuple: bool = False
     _cached_name: str = ""
     # Fully generalized concrete types should be reused.
@@ -777,8 +770,8 @@ class Class(Type):
     def __init__(
         self,
         name: str = "",
-        generics: List[Generic] | None = None,
-        hidden_generics: List[Generic] | None = None,
+        generics: list[Generic] | None = None,
+        hidden_generics: list[Generic] | None = None,
         is_tuple: bool = False,
         _cached_name: str = "",
         immutable: bool = False,
@@ -978,8 +971,8 @@ class Class(Type):
             if generic.type
         )
 
-    def get_unbounds(self, include_generics: bool) -> List[Link]:
-        result: List[Link] = []
+    def get_unbounds(self, include_generics: bool) -> list[Link]:
+        result: list[Link] = []
         if self.name == Stdlib.UnrealizedType:
             return result
         for generic in [*self.generics, *self.hidden_generics]:
@@ -1104,7 +1097,7 @@ class Class(Type):
         return self[3].require_cls[0].require_func
 
     @property
-    def partial_mask(self) -> List[Flag]:
+    def partial_mask(self) -> list[Flag]:
         assert self.partial, "not a partial"
         return [Class.Flag(int(p)) for p in self[0].require_str.removeprefix("v")]
 
@@ -1294,14 +1287,14 @@ class Function(Class):
     # Canonical AST node.
     ast: ast.FunctionStmt
     # Function generics (e.g. T in def foo[T](...)).
-    func_generics: List[Generic]
+    func_generics: list[Generic]
     # Enclosing class or a function.
     func_parent: Type | None = None
 
     def __init__(
         self,
         ast: ast.FunctionStmt,
-        func_generics: List[Generic] | None = None,
+        func_generics: list[Generic] | None = None,
         func_parent: Type | None = None,
         **kwargs,
     ):
@@ -1377,8 +1370,8 @@ class Function(Class):
         ret = self.ret_type
         return ret is not None and ret.has_unbounds(include_generics)
 
-    def get_unbounds(self, include_generics: bool) -> List[Link]:
-        result: List[Link] = []
+    def get_unbounds(self, include_generics: bool) -> list[Link]:
+        result: list[Link] = []
         for generic in self.func_generics:
             if generic.type:
                 result[0:0] = generic.type.get_unbounds(include_generics)
@@ -1570,7 +1563,7 @@ class Union(Class):
         assert self.can_realize(), f"cannot realize {self.to_string(2)}"
         return super().realized_name()
 
-    def get_realization_types(self) -> List[Class]:
+    def get_realization_types(self) -> list[Class]:
         assert self.can_realize(), f"cannot realize {self.to_string(2)}"
         assert self.generics and self[0].cls, "union realization tuple is null"
         realization = {}
@@ -1597,9 +1590,9 @@ class Trait(Type):
 
 @dataclass(init=False, eq=False)
 class CallableTrait(Trait):
-    args: List[Type]
+    args: list[Type]
 
-    def __init__(self, args: List[Type] | None = None, **kwargs):
+    def __init__(self, args: list[Type] | None = None, **kwargs):
         super().__init__(**kwargs)
         self.args = [] if args is None else args
 

@@ -191,15 +191,18 @@ std::string TypeContext::generateCanonicalName(const std::string &name,
     return name;
   std::string newName = name;
   includeBase &= !(!name.empty() && name[0] == '%');
+  if (!includeBase && moduleInfo.module == "internal.core" && isGlobal() &&
+      !name.empty() && name[0] != '%')
+    newName = "." + newName;
   if (includeBase) {
     std::string base = getBaseName();
     if (base.empty())
       base = getModule();
     if (base == "std.internal.core") {
       noSuffix = true;
-      base = "";
+      base = "."; // core names are prefixed with .
     }
-    newName = (base.empty() ? "" : (base + ".")) + newName;
+    newName = (base.empty() ? "" : base == "." ? base : base + ".") + newName;
   }
   auto num = cache->identifierCount[newName]++;
   if (!noSuffix)

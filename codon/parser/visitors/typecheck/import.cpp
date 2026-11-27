@@ -123,9 +123,11 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
     seqassert(stmt->getAs().empty(), "renamed star-import");
     // Just copy all symbols from import's context here.
     for (auto &[i, ival] : *(import->ctx)) {
-      if ((!startswith(i, "_") || (ctx->isStdlibLoading && startswith(i, "__")))) {
-        // Ignore all identifiers that start with `_` but not those that start with
-        // `__` while the standard library is being loaded
+      if (!startswith(i, "_") ||
+          (ctx->isStdlibLoading &&
+           (file->module == "internal.core" || startswith(i, "__")))) {
+        // Bootstrap also needs core's private helpers; ordinary star imports
+        // continue to exclude private names.
         auto c = ival.front();
         if (c->isConditional() && i.find('.') == std::string::npos)
           c = import->ctx->find(i);
@@ -324,7 +326,7 @@ Stmt *TypecheckVisitor::transformPythonImport(Expr *what,
     // Simple import: `from python import foo.bar` -> `bar = pyobj._import("foo.bar")`
     return transform(
         N<AssignStmt>(N<IdExpr>(altName.empty() ? components.back() : altName),
-                      N<CallExpr>(N<DotExpr>(N<IdExpr>("pyobj"), "_import"),
+                      N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_import"),
                                   N<StringExpr>(combine2(components, ".")))));
   }
 
@@ -337,7 +339,7 @@ Stmt *TypecheckVisitor::transformPythonImport(Expr *what,
   // f = pyobj._import("foo")._getattr("bar")
   auto call = N<AssignStmt>(
       N<IdExpr>("f"),
-      N<CallExpr>(N<DotExpr>(N<CallExpr>(N<DotExpr>(N<IdExpr>("pyobj"), "_import"),
+      N<CallExpr>(N<DotExpr>(N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_import"),
                                          N<StringExpr>(combine2(
                                              components, ".", 0,
                                              static_cast<int>(components.size()) - 1))),
@@ -397,9 +399,9 @@ Stmt *TypecheckVisitor::transformNewImport(const ImportFile &file) {
     ctx->addBlock();
     preamble->addStmt(transform(
         N<AssignStmt>(N<IdExpr>(importVar),
-                      N<CallExpr>(N<IdExpr>("Import.__new__"), N<BoolExpr>(false),
+                      N<CallExpr>(N<IdExpr>(StdlibTypes::Import + ".__new__"), N<BoolExpr>(false),
                                   N<StringExpr>(file.path), N<StringExpr>(file.module)),
-                      N<IdExpr>("Import"))));
+                      N<IdExpr>(StdlibTypes::Import))));
     auto val = ctx->forceFind(importVar);
     ctx->popBlock();
     val->blockLevel = 0;
@@ -437,8 +439,8 @@ Stmt *TypecheckVisitor::transformNewImport(const ImportFile &file) {
     ret->setAttribute(Attr::Internal); // do not trigger toplevel ReturnStmt error
     stmts->addStmt(N<IfStmt>(N<DotExpr>(N<IdExpr>(importVar), "loaded"), ret));
     stmts->addStmt(N<ExprStmt>(
-        N<CallExpr>(N<IdExpr>("Import._set_loaded"),
-                    N<CallExpr>(N<IdExpr>("__ptr__"), N<IdExpr>(importVar)))));
+        N<CallExpr>(N<IdExpr>(StdlibTypes::Import + "._set_loaded"),
+                    N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), N<IdExpr>(importVar)))));
     stmts->addStmt(suite);
 
     // Wrap all imported top-level statements into a function.

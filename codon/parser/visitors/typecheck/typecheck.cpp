@@ -56,18 +56,18 @@ Stmt *TypecheckVisitor::apply(
   // Load compile-time defines (e.g., codon run -DFOO=1 ...)
   for (auto &d : defines) {
     if (startswith(d.second, "str:")) {
-      stmts.push_back(tv.N<AssignStmt>(
-          tv.N<IdExpr>(d.first), tv.N<StringExpr>(d.second.substr(4)),
-          tv.N<IndexExpr>(tv.N<IdExpr>("Literal"), tv.N<IdExpr>("str"))));
+      stmts.push_back(tv.N<AssignStmt>(tv.N<IdExpr>(d.first),
+                                       tv.N<StringExpr>(d.second.substr(4)),
+                                       tv.N<IdExpr>(StdlibTypes::LiteralStr)));
     } else if (startswith(d.second, "bool:")) {
       stmts.push_back(tv.N<AssignStmt>(
           tv.N<IdExpr>(d.first), tv.N<BoolExpr>(d.second == "bool:True" ? true : false),
-          tv.N<IndexExpr>(tv.N<IdExpr>("Literal"), tv.N<IdExpr>("bool"))));
+          tv.N<IdExpr>(StdlibTypes::LiteralBool)));
     } else {
       stmts.push_back(tv.N<AssignStmt>(
           tv.N<IdExpr>(d.first),
           tv.N<IntExpr>(startswith(d.second, "int:") ? d.second.substr(4) : d.second),
-          tv.N<IndexExpr>(tv.N<IdExpr>("Literal"), tv.N<IdExpr>("int"))));
+          tv.N<IdExpr>(StdlibTypes::LiteralInt)));
     }
   }
   // Set up __name__
@@ -147,18 +147,17 @@ void TypecheckVisitor::loadStdLibrary(
   for (auto &d : earlyDefines) {
     AssignStmt *s = nullptr;
     if (startswith(d.second, "str:")) {
-      s = tv.N<AssignStmt>(
-          tv.N<IdExpr>(d.first), tv.N<StringExpr>(d.second.substr(4)),
-          tv.N<IndexExpr>(tv.N<IdExpr>("Literal"), tv.N<IdExpr>("str")));
+      s = tv.N<AssignStmt>(tv.N<IdExpr>(d.first), tv.N<StringExpr>(d.second.substr(4)),
+                           tv.N<IdExpr>(StdlibTypes::LiteralStr));
     } else if (startswith(d.second, "bool:")) {
-      s = tv.N<AssignStmt>(
-          tv.N<IdExpr>(d.first), tv.N<BoolExpr>(d.second == "bool:True" ? true : false),
-          tv.N<IndexExpr>(tv.N<IdExpr>("Literal"), tv.N<IdExpr>("bool")));
+      s = tv.N<AssignStmt>(tv.N<IdExpr>(d.first),
+                           tv.N<BoolExpr>(d.second == "bool:True" ? true : false),
+                           tv.N<IdExpr>(StdlibTypes::LiteralBool));
     } else {
       s = tv.N<AssignStmt>(
           tv.N<IdExpr>(d.first),
           tv.N<IntExpr>(startswith(d.second, "int:") ? d.second.substr(4) : d.second),
-          tv.N<IndexExpr>(tv.N<IdExpr>("Literal"), tv.N<IdExpr>("int")));
+          tv.N<IdExpr>(StdlibTypes::LiteralInt));
     }
     auto def = tv.transform(s);
     preamble->addStmt(def);
@@ -264,14 +263,14 @@ Expr *TypecheckVisitor::transform(Expr *expr, bool allowTypes) {
 /// @throw @c ParserException if a node is not a type (use @c transform instead).
 Expr *TypecheckVisitor::transformType(Expr *expr, bool simple) {
   // In annotations, the builtin type describes arbitrary class values
-  if (auto builtin = isId(expr, StdlibTypes::Type)
-                         ? ctx->find(StdlibTypes::Type, getTime())
-                         : nullptr;
-      builtin && builtin->getName() == StdlibTypes::Type) {
-    auto annotation = N<IdExpr>(StdlibTypes::Type);
-    annotation->setType(instantiateType(getStdLibType(StdlibTypes::Type)));
-    annotation->setDone();
-    return annotation;
+  if (auto id = cast<IdExpr>(expr); id) {
+    auto builtin = ctx->find(id->getValue(), getTime());
+    if (builtin && builtin->getName() == StdlibTypes::Type) {
+      auto annotation = N<IdExpr>(StdlibTypes::Type);
+      annotation->setType(instantiateType(getStdLibType(StdlibTypes::Type)));
+      annotation->setDone();
+      return annotation;
+    }
   }
   if (cast<NoneExpr>(expr)) {
     auto ne = N<IdExpr>(StdlibTypes::NoneType);
@@ -917,8 +916,9 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
 
   if (!exprClass && expectedClass &&
       (expectedClass->name == StdlibTypes::Generator ||
-       expectedClass->name == "float" || expectedClass->name == StdlibTypes::Optional ||
-       expectedClass->name == "pyobj")) {
+       expectedClass->name == StdlibTypes::Float ||
+       expectedClass->name == StdlibTypes::Optional ||
+       expectedClass->name == StdlibTypes::PyObject)) {
     return {false, nullptr, nullptr}; // argument type not yet known.
   }
 
@@ -929,17 +929,19 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
                            std::vector<Type *>{exprClass});
     fn = [&](Expr *expr) -> Expr * {
       if (auto c = cast<CallExpr>(expr);
-          c && isFunctionExpr(c->getExpr(), getMangledMethod("", "Capsule", "_get"))) {
+          c && isFunctionExpr(c->getExpr(),
+                              getMangledMethod("", StdlibTypes::Capsule, "_get"))) {
         // Do not wrap already wrapped vars
         return c->begin()->getExpr();
       } else {
-        return N<CallExpr>(N<IdExpr>(getMangledMethod("", "Capsule", "_make")), expr);
+        return N<CallExpr>(
+            N<IdExpr>(getMangledMethod("", StdlibTypes::Capsule, "_make")), expr);
       }
     };
   }
 
-  else if (expectedClass && !expectedClass->is("Any") && exprClass &&
-           exprClass->is("Any")) {
+  else if (expectedClass && !expectedClass->is(StdlibTypes::Any) && exprClass &&
+           exprClass->is(StdlibTypes::Any)) {
     type = expectedClass->shared_from_this();
     fn = [this, type](Expr *expr) -> Expr * {
       auto r = realize(type.get());
@@ -947,13 +949,15 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
       return N<CallExpr>(N<IdExpr>(FN_OPTIONAL_UNWRAP), expr,
                          N<IdExpr>(r->realizedName()));
     };
-  } else if (expectedClass && expectedClass->is("Any") && exprClass &&
-             !exprClass->is("Any")) {
+  } else if (expectedClass && expectedClass->is(StdlibTypes::Any) && exprClass &&
+             !exprClass->is(StdlibTypes::Any)) {
     type = expectedClass->shared_from_this();
-    fn = [&](Expr *expr) -> Expr * { return N<CallExpr>(N<IdExpr>("Any"), expr); };
+    fn = [&](Expr *expr) -> Expr * {
+      return N<CallExpr>(N<IdExpr>(StdlibTypes::Any), expr);
+    };
   }
 
-  else if (expectedClass && expectedClass->is("Generator") &&
+  else if (expectedClass && expectedClass->is(StdlibTypes::Generator) &&
            !exprClass->is(expectedClass->name) && !isEllipsis) {
     // Select proper overload for type
     auto *method =
@@ -967,9 +971,12 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
     };
   }
 
-  else if (expectedClass && expectedClass->is("float") && exprClass->is("Int")) {
+  else if (expectedClass && expectedClass->is(StdlibTypes::Float) &&
+           exprClass->is(StdlibTypes::Int)) {
     type = instantiateType(expectedClass);
-    fn = [&](Expr *expr) -> Expr * { return N<CallExpr>(N<IdExpr>("float"), expr); };
+    fn = [&](Expr *expr) -> Expr * {
+      return N<CallExpr>(N<IdExpr>(StdlibTypes::Float), expr);
+    };
   }
 
   else if (!callee && expectedClass && expectedClass->is(StdlibTypes::Bool) &&
@@ -1022,16 +1029,17 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
     };
   }
 
-  else if (expectedClass && expectedClass->is("pyobj") &&
+  else if (expectedClass && expectedClass->is(StdlibTypes::PyObject) &&
            !exprClass->is(expectedClass->name)) { // wrap to pyobj
     if (findMethod(exprClass, "__to_py__").empty())
       return {false, nullptr, nullptr};
     type = instantiateType(expectedClass);
     fn = [&](Expr *expr) -> Expr * {
-      return N<CallExpr>(N<IdExpr>("pyobj"),
+      return N<CallExpr>(N<IdExpr>(StdlibTypes::PyObject),
                          N<CallExpr>(N<DotExpr>(expr, "__to_py__")));
     };
-  } else if (allowUnwrap && expectedClass && exprClass && exprClass->is("pyobj") &&
+  } else if (allowUnwrap && expectedClass && exprClass &&
+             exprClass->is(StdlibTypes::PyObject) &&
              !exprClass->is(expectedClass->name)) { // unwrap pyobj
     if (findMethod(expectedClass, "__from_py__").empty())
       return {false, nullptr, nullptr};
@@ -1154,8 +1162,9 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
       if (ok) {
         type = t->shared_from_this();
         fn = [this, type](Expr *expr) -> Expr * {
-          return N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_get")), expr,
-                             N<IdExpr>(type->realizedName()));
+          return N<CallExpr>(
+              N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get")), expr,
+              N<IdExpr>(type->realizedName()));
         };
       }
     } else {
@@ -1242,7 +1251,7 @@ TypecheckVisitor::unpackTupleTypes(const Expr *expr) {
     seqassert(id >= 0 && id < ctx->cache->generatedTupleNames.size(), "bad id: {}", id);
     auto names = ctx->cache->generatedTupleNames[id];
     auto types = extractClassGeneric(val, 1)->getClass();
-    seqassert(startswith(types->name, "Tuple"), "bad FixedDict argument");
+    seqassert(startswith(types->name, StdlibTypes::Tuple), "bad FixedDict argument");
     for (size_t i = 0; i < types->generics.size(); i++) {
       if (!extractClassGeneric(types, i))
         return nullptr;
@@ -1317,18 +1326,17 @@ types::Type *TypecheckVisitor::extractType(types::Type *t) const {
 }
 
 types::Type *TypecheckVisitor::extractType(Expr *e) const {
-  if (cast<IdExpr>(e) && cast<IdExpr>(e)->getValue() == StdlibTypes::Type)
+  if (isId(e, StdlibTypes::Type))
     return e->getType();
   if (auto i = cast<InstantiateExpr>(e))
-    if (cast<IdExpr>(i->getExpr()) &&
-        cast<IdExpr>(i->getExpr())->getValue() == StdlibTypes::Type)
+    if (isId(i->getExpr(), StdlibTypes::Type))
       return e->getType();
   return extractType(e->getType());
 }
 
 types::Type *TypecheckVisitor::extractType(const std::string &s) const {
   auto c = ctx->forceFind(s);
-  return s == StdlibTypes::Type ? c->getType() : extractType(c->getType());
+  return (s == StdlibTypes::Type) ? c->getType() : extractType(c->getType());
 }
 
 types::ClassType *TypecheckVisitor::extractClassType(Expr *e) const {
@@ -1376,8 +1384,7 @@ std::string TypecheckVisitor::getUserFacingName(const std::string &s) const {
 }
 
 Cache::Class *TypecheckVisitor::getClass(const std::string &t) const {
-  auto i = in(ctx->cache->classes, t);
-  return i;
+  return in(ctx->cache->classes, t);
 }
 
 Cache::Class *TypecheckVisitor::getClass(types::Type *t) const {
@@ -1550,7 +1557,8 @@ void TypecheckVisitor::registerGlobal(const std::string &name) const {
 }
 
 types::ClassType *TypecheckVisitor::getStdLibType(const std::string &type) const {
-  auto t = getImport(STDLIB_IMPORT)->ctx->forceFind(type)->getType();
+  auto core = ctx->cache->typeCtx->Context<TypecheckItem>::find(type);
+  auto t = (core ? core : getImport(STDLIB_IMPORT)->ctx->forceFind(type))->getType();
   if (type == StdlibTypes::Type)
     return t->getClass();
   return extractClassType(t);
@@ -1630,7 +1638,7 @@ Expr *TypecheckVisitor::getParamType(Type *t) {
   if (t->is(StdlibTypes::Type)) {
     return N<IdExpr>(StdlibTypes::Type);
   } else if (auto st = t->getStaticKind()) {
-    return N<IndexExpr>(N<IdExpr>("Literal"), N<IdExpr>(Type::stringFromLiteral(st)));
+    return N<IdExpr>(Type::stringFromLiteral(st));
   } else {
     return nullptr;
   }
@@ -1658,7 +1666,8 @@ types::Type *TypecheckVisitor::getUnderlyingStaticType(types::Type *t) const {
   if (t->getStatic()) {
     return t->getStatic()->getNonStaticType();
   } else if (auto c = t->getStaticKind()) {
-    return getStdLibType(Type::stringFromLiteral(c));
+    return getStdLibType(
+        Type::stringFromLiteral(c).substr(StdlibTypes::Literal.size()));
   }
   return t;
 }
@@ -1781,7 +1790,8 @@ std::vector<types::FuncType *> TypecheckVisitor::findMethod(types::ClassType *ty
   }
   if (auto cls = getClass(type)) {
     for (const auto &pc : cls->mro) {
-      auto mc = getClass(pc->name == "__NTuple__" ? StdlibTypes::Tuple : pc->name);
+      auto mc =
+          getClass(pc->name == StdlibTypes::NTuple ? StdlibTypes::Tuple : pc->name);
       populate(*mc);
     }
   }

@@ -11,6 +11,7 @@
 #include "codon/cir/util/cloning.h"
 #include "codon/cir/util/irtools.h"
 #include "codon/cir/util/outlining.h"
+#include "codon/parser/cache.h"
 
 namespace codon {
 namespace ir {
@@ -159,7 +160,7 @@ struct Reduction {
         return nullptr;
       }
     } else if (isA<Float32Type>(type)) {
-      auto *f32 = M->getOrRealizeType("float32");
+      auto *f32 = M->getOrRealizeType(ast::StdlibTypes::Float32);
       float value = 0.0;
 
       switch (kind) {

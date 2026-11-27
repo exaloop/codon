@@ -78,7 +78,7 @@ public:
   std::string debugString(char mode) const override;
   std::string realizedName() const override;
   ClassType *getClass() override;
-  ClassType *getPartial() override { return name == "Partial" ? getClass() : nullptr; }
+  ClassType *getPartial() override;
   bool isRecord() const { return isTuple; }
 
   size_t size() const { return generics.size(); }

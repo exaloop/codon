@@ -143,14 +143,14 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
 
   // Case: iterating a non-generator. Wrap with `__iter__`
   bool isGenerator =
-      iterType->name == (stmt->isAsync() ? "AsyncGenerator" : "Generator");
+      iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator : StdlibTypes::Generator);
   if (!isGenerator && !stmt->isWrapped()) {
     stmt->iter = transform(N<CallExpr>(N<DotExpr>(stmt->getIter(), "__iter__")));
     iterType = extractClassType(stmt->getIter());
     stmt->wrapped = true;
     if (!iterType)
       return;
-    isGenerator = iterType->name == (stmt->isAsync() ? "AsyncGenerator" : "Generator");
+    isGenerator = iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator : StdlibTypes::Generator);
   }
 
   // Delay target unpacking until the yielded type is known. A compiler-owned

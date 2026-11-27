@@ -1,7 +1,7 @@
 [project]
 name = "Codon"
 version = "0.20.7"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 
 [dependency-groups]
 test = [
@@ -25,7 +25,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 exclude = [
     "**/*.codon",
 ]

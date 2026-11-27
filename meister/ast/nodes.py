@@ -1,14 +1,14 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io
 
-from __future__ import annotations
-
 import copy
+import threading
 from contextlib import contextmanager
-from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import Enum
 from sys import intern
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
-from ..bridge import CODON, Any, Codon, Dict, Enum, Iterator, List, Set, Tuple, cast, dataclass
+from ..bridge import CODON, Codon, Iterator
 from . import types
 
 if TYPE_CHECKING:
@@ -77,25 +77,26 @@ class Attr(Enum):
     ExprCapture = 257
 
 
+if CODON:
+    _creation_context = threading.ThreadLocal[Optional[Any]](None)
+else:
+    _creation_context = threading.local()
+
+
 class Node:
     """Base class for parser AST nodes."""
 
-    _creation_context = ContextVar("ast_creation_context", default=None)
-
-    def accept(self, visitor):
-        if hasattr(visitor, "visit_Node"):
-            return visitor.visit_Node(self)
-        return visitor.generic_visit(self)
-
-    @staticmethod
     @contextmanager
     def creation_context(ctx):
-        """Supply the metadata added by C++ TypecheckVisitor::N to generated nodes."""
-        token = Node._creation_context.set(ctx)
+        global _creation_context
+        old = _creation_context if CODON else _creation_context.value
         try:
             yield
         finally:
-            Node._creation_context.reset(token)
+            if CODON:
+                _creation_context = old
+            else:
+                _creation_context.value = old
 
     @dataclass(init=False)
     class SrcInfo:
@@ -119,8 +120,8 @@ class Node:
     class Attribute:
         pass
 
-    info: Node.SrcInfo
-    attributes: Dict[Attr, Any | None]
+    info: SrcInfo
+    attributes: dict[Attr, Any | None]
     cache: Cache | None = None
 
     def __init__(
@@ -133,7 +134,7 @@ class Node:
         end_lineno=0,
         end_col_offset=0,
     ):
-        ctx = Node._creation_context.get()
+        ctx = _creation_context if CODON else _creation_context.value
         if ctx is not None and info is None and not (lineno or end_lineno):
             info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
         source_file = ""
@@ -234,6 +235,11 @@ class Node:
 
     def __str__(self) -> str:
         return dump(self, annotate_fields=False)
+
+    def accept(self, visitor):
+        if hasattr(visitor, "visit_Node"):
+            return visitor.visit_Node(self)
+        return visitor.generic_visit(self)
 
 
 class NodeError(Exception):
@@ -575,13 +581,13 @@ class StringExpr(Expr):
             self.expr = expr
             self.format = StringExpr.FormatSpec() if format is None else format
 
-    strings: List[StringExpr.String]
+    strings: list[StringExpr.String]
     value: str = ""
     prefix: str = ""
 
     def __init__(
         self,
-        value: List[String] | str,
+        value: list[String] | str,
         prefix: str = "",
         **kwargs,
     ):
@@ -672,10 +678,9 @@ class TupleExpr(Expr, ItemIterator):
             return visitor.visit_TupleExpr(self)
         return visitor.generic_visit(self)
 
+    items: list[Expr]
 
-    items: List[Expr]
-
-    def __init__(self, items: List[Expr] | None = None, **kwargs):
+    def __init__(self, items: list[Expr] | None = None, **kwargs):
         super().__init__(**kwargs)
         self.items = [] if items is None else items
 
@@ -897,10 +902,9 @@ class ChainBinaryExpr(Expr):
             return visitor.visit_ChainBinaryExpr(self)
         return visitor.generic_visit(self)
 
+    exprs: list[tuple[str, Expr]]
 
-    exprs: List[tuple[str, Expr]]
-
-    def __init__(self, exprs: List[tuple[str, Expr]] | None = None, **kwargs):
+    def __init__(self, exprs: list[tuple[str, Expr]] | None = None, **kwargs):
         super().__init__(**kwargs)
         self.exprs = [] if exprs is None else exprs
 
@@ -933,15 +937,15 @@ class PipeExpr(Expr, ItemIterator):
             self.op = op
             self.expr = expr
 
-    items: List[PipeExpr.Pipe]
+    items: list[PipeExpr.Pipe]
     # Output type of a "prefix" pipe ending at the index position.
     # Example: for a |> b |> c, inTypes[1] is typeof(a |> b).
-    in_types: List[types.Type]
+    in_types: list[types.Type]
 
     def __init__(
         self,
-        items: List[PipeExpr.Pipe] | None = None,
-        in_types: List[types.Type] | None = None,
+        items: list[PipeExpr.Pipe] | None = None,
+        in_types: list[types.Type] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -1005,7 +1009,7 @@ class CallExpr(Expr, ItemIterator):
                 self.info = self.value.info
 
     expr: Expr
-    items: List[CallExpr.Arg]
+    items: list[CallExpr.Arg]
     # True if type-checker has processed and re-ordered args.
     ordered: bool = False
     # True if the call is partial.
@@ -1014,7 +1018,7 @@ class CallExpr(Expr, ItemIterator):
     def __init__(
         self,
         expr: Expr,
-        items: List | None = None,
+        items: list | None = None,
         ordered: bool = False,
         partial: bool = False,
         **kwargs,
@@ -1131,11 +1135,10 @@ class LambdaExpr(Expr, ItemIterator):
             return visitor.visit_LambdaExpr(self)
         return visitor.generic_visit(self)
 
-
-    items: List[Param]
+    items: list[Param]
     expr: Expr
 
-    def __init__(self, expr: Expr, items: List[Param] | None = None, **kwargs):
+    def __init__(self, expr: Expr, items: list[Param] | None = None, **kwargs):
         super().__init__(**kwargs)
         self.items = FunctionStmt.parse_params(items or [])
         self.expr = expr
@@ -1239,10 +1242,10 @@ class StmtExpr(Expr, ItemIterator):
             return visitor.visit_StmtExpr(self)
         return visitor.generic_visit(self)
 
-    items: List[Stmt]
+    items: list[Stmt]
     expr: Expr
 
-    def __init__(self, items: Stmt | List[Stmt], expr: Expr, **kwargs):
+    def __init__(self, items: Stmt | list[Stmt], expr: Expr, **kwargs):
         super().__init__(**kwargs)
         if isinstance(items, Stmt):
             self.items = [items]
@@ -1264,9 +1267,9 @@ class InstantiateExpr(Expr, ItemIterator):
 
 
     expr: Expr
-    items: List[Expr]
+    items: list[Expr]
 
-    def __init__(self, expr: Expr, items: List[Expr] | None = None, **kwargs):
+    def __init__(self, expr: Expr, items: list[Expr] | None = None, **kwargs):
         super().__init__(**kwargs)
         self.items = [] if items is None else items
         self.expr = expr
@@ -1310,8 +1313,7 @@ class SuiteStmt(Stmt, ItemIterator):
             return visitor.visit_SuiteStmt(self)
         return visitor.generic_visit(self)
 
-
-    items: List[Stmt]
+    items: list[Stmt]
 
     def __init__(self, *items: Stmt | None, **kwargs):
         super().__init__(**kwargs)
@@ -1321,7 +1323,7 @@ class SuiteStmt(Stmt, ItemIterator):
         return None if not self.items else self.items[0].first_in_block()
 
     def flatten(self):
-        flattened: List[Stmt] = []
+        flattened: list[Stmt] = []
         for item in self.items:
             if isinstance(item, SuiteStmt):
                 flattened.extend(item.items)
@@ -1492,12 +1494,11 @@ class PrintStmt(Stmt):
             return visitor.visit_PrintStmt(self)
         return visitor.generic_visit(self)
 
-
-    items: List[Expr]
+    items: list[Expr]
     # True if there is a dangling comma after print: print a,
     no_newline: bool = False
 
-    def __init__(self, items: List[Expr] | None = None, no_newline: bool = False, **kwargs):
+    def __init__(self, items: list[Expr] | None = None, no_newline: bool = False, **kwargs):
         super().__init__(**kwargs)
         self.items = [] if items is None else items
         self.no_newline = no_newline
@@ -1719,9 +1720,9 @@ class MatchStmt(Stmt, ItemIterator):
             self.suite = SuiteStmt.wrap(suite)
 
     expr: Expr
-    items: List[MatchStmt.Case]
+    items: list[MatchStmt.Case]
 
-    def __init__(self, expr: Expr, items: List[MatchStmt.Case] | None = None, **kwargs):
+    def __init__(self, expr: Expr, items: list[MatchStmt.Case] | None = None, **kwargs):
         super().__init__(**kwargs)
         self.items = [] if items is None else items
         self.expr = expr
@@ -1752,7 +1753,7 @@ class ImportStmt(Stmt):
     what: Expr | None = None
     from_expr: Expr | None = None
     # Function argument types for C imports.
-    args: List[Param]
+    args: list[Param]
     # Function return type for C imports.
     ret: Expr | None = None
     as_: str = ""
@@ -1765,7 +1766,7 @@ class ImportStmt(Stmt):
         self,
         from_expr: Expr | None = None,
         what: Expr | None = None,
-        args: List[Param] | None = None,
+        args: list[Param] | None = None,
         ret: Expr | None = None,
         as_: str = "",
         dots: int = 0,
@@ -1850,14 +1851,14 @@ class TryStmt(Stmt, ItemIterator):
             self.suite = SuiteStmt.wrap(suite)
 
     suite: SuiteStmt
-    items: List[TryStmt.Except]
+    items: list[TryStmt.Except]
     else_suite: SuiteStmt | None = None
     finally_suite: SuiteStmt | None = None
 
     def __init__(
         self,
         suite: Stmt | None = None,
-        items: List[TryStmt.Except] | None = None,
+        items: list[TryStmt.Except] | None = None,
         else_suite: Stmt | None = None,
         finally_suite: Stmt | None = None,
         **kwargs,
@@ -1942,9 +1943,9 @@ class FunctionStmt(Stmt, ItemIterator):
         star: int
         kwstar: int
         variadic_penalty: int
-        keywords: List[Tuple[str, int]]
-        required_values: List[int]
-        optional: List[bool]
+        keywords: list[tuple[str, int]]
+        required_values: list[int]
+        optional: list[bool]
 
         def __init__(self):
             self.positional_limit = 0
@@ -1956,12 +1957,12 @@ class FunctionStmt(Stmt, ItemIterator):
 
     name: str = ""
     ret: Expr | None = None
-    items: List[Param]
+    items: list[Param]
     suite: SuiteStmt
-    decorators: List[Expr]
+    decorators: list[Expr]
     async_: bool = False
     # Cache non-inferrable generics for speed.
-    non_inferrable_generics: Set[str] | None
+    non_inferrable_generics: set[str] | None
     # Only canonical declarations have a layout; AST clones start without one.
     call_layout: FunctionStmt.CallLayout | None
 
@@ -1971,7 +1972,7 @@ class FunctionStmt(Stmt, ItemIterator):
         ret: Expr | None = None,
         items: List[Param] | None = None,
         suite: Stmt | None = None,
-        decorators: List[Expr] | None = None,
+        decorators: list[Expr] | None = None,
         async_: bool = False,
         **kwargs,
     ):
@@ -2108,7 +2109,7 @@ class FunctionStmt(Stmt, ItemIterator):
     def get_docstr(self) -> str:
         return get_docstring(self.suite)
 
-    def get_non_inferrable_generics(self) -> Set[str]:
+    def get_non_inferrable_generics(self) -> set[str]:
         """
         Search expression tree for a identifier
 
@@ -2172,18 +2173,18 @@ class ClassStmt(Stmt, ItemIterator):
 
 
     name: str = ""
-    items: List[Param]
+    items: list[Param]
     suite: SuiteStmt
-    decorators: List[Expr]
-    base_classes: List[Expr]
+    decorators: list[Expr]
+    base_classes: list[Expr]
 
     def __init__(
         self,
         name: str = "",
-        items: List[Param] | None = None,
+        items: list[Param] | None = None,
         suite: Stmt | None = None,
-        decorators: List[Expr] | None = None,
-        base_classes: List[Expr] | None = None,
+        decorators: list[Expr] | None = None,
+        base_classes: list[Expr] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -2355,17 +2356,16 @@ class WithStmt(Stmt):
             return visitor.visit_WithStmt(self)
         return visitor.generic_visit(self)
 
-
-    items: List[Expr]
+    items: list[Expr]
     # empty string if a corresponding item is unnamed
-    vars: List[str]
+    vars: list[str]
     suite: SuiteStmt
     async_: bool = False
 
     def __init__(
         self,
-        items: List[Expr] | None = None,
-        vars: List[str] | None = None,
+        items: list[Expr] | None = None,
+        vars: list[str] | None = None,
         suite: Stmt | None = None,
         async_: bool = False,
         **kwargs,
@@ -2476,7 +2476,7 @@ class CommentStmt(Stmt):
         self.comment = comment
 
 
-def get_static_generic(expr: Expr | None) -> types.Literal.Behaviour:
+def get_static_generic(expr: Expr | None):
     match expr:
         case IndexExpr(expr=IdExpr(value="Static" | "Literal"), index=IdExpr(value=v)):
             return types.Literal.Behaviour.literal_from_string(v)
@@ -2749,7 +2749,7 @@ def dump(
         formatted_types.clear()
 
 
-def iter_fields(node: Node) -> Iterator[Tuple[str, Any]]:
+def iter_fields(node: Node) -> Iterator[tuple[str, Any]]:
     """
     Yield a tuple of ``(fieldname, value)`` for each field in ``node._fields``
     that is present on *node*.
@@ -2782,7 +2782,7 @@ def iter_child_nodes(node) -> Iterator[Node]:
         if isinstance(f, Node):
             yield f
         elif Any.is_list(f):
-            for item in cast(List[Any], f):
+            for item in cast(list[Any], f):
                 # Chained comparisons store operands inside (operator, expression) pairs.
                 yield from children(item)
 

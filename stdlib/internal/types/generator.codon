@@ -85,3 +85,4 @@ class Generator:
         ret {} {}
 
 generator = Generator
+Iterator = Generator

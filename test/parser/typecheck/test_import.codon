@@ -17,6 +17,11 @@ from C import seq_flags: Int[32] as e
 # Standalone (4) plus the debug flag (1) in debug mode.
 print e == (5 if __debug__ else 4)  #: True
 
+#%% function_read_before_assignment,barebones
+def read_before_assignment():
+    print List  #! local variable 'List' referenced before assignment
+    List = 1
+
 #%% import_c_shadow_error,barebones
 # Issue #45
 from C import sqrt(float) -> float as foo
@@ -108,6 +113,9 @@ from a.b.rec1 import bar
 #: done rec1
 bar()
 #: rec1.bar
+
+List: type = List
+print List[int]([1, 2])  #: [1, 2]
 
 #%% import_rec_err,barebones
 from a.b.rec1_err import bar

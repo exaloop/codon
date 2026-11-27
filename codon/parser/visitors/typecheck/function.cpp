@@ -50,7 +50,7 @@ void TypecheckVisitor::visit(YieldExpr *expr) {
     E(Error::FN_OUTSIDE_ERROR, expr, "yield");
 
   unify(ctx->getBase()->returnType.get(),
-        instantiateType(getStdLibType("Generator"), {expr->getType()}));
+        instantiateType(getStdLibType(StdlibTypes::Generator), {expr->getType()}));
   if (realize(expr->getType()))
     expr->setDone();
 }
@@ -101,8 +101,8 @@ void TypecheckVisitor::visit(AwaitExpr *expr) {
 /// See @c wrapExpr for more details.
 void TypecheckVisitor::visit(ReturnStmt *stmt) {
   if (stmt->hasAttribute(Attr::Internal)) {
-    stmt->expr =
-        transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "NoneType", "__new__"))));
+    stmt->expr = transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::NoneType, "__new__"))));
     stmt->setDone();
     return;
   }
@@ -181,7 +181,8 @@ void TypecheckVisitor::visit(YieldStmt *stmt) {
       transform(stmt->getExpr() ? stmt->getExpr()
                                 : N<CallExpr>(N<IdExpr>(StdlibTypes::NoneType)));
   unify(ctx->getBase()->returnType.get(),
-        instantiateType(getStdLibType(!isAsync ? "Generator" : "AsyncGenerator"),
+        instantiateType(getStdLibType(!isAsync ? StdlibTypes::Generator
+                                               : StdlibTypes::AsyncGenerator),
                         {stmt->getExpr()->getType()}));
 
   if (stmt->getExpr()->isDone())
@@ -258,7 +259,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         stmt->setAttribute(Attr::Inline);
       else if (attrName == getMangledFunc("std.internal.attributes", "no_arg_reorder"))
         stmt->setAttribute(Attr::NoArgReorder);
-      else if (attrName == getMangledFunc("", "overload"))
+      else if (attrName == getMangledFunc("", StdlibTypes::Overload))
         stmt->setAttribute(Attr::Overload);
 
       if (!stmt->hasAttribute(Attr::FunctionAttributes))
@@ -365,10 +366,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
                 stmt->items.insert(stmt->items.begin() + insertSize++,
                                    Param(cc, N<IdExpr>(StdlibTypes::Type)));
               } else if (auto si = v->getStaticKind()) {
-                stmt->items.insert(
-                    stmt->items.begin() + insertSize++,
-                    Param(cc, N<IndexExpr>(N<IdExpr>("Literal"),
-                                           N<IdExpr>(Type::stringFromLiteral(si)))));
+                stmt->items.insert(stmt->items.begin() + insertSize++,
+                                   Param(cc, N<IdExpr>(Type::stringFromLiteral(si))));
               } else if (t == BindingsAttribute::CaptureType::Nonlocal) {
                 stmt->items.insert(stmt->items.begin() + insertSize++,
                                    Param(cc, N<IdExpr>(StdlibTypes::Capsule)));
@@ -446,8 +445,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
           if (cast<DictExpr>(defaultValue))
             if (auto *annotation = cast<IdExpr>(a.getType()))
               if (auto item = ctx->find(annotation->getValue()))
-                if (extractType(item->getType())->is(getMangledClass("", "FixedDict")))
-                  defaultValue->setExpectedType(getStdLibType("FixedDict"));
+                if (extractType(item->getType())->is(StdlibTypes::FixedDict))
+                  defaultValue->setExpectedType(getStdLibType(StdlibTypes::FixedDict));
           auto as = N<AssignStmt>(N<IdExpr>(defName), defaultValue,
                                   a.isValue() ? nullptr : a.getType());
           if (isClassMember) {
@@ -632,7 +631,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   fn.type = funcTyp;
 
   auto &overloads = ctx->cache->overloads[rootName];
-  if (rootName == "Tuple.__new__") {
+  if (rootName == StdlibTypes::Tuple + ".__new__") {
     overloads.insert(std::ranges::upper_bound(
                          overloads, canonicalName,
                          [&](const auto &a, const auto &b) {
@@ -752,10 +751,10 @@ Stmt *TypecheckVisitor::transformPythonDefinition(const std::string &name,
     pyargs.emplace_back(a.getName());
   code = fmt::format("def {}({}):\n{}\n", name, join(pyargs, ", "), code);
   return transform(N<SuiteStmt>(
-      N<ExprStmt>(
-          N<CallExpr>(N<DotExpr>(N<IdExpr>("pyobj"), "_exec"), N<StringExpr>(code))),
+      N<ExprStmt>(N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_exec"),
+                              N<StringExpr>(code))),
       N<ImportStmt>(N<IdExpr>("python"), N<DotExpr>(N<IdExpr>("__main__"), name),
-                    clone(args), ret ? clone(ret) : N<IdExpr>("pyobj"))));
+                    clone(args), ret ? clone(ret) : N<IdExpr>(StdlibTypes::PyObject))));
 }
 
 /// Transform LLVM functions.

@@ -1186,3 +1186,16 @@ def describe[T]():
     return T.__name__, type(T).__name__
 assert describe(type) == ('type', 'type')
 assert describe(int) == ('int', 'type')
+
+#%% generated_magic_builtin_shadowing,barebones
+class BuiltinNames:
+    NoneType = "none"
+    bool = "bool"
+    int = "int"
+    str = "str"
+    Ptr = "ptr"
+    u8 = "u8"
+
+value = BuiltinNames()
+print value.NoneType, value.bool, value.int, value.str  #: none bool int str
+print repr(value).startswith("<BuiltinNames")  #: True
