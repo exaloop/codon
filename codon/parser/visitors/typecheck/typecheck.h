@@ -210,7 +210,7 @@ private:
   std::vector<std::shared_ptr<types::ClassType>>
   parseBaseClasses(std::vector<Expr *> &, std::vector<Param> &, const Stmt *,
                    const std::string &, types::ClassType *);
-  bool autoDeduceMembers(ClassStmt *, std::vector<Param> &);
+  bool autoDeduceMembers(ClassStmt *, Cache::Class &);
   /// Diagnose fields not initialized on every modeled normal constructor exit.
   void checkFieldInitialization(types::FuncType *, FunctionStmt *);
   std::vector<Stmt *> prepareEnum(ClassStmt *, types::ClassType *,
@@ -298,6 +298,8 @@ public:
               types::FuncType *callee = nullptr, bool allowUnwrap = true,
               bool isEllipsis = false);
   std::vector<Cache::Class::ClassField> getClassFields(types::ClassType *) const;
+  types::TypePtr instantiateClassField(const Cache::Class::ClassField &,
+                                        types::ClassType *);
   std::shared_ptr<TypeContext> getCtx() const { return ctx; }
   Expr *generatePartialCall(const std::string &, types::FuncType *, Expr * = nullptr,
                             Expr * = nullptr);

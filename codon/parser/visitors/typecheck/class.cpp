@@ -441,7 +441,8 @@ TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams
         ctx->blockLevel);
     item->setSrcInfo(cls->getSrcInfo());
 
-    if (cls->hasAttribute(Attr::ClassDeduce) && !autoDeduceMembers(cls, cls->items))
+    if (cls->hasAttribute(Attr::ClassDeduce) &&
+        !autoDeduceMembers(cls, ctx->cache->classes[name]))
       cls->eraseAttribute(Attr::ClassDeduce);
 
     TypeContext::BaseGuard base(ctx.get(), name);
@@ -695,10 +696,12 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       } else {
         for (auto ai = 0, aj = 0; ai < args.size(); ai++) {
           if (args[ai].isValue() && !ClassStmt::isClassVar(args[ai])) {
-            cls.fields[aj].typeExpr = clean_clone(args[ai].getType());
-            cls.fields[aj].type =
-                extractType(args[ai].getType())->generalize(ctx->typecheckLevel - 1);
-            cls.fields[aj].type->setSrcInfo(args[ai].getType()->getSrcInfo());
+            if (auto *typAnn = args[ai].getType()) {
+              cls.fields[aj].typeExpr = clean_clone(typAnn);
+              cls.fields[aj].type =
+                  extractType(typAnn)->generalize(ctx->typecheckLevel - 1);
+              cls.fields[aj].type->setSrcInfo(typAnn->getSrcInfo());
+            }
             aj++;
           }
         }
@@ -806,7 +809,8 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     if (!startswith(canonicalName, StdlibTypes::Tuple)) {
       LOG_REALIZE("[class] {} -> {:c} / {}", canonicalName, *typ, cls.fields.size());
       for (auto &m : cls.fields)
-        LOG_REALIZE("       - member: {}: {:c}", m.name, *(m.type));
+        LOG_REALIZE("       - member: {}: {}", m.name,
+                    m.type ? m.type->debugString(2) : "<deduced>");
       for (const auto &m : sorted_view(cls.methods))
         LOG_REALIZE("       - method: {}: {}", m.first, m.second);
       for (auto &m : cls.mro)
@@ -1141,8 +1145,9 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
             }
             args.emplace_back(name, transformType(clean_clone(a.getType()), true),
                               transform(clean_clone(a.getDefault())));
+            auto *type = args.back().getType();
             cls->fields.emplace_back(
-                name, extractType(args.back().getType())->shared_from_this(),
+                name, type ? extractType(type)->shared_from_this() : nullptr,
                 acls->fields[ai].baseClass);
           }
           ai++;
@@ -1154,42 +1159,67 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
   return asts;
 }
 
-/// Find the first __init__ with self parameter and use it to deduce class members.
-/// Each deduced member will be treated as generic.
-/// @example
-///   ```@deduce
-///      class Foo:
-///        def __init__(self):
-///          self.x, self.y = 1, 2```
-///   will result in
-///   ```class Foo[T1, T2]:
-///        x: T1
-///        y: T2```
-/// @return the transformed init and the pointer to the original function.
-bool TypecheckVisitor::autoDeduceMembers(ClassStmt *stmt, std::vector<Param> &args) {
+/// Collect deduced fields and promote the constructor's generics to the class.
+/// The field types themselves are inferred when a specialization is realized.
+bool TypecheckVisitor::autoDeduceMembers(ClassStmt *stmt, Cache::Class &cls) {
   std::set<std::string> members;
+  std::vector<FunctionStmt *> inits;
   for (const auto &sp : getClassMethods(stmt->suite))
-    if (auto f = cast<FunctionStmt>(sp)) {
-      if (f->name == "__init__")
-        if (const auto b =
-                f->getAttribute<ir::StringListAttribute>(Attr::ClassDeduce)) {
-          for (const auto &m : b->values)
-            members.insert(m);
-        }
+    if (auto *f = cast<FunctionStmt>(sp); f && f->name == "__init__") {
+      inits.push_back(f);
+      if (!f->empty() && f->front().getName() == "self" &&
+          !f->hasAttribute(Attr::StaticMethod))
+        if (auto *deduced = f->getAttribute<ir::StringListAttribute>(Attr::ClassDeduce))
+          members.insert(deduced->values.begin(), deduced->values.end());
     }
-  if (!members.empty()) {
-    // log("auto-deducing {}: {}", stmt->name, members);
-    if (auto aa = stmt->getAttribute<ir::StringListAttribute>(Attr::ClassMagic))
-      std::erase(aa->values, "init");
-    for (auto m : members) {
-      auto genericName = fmt::format("T_{}", m);
-      args.emplace_back(genericName, N<IdExpr>(StdlibTypes::Type),
-                        N<IdExpr>(StdlibTypes::NoneType), Param::Generic);
-      args.emplace_back(m, N<IdExpr>(genericName));
+  if (members.empty())
+    return false;
+  if (inits.size() != 1)
+    E(Error::CUSTOM, inits[1],
+      "class '{}' with deduced fields must have a single __init__", stmt->getName());
+
+  if (auto *magic = stmt->getAttribute<ir::StringListAttribute>(Attr::ClassMagic))
+    std::erase(magic->values, "init");
+
+  // Constructor generics can shadow class generics. Rename only their promoted
+  // copies so both slots survive, including references in later constraints.
+  struct RenameGenerics : public CallbackASTVisitor<void, void> {
+    std::unordered_map<std::string, std::string> names;
+    void transform(Expr *expr) override {
+      if (expr)
+        expr->accept(*this);
     }
-    return true;
+    void transform(Stmt *) override {}
+    void visit(IdExpr *expr) override {
+      if (auto *name = in(names, expr->getValue()))
+        expr->setValue(*name);
+    }
+  } rename;
+  for (size_t i = 1; i < inits.front()->size(); ++i) {
+    const auto &param = (*inits.front())[i];
+    auto [stars, name] = param.getNameWithStars();
+    if (param.isGeneric() && name != "Self") {
+      auto arg = clone(param);
+      if (!rename.names.empty()) {
+        rename.transform(arg.getType());
+        rename.transform(arg.getDefault());
+      }
+      if (std::ranges::any_of(*stmt, [&](const Param &p) { return p.name == name; })) {
+        arg.name = getTemporaryVar("init_type");
+        rename.names.emplace(name, arg.name);
+      }
+      cls.deducedInitGenerics.emplace(name, arg.name);
+      stmt->items.push_back(std::move(arg));
+    } else if (param.isValue() && (!param.getType() || stars)) {
+      auto generic = getTemporaryVar("init_type");
+      cls.deducedInitGenerics.emplace(name, generic);
+      stmt->items.emplace_back(generic, N<IdExpr>(StdlibTypes::Type), nullptr,
+                               Param::Generic);
+    }
   }
-  return false;
+  for (const auto &member : members)
+    stmt->items.emplace_back(member);
+  return true;
 }
 
 /// Return a list of all statements within a given class suite.

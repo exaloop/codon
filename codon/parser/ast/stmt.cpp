@@ -783,7 +783,7 @@ std::string ClassStmt::toPythonString(bool a, int indent, int level) const {
 bool ClassStmt::isRecord() const { return hasAttribute(Attr::Tuple); }
 bool ClassStmt::isClassVar(const Param &p) {
   if (!p.type)
-    return true;
+    return p.getDefault() != nullptr; // deduced fields have neither
   if (auto i = cast<IndexExpr>(p.type))
     return isId(i->getExpr(), "ClassVar") || isId(i->getExpr(), StdlibTypes::ClassVar);
   return false;

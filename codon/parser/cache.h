@@ -207,6 +207,8 @@ struct Cache {
     /// Non-simplified AST. Used for base class instantiation.
     ClassStmt *originalAst = nullptr;
     std::vector<Param> headerParams;
+    /// Maps constructor parameters to the class generics they determine.
+    std::unordered_map<std::string, std::string> deducedInitGenerics;
 
     /// Class method lookup table. Each non-canonical name points
     /// to a root function name of a corresponding method.

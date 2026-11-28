@@ -527,8 +527,8 @@ TypecheckVisitor::getCalleeFn(CallExpr *expr, PartialCallData &part) {
       // class_custom_new: a factory may return another type, in which case its
       // result must not be initialized as T.
       stmts.push_back(customNew ? static_cast<Stmt *>(N<IfStmt>(
-                                      N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), clone(var),
-                                                  clone(expr->getExpr())),
+                                      N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
+                                                  clone(var), clone(expr->getExpr())),
                                       init))
                                 : init);
     }
@@ -1039,13 +1039,21 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
               auto tup = transform(N<CallExpr>(N<IdExpr>(name), callExpr->items));
               if (startswith((*calleeFn->ast)[i].getName(), "**")) {
                 args[si].value = transform(N<CallExpr>(
-                    N<IdExpr>(getMangledMethod("", StdlibTypes::FixedDict, "__new__")), tup,
+                    N<IdExpr>(getMangledMethod("", StdlibTypes::FixedDict, "__new__")),
+                    tup,
                     N<IntExpr>(extractClassGeneric(args[si].getExpr()->getType())
                                    ->getIntStatic()
                                    ->value)));
               } else {
                 args[si].value = tup;
               }
+            }
+            if (auto *parent = calleeFn->getParentType();
+                parent && getUnmangledName(calleeFn->getFuncName()) == "__init__" &&
+                in(getClass(parent)->deducedInitGenerics,
+                   getUnmangledName((*calleeFn->ast)[i].getNameWithStars().second))) {
+              // Fix deduced class generic for *args
+              unify(extractFuncArgType(calleeFn, si), args[si].getExpr()->getType());
             }
             replacements.push_back(args[si].getExpr()->getType()->shared_from_this());
             // else this is empty and is a partial call; leave it for later
