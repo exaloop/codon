@@ -452,8 +452,9 @@ TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams
       auto varName = ctx->generateCanonicalName(arg.getName());
       auto generic = instantiateUnbound();
       generic->genericName = varName;
-      auto def = transformType(clone(arg.getDefault()));
-      if (def)
+      auto def =
+          localParams ? transformType(clone(arg.getDefault())) : arg.getDefault();
+      if (localParams && def)
         generic->defaultType = extractType(def)->shared_from_this();
       if (auto kind = getStaticGeneric(arg.getType())) {
         generic->staticKind = kind;
@@ -502,8 +503,8 @@ TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams
     headers.emplace(cls->getSrcInfo().id, item);
     ctx->cache->incompleteClasses.insert(item->getName());
     ctx->addAlwaysVisible(item);
-    // A later redefinition becomes visible at its own statement.
-    if (names.insert(cls->getName()).second)
+    // Do not let a forward declaration shadow an existing name.
+    if (names.insert(cls->getName()).second && !ctx->find(cls->getName()))
       ctx->add(cls->getName(), item);
   };
   scan(scan, stmt);
@@ -585,9 +586,18 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
         args.emplace_back(val->canonicalName, nullptr, nullptr, a.status);
       }
     } else {
-      for (const auto &param : args) {
+      for (size_t i = 0; i < args.size(); ++i) {
+        auto &param = args[i];
         auto val = ctx->forceFind(param.name);
         auto *generic = val->getType()->getLink();
+        if (predeclared && param.getDefault()) {
+          // Defaults can refer to names imported before the class declaration.
+          param.defaultValue = transformType(clone(param.getDefault()));
+          auto *def = extractType(param.getDefault());
+          generic->defaultType = def->shared_from_this();
+          typ->generics[i].getType()->getLink()->defaultType =
+              def->generalize(ctx->typecheckLevel);
+        }
         generic->kind = LinkType::Unbound;
         generic->level = ctx->typecheckLevel;
         if (!generic->getStaticKind()) {
