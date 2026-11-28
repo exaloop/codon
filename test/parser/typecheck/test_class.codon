@@ -83,7 +83,9 @@ class Foo:
 @tuple
 class Foo:
     a: Foo
-#! name 'Foo' is not defined
+#! recursive value type 'Foo'
+#! during the realization of Foo
+#! during the realization of type[Foo]
 
 #%% class_err_8,barebones
 class Foo:
