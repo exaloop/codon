@@ -299,6 +299,9 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   auto fields = getClassFields(realized);
   if (!cls->ast)
     return nullptr; // not yet done!
+  const bool deduce = cls->ast->hasAttribute(Attr::ClassDeduce);
+  if (deduce && !cls->ast->isDone())
+    return nullptr; // The constructor may call methods declared later in the class.
   auto fTypes = getClassFieldTypes(realized);
   for (auto &field : fTypes) {
     if (!field)
@@ -355,6 +358,34 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   // Create LLVM stub
   auto lt = makeIRType(realized);
 
+  // Publish the per-specialization field slots before typechecking __init__.
+  for (size_t i = 0; i < fields.size(); ++i) {
+    const auto &field = fields[i];
+    if (!field.type && field.baseClass != realized->name)
+      for (const auto &base : realization->bases)
+        if (field.baseClass == base->name) {
+          fTypes[i] = instantiateClassField(field, base.get());
+          break;
+        }
+    realization->fields.emplace_back(field.name, fTypes[i]);
+  }
+  if (deduce) {
+    auto inits = findMethod(realized, "__init__");
+    seqassert(!inits.empty(), "missing __init__ for {}", *realized);
+    auto init = instantiateType(inits.front(), realized);
+    unify(extractFuncArgType(init.get()), realized);
+    // Typecheck init (if it was not already) to get fields!
+    if (!realize(init.get()))
+      E(Error::CUSTOM, getSrcInfo(), "cannot infer fields of '{}' from __init__",
+        realized->prettyString());
+    for (size_t i = 0; i < fields.size(); ++i)
+      if (!fields[i].type && fields[i].baseClass == realized->name &&
+          fTypes[i]->getUnbound())
+        // Keep the old fallback for unreachable assignments. Initialization is
+        // checked separately on all paths where __init__ can return.
+        unify(fTypes[i].get(), getStdLibType(StdlibTypes::NoneType));
+  }
+
   // Realize fields
   std::vector<ir::Type *> typeArgs;          // needed for IR
   std::vector<std::string> names;            // needed for IR
@@ -365,7 +396,6 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
       E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
         realized->prettyString());
     }
-    realization->fields.emplace_back(fields[i].name, fTypes[i]);
     names.emplace_back(fields[i].name);
     typeArgs.emplace_back(makeIRType(fTypes[i]->getClass()));
     memberInfo[fields[i].name] = fTypes[i]->getSrcInfo();

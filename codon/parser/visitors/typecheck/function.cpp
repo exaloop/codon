@@ -298,6 +298,22 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   }
 
   bool isClassMember = ctx->inClass();
+  Cache::Class *deducedClass = nullptr;
+  if (isClassMember && stmt->getName() == "__init__") {
+    auto *cls = getClass(ctx->getBase()->name);
+    if (cls->ast->hasAttribute(Attr::ClassDeduce)) {
+      if (in(cls->methods, "__init__"))
+        E(Error::CUSTOM, stmt, "class '{}' with deduced fields must have a single __init__",
+          getUnmangledName(ctx->getBase()->name));
+      deducedClass = cls;
+    }
+  }
+  auto deducedCaptureType = [&](const std::string &name) -> Type * {
+    if (deducedClass && startswith(name, "$"))
+      if (auto capture = ctx->find(name.substr(1), getTime()))
+        return capture->getType();
+    return nullptr;
+  };
   if (stmt->hasAttribute(Attr::ForceRealize) && (!ctx->isGlobal() || isClassMember))
     E(Error::EXPECTED_TOPLEVEL, getSrcInfo(), "builtin function");
 
@@ -408,7 +424,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
       auto name = ctx->generateCanonicalName(varName);
 
       // Mark as method if the first argument is self
-      if (isClassMember && stmt->hasAttribute(Attr::HasSelf) && a.getName() == "self")
+      if (isClassMember && (stmt->hasAttribute(Attr::HasSelf) || deducedClass) &&
+          a.getName() == "self")
         stmt->setAttribute(Attr::Method);
 
       // Handle default values
@@ -475,6 +492,17 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
 
       // Add generics to the context
       if (!a.isValue()) {
+        if (auto *promoted = deducedClass ? in(deducedClass->deducedInitGenerics, varName)
+                                          : nullptr) {
+          auto *generic = extractType(*promoted)->getLink();
+          auto val = generic->getStaticKind()
+                         ? ctx->addVar(varName, name, generic->shared_from_this())
+                         : ctx->addType(varName, name, instantiateTypeVar(generic));
+          val->generic = true;
+          auto g = generic->generalize(ctx->typecheckLevel);
+          explicits.emplace_back(name, g, generic->id, g->getStaticKind());
+          continue;
+        }
         // Generic and static types
         auto generic = instantiateUnbound();
         auto typId = generic->getLink()->id;
@@ -503,6 +531,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
           if (defType)
             generic->defaultType = extractType(defType)->shared_from_this();
         }
+        if (auto *capture = deducedCaptureType(varName))
+          unify(generic.get(), extractType(capture));
         auto g = generic->generalize(ctx->typecheckLevel);
         if (startswith(varName, "$"))
           varName = varName.substr(1);
@@ -540,17 +570,13 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     for (int ai = 0, aj = 0; ai < stmt->size(); ai++) {
       if (!(*stmt)[ai].isValue())
         continue;
-      auto [_, canName] = (*stmt)[ai].getNameWithStars();
-      // Mark __init__ generics as AllowPassThrough
-      if (parentClass && ai == 0 && stmt->hasAttribute(Attr::HasSelf) &&
-          getClass(parentClass->name)->ast->hasAttribute(Attr::ClassDeduce) &&
-          stmt->hasAttribute(Attr::ClassDeduce) && stmt->getName() == "__init__") {
-        for (auto &u : parentClass->getUnbounds(true)) {
-          stmt->setAttribute(Attr::AllowPassThrough);
-          u->getLink()->passThrough = true;
-        }
-      }
-      if (!(*stmt)[ai].getType()) {
+      auto [_, name] = (*stmt)[ai].getNameWithStars();
+      if (auto *promoted = deducedClass ? in(deducedClass->deducedInitGenerics, name)
+                                        : nullptr) {
+        unify(extractClassGeneric(argType, aj), extractType(*promoted));
+      } else if (auto *capture = deducedCaptureType(name)) {
+        unify(extractClassGeneric(argType, aj), getUnderlyingStaticType(capture));
+      } else if (!(*stmt)[ai].getType()) {
         generics.push_back(extractClassGeneric(argType, aj)->shared_from_this());
       } else if (startswith((*stmt)[ai].getName(), "*")) {
         // Special case: `*args: type` and `**kwargs: type`. Do not add this type to the

@@ -526,7 +526,7 @@ std::pair<Expr *, bool> TypecheckVisitor::getClassMember(Expr *expr,
   if (!isTypeExpr(expr)) {
     if (auto m = findMember(typ, member)) {
       if (type)
-        unify(type, instantiateType(m->getType(), typ));
+        unify(type, instantiateClassField(*m, typ));
       if (type && !type->canRealize() && m->typeExpr) {
         unify(type, extractType(withClassGenerics(
                         typ, [&]() { return transform(clean_clone(m->typeExpr)); })));

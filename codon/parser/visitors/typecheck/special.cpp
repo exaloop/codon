@@ -1717,7 +1717,7 @@ Expr *TypecheckVisitor::transformStaticTupleType(const CallExpr *expr) {
   auto f = getClassFields(t);
   if (n < 0 || n >= f.size())
     E(Error::CUSTOM, getSrcInfo(), "invalid index");
-  auto rt = realize(instantiateType(f[n].getType(), t));
+  auto rt = realize(instantiateClassField(f[n], t));
   return transform(N<IdExpr>(rt->realizedName()));
 }
 
@@ -2110,8 +2110,8 @@ TypecheckVisitor::populateStaticVarTypesLoop(Expr *iter,
   } else {
     size_t idx = 0;
     for (auto &f : getClassFields(typ->getClass())) {
-      auto ta = realize(instantiateType(f.type.get(), typ->getClass()));
-      seqassert(ta, "cannot realize '{}'", f.type->debugString(2));
+      auto ta = realize(instantiateClassField(f, typ->getClass()));
+      seqassert(ta, "cannot realize field '{}'", f.name);
       std::vector<Stmt *> stmts;
       if (withIdx) {
         stmts.push_back(N<AssignStmt>(N<IdExpr>(vars[0]), N<IntExpr>(idx),

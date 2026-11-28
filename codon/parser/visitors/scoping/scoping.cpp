@@ -130,9 +130,11 @@ void ScopingVisitor::visit(IdExpr *expr) {
 }
 
 void ScopingVisitor::visit(DotExpr *expr) {
+  bool assignment = ctx->root != nullptr;
   SetInScope s(&(ctx->root), (ASTNode *)nullptr); // to handle a.x, y = b
   CallbackASTVisitor<bool, bool>::visit(expr);
-  if (!ctx->classDeduce.first.empty() &&
+  // Only deduce assignments
+  if (assignment && !ctx->classDeduce.first.empty() &&
       match(expr->getExpr(), M<IdExpr>(ctx->classDeduce.first)))
     ctx->classDeduce.second.insert(expr->getMember());
 }
@@ -828,7 +830,8 @@ void ScopingVisitor::visit(ClassStmt *stmt) {
     }
   }
   if (!stmt->hasAttribute(Attr::Tuple) && !stmt->hasAttribute(Attr::Internal) &&
-      !stmt->hasAttribute(Attr::Dataclass) && stmt->size() == 0) {
+      !stmt->hasAttribute(Attr::Dataclass) &&
+      std::ranges::all_of(*stmt, &Param::isGeneric)) {
     stmt->setAttribute(Attr::ClassDeduce);
   }
   if (!stmt->hasAttribute(Attr::Tuple)) {

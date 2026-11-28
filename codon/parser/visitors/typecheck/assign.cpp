@@ -517,8 +517,7 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
                             extractType(stmt->getTypeExpr())));
     }
 
-    auto ftyp =
-        instantiateType(stmt->getLhs()->getSrcInfo(), member->getType(), lhsClass);
+    auto ftyp = instantiateClassField(*member, lhsClass);
     if (!ftyp->canRealize() && member->typeExpr) {
       unify(ftyp.get(), extractType(withClassGenerics(lhsClass, [&]() {
               return transform(clean_clone(member->typeExpr));

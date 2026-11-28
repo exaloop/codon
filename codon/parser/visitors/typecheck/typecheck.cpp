@@ -1312,7 +1312,7 @@ TypecheckVisitor::getClassFieldTypes(types::ClassType *cls) {
   return withClassGenerics(cls, [&]() {
     std::vector<types::TypePtr> result;
     for (auto &field : getClassFields(cls)) {
-      auto ftyp = instantiateType(field.getType(), cls);
+      auto ftyp = instantiateClassField(field, cls);
       if (!ftyp->canRealize() && field.typeExpr) {
         auto t = extractType(transform(clean_clone(field.typeExpr)));
         unify(ftyp.get(), t);
@@ -1321,6 +1321,20 @@ TypecheckVisitor::getClassFieldTypes(types::ClassType *cls) {
     }
     return result;
   });
+}
+
+types::TypePtr
+TypecheckVisitor::instantiateClassField(const Cache::Class::ClassField &field,
+                                        types::ClassType *cls) {
+  if (field.type)
+    return instantiateType(field.getType(), cls);
+  // Auto-deduced fields
+  if (cls->canRealize())
+    if (auto *r = in(getClass(cls)->realizations, cls->ClassType::realizedName()))
+      for (const auto &[name, type] : (*r)->fields)
+        if (name == field.name)
+          return type;
+  return instantiateUnbound();
 }
 
 types::Type *TypecheckVisitor::extractType(types::Type *t) const {
