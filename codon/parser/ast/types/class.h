@@ -48,19 +48,15 @@ struct ClassType : public Type {
   /// List of generics, if present.
   std::vector<Generic> generics;
 
-  std::vector<Generic> hiddenGenerics;
-
   bool isTuple = false;
   /// Fully generalized concrete types should be reused.
   bool immutable = false;
   std::string _rn;
 
   explicit ClassType(Cache *cache, std::string_view name,
-                     std::vector<Generic> generics = {},
-                     std::vector<Generic> hiddenGenerics = {});
+                     std::vector<Generic> generics = {});
   explicit ClassType(Cache *cache, InternedString name,
-                     std::vector<Generic> generics = {},
-                     std::vector<Generic> hiddenGenerics = {});
+                     std::vector<Generic> generics = {});
   explicit ClassType(const ClassType *base);
   bool freeze();
 

@@ -926,6 +926,39 @@ def shift(value: int):
 assert shift(3) == 8
 print("operator class generics ok")  #: operator class generics ok
 
+#%% inherited_generic_scope
+T = str
+
+class Base[T]:
+    def base_type(self):
+        return T.__name__
+
+    @staticmethod
+    def static_base_type():
+        return T.__name__
+
+class Middle[U](Base[List[U]]):
+    def middle_type(self):
+        return U.__name__
+
+    def outer_type(self):
+        return T.__name__
+
+class Child(Middle[int]):
+    pass
+
+child = Child()
+print(child.base_type(), child.middle_type(), child.outer_type())  #: List[int] int str
+print(Child.static_base_type())  #: List[int]
+
+class Forward(Base[Later]):
+    pass
+
+class Later:
+    pass
+
+print(Forward().base_type())  #: Later
+
 #%% unrealized_class_templates
 # Shared UnrealizedType payloads also cover classes. Each .T access must get its
 # own generics, while concrete arguments and enclosing class bindings survive.
