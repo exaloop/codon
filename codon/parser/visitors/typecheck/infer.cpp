@@ -318,6 +318,24 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
         return nullptr;
     }
 
+  // Check base arguments before finishing the realization:
+  // a base can still have unresolved generics even when the subclass itself has none.
+  std::vector<std::shared_ptr<ClassType>> bases;
+  const auto &mros = getClass(realized)->mro;
+  for (size_t i = 1; i < mros.size(); i++) {
+    // Generics are not yet generalized when parsing methods.
+    auto g = mros[i]->generalize(0);
+    auto mt = instantiateType(g->getClass(), realized);
+    if (!mt->canRealize()) {
+      if (mt->hasUnbounds(true))
+        E(Error::CUSTOM, getSrcInfo(),
+          "cannot resolve generic arguments of base class '{}'",
+          getUserFacingName(mt->name));
+      return nullptr; // A base argument may refer to a class still being defined.
+    }
+    bases.push_back(std::move(mt));
+  }
+
   // Realizations should always be visible, so add them to the toplevel
   rn = type->ClassType::realizedName();
   auto rt = std::static_pointer_cast<ClassType>(realized->generalize(0));
@@ -332,15 +350,7 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
       std::make_shared<Cache::Class::ClassRealization>();
   realization->type = rt;
   realization->id = ++ctx->cache->classRealizationCnt;
-
-  const auto &mros = getClass(realized)->mro;
-  for (size_t i = 1; i < mros.size(); i++) {
-    auto g = mros[i]->generalize(0); // need to generalize it first because generics are
-                                     // not yet generalized when parsing methods
-    auto mt = instantiateType(g->getClass(), realized);
-    seqassert(mt->canRealize(), "cannot realize {}", mt->debugString(2));
-    realization->bases.push_back(mt);
-  }
+  realization->bases = std::move(bases);
 
   // Create LLVM stub
   auto lt = makeIRType(realized);
@@ -601,7 +611,9 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
     this->ctx = oldCtx;
     return nullptr;
   }
-  seqassert(ret, "cannot realize return type '{}'", *(type->getRetType()));
+  if (!ret)
+    E(Error::CUSTOM, getSrcInfo(), "cannot realize return type '{}'",
+      type->getRetType()->prettyString());
 
   std::vector<Param> args;
   for (auto &i : *ast) {

@@ -590,6 +590,11 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
         auto *generic = val->getType()->getLink();
         generic->kind = LinkType::Unbound;
         generic->level = ctx->typecheckLevel;
+        if (!generic->getStaticKind()) {
+          val = std::make_shared<TypecheckItem>(*val);
+          // wrap generics with type[] to mark such things as types
+          val->type = instantiateTypeVar(generic);
+        }
         ctx->add(getUnmangledNameRef(param.name), val);
         ctx->add(param.name, val);
       }
@@ -777,10 +782,8 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     // Generalize generics and remove them from the context
     for (const auto &g : args)
       if (!g.isValue()) {
-        auto generic = ctx->forceFind(g.name)->type;
+        auto generic = extractType(g.name);
         if (g.status == Param::Generic) {
-          // Generalize generics. Hidden generics are linked to the class generics so
-          // ignore them
           seqassert(generic && generic->getLink() &&
                         generic->getLink()->kind != types::LinkType::Link,
                     "generic has been unified");
@@ -1007,7 +1010,7 @@ std::vector<Stmt *> TypecheckVisitor::prepareEnum(ClassStmt *stmt, ClassType *ty
   return init;
 }
 
-/// Parse statically inherited classes.
+/// Parse base classes and their generics.
 /// Returns a list of their ASTs. Also updates the class fields.
 /// @param args Class fields that are to be updated with base classes' fields.
 std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
@@ -1073,17 +1076,6 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
       rootMro.push_back(instantiateType(t.get(), clsTyp));
     mro.push_back(rootMro);
     asts.push_back(std::static_pointer_cast<ClassType>(clsTyp->shared_from_this()));
-
-    // Add hidden generics
-    addClassGenerics(clsTyp);
-    for (auto &g : clsTyp->generics) {
-      g.type = g.getType()->generalize(ctx->typecheckLevel);
-      typ->hiddenGenerics.push_back(g);
-    }
-    for (auto &g : clsTyp->hiddenGenerics) {
-      g.type = g.getType()->generalize(ctx->typecheckLevel);
-      typ->hiddenGenerics.push_back(g);
-    }
   }
 
   auto cls = getClass(canonicalName);

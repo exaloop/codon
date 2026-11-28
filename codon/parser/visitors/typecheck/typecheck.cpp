@@ -1531,8 +1531,6 @@ TypecheckVisitor::addClassGenerics(types::ClassType *typ, bool func, bool onlyMa
       } else {
         // Add parent class generics
         seqassert(parent->getClass(), "not a class: {}", *parent);
-        for (auto &g : parent->getClass()->hiddenGenerics)
-          addGen(g);
         for (auto &g : parent->getClass()->generics)
           addGen(g);
         break;
@@ -1541,8 +1539,6 @@ TypecheckVisitor::addClassGenerics(types::ClassType *typ, bool func, bool onlyMa
     for (auto &g : tf->funcGenerics)
       addGen(g);
   } else {
-    for (auto &g : typ->hiddenGenerics)
-      addGen(g);
     for (auto &g : typ->generics)
       addGen(g);
   }
@@ -1712,22 +1708,36 @@ types::TypePtr TypecheckVisitor::instantiateType(const SrcInfo &srcInfo,
   types::InstantiationCache genericCache;
   if (generics) {
     generics = getUnderlyingStaticType(generics)->getClass();
-    for (auto &g : generics->hiddenGenerics)
-      if (g.type &&
-          !(g.type->getLink() && g.type->getLink()->kind == types::LinkType::Generic)) {
-        genericCache[g.id] = g.type;
-      }
-    for (auto &g : generics->generics)
-      if (g.type &&
-          !(g.type->getLink() && g.type->getLink()->kind == types::LinkType::Generic)) {
-        genericCache[g.id] = g.type;
-      }
-    // Self binds to the static receiver, including non-polymorphic Tuple types.
-    // Other method generics may precede the implicit Self parameter.
-    if (auto *function = type->getFunc())
+    auto bindGenerics = [&](ClassType *scope) {
+      for (const auto &g : scope->generics)
+        if (g.type &&
+            !(g.type->getLink() && g.type->getLink()->kind == LinkType::Generic))
+          genericCache[g.id] = g.type;
+    };
+    bindGenerics(generics);
+    if (auto *function = type->getFunc()) {
+      // The method belongs to its defining class, not the type's class.
+      // If they are different, check if the parent type has any generics
+      // that should be added.
+      auto *parent = function->getParentType();
+      while (parent && parent->getFunc())
+        parent = parent->getFunc()->getParentType();
+      if (auto *enclosing = parent ? parent->getClass() : nullptr;
+          enclosing && !enclosing->generics.empty() &&
+          enclosing->name != generics->name)
+        if (auto *receiver = getClass(generics->name))
+          for (const auto &base : receiver->mro)
+            if (base->name == enclosing->name) {
+              auto specialized = base->instantiate(
+                  ctx->typecheckLevel, &ctx->cache->unboundCount, &genericCache);
+              bindGenerics(specialized->getClass());
+              break;
+            }
+      // Self binds to the static receiver, including non-polymorphic Tuple types.
       for (const auto &generic : function->funcGenerics)
         if (getUnmangledName(generic.name) == "Self")
           genericCache[generic.id] = getSelfType(generics);
+    }
   }
   auto t = type->instantiate(ctx->typecheckLevel, &(ctx->cache->unboundCount),
                              &genericCache);
