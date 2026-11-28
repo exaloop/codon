@@ -1,6 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-TYPE_CHECKING: Literal[bool] = False
+TYPE_CHECKING: bool = False
 
 Any: type = Any
 Callable: type = Callable

@@ -762,9 +762,17 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
       auto ft = getClassFieldTypes(t->getClass());
       const auto &fields = cls->fields;
       for (size_t i = 0; i < ft.size(); i++) {
-        if (!realize(ft[i].get())) {
+        auto *field = realize(ft[i].get());
+        if (!field) {
           E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
             t->prettyString());
+        }
+        if (auto *record = field->getClass(); record->isRecord()) {
+          const auto &realizations = getClass(record)->realizations;
+          auto entry = in(realizations, record->ClassType::realizedName());
+          if (entry && !(*entry)->ir)
+            E(Error::CUSTOM, getSrcInfo(), "recursive value type '{}'",
+              record->prettyString());
         }
         names.emplace_back(fields[i].name);
         typeArgs.emplace_back(makeIRType(ft[i]->getClass()));
