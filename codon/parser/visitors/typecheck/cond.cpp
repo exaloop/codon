@@ -173,7 +173,15 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
 
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
   ctx->blockLevel++;
-  stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+  if (isId(stmt->getCond(), "std.typing.TYPE_CHECKING")) {
+    {
+      SetInScope typeOnly(&ctx->typeOnlyImports, true);
+      SetInScope returnEarly(&ctx->returnEarly, false);
+      stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+    }
+  } else {
+    stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+  }
   stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
   ctx->blockLevel--;
 

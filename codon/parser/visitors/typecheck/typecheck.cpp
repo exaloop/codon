@@ -78,6 +78,7 @@ Stmt *TypecheckVisitor::apply(
 
   if (auto err = ScopingVisitor::apply(cache, suite, &ctx->globalShadows))
     throw exc::ParserException(std::move(err));
+  tv.preregisterClasses(suite);
   // LOG(">> {}", suite->toPythonString(true, 2));
   auto n = tv.inferTypes(suite, true);
   if (!n) {
@@ -171,6 +172,7 @@ void TypecheckVisitor::loadStdLibrary(
   if (auto err = ScopingVisitor::apply(stdlib->cache, std, &stdlib->globalShadows))
     throw exc::ParserException(std::move(err));
   tv = TypecheckVisitor(stdlib, preamble);
+  tv.preregisterClasses(std);
   if (auto n = tv.inferTypes(std, true)) {
     std = n;
   } else {

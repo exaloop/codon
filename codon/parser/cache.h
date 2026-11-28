@@ -42,6 +42,8 @@ class Compiler;
 
 namespace codon::ast {
 
+struct TypecheckItem;
+
 extern CODON_API const std::string VAR_ARGV;
 extern CODON_API const std::string VAR_ARGC;
 extern CODON_API const std::string FN_OPTIONAL_UNWRAP;
@@ -155,6 +157,8 @@ struct Cache {
 
   /// Holds module import data.
   struct Module {
+    /// Predeclared classes, keyed by source identity (preserved by AST cloning).
+    std::unordered_map<int, std::shared_ptr<TypecheckItem>> classHeaders;
     /// Relative module name (e.g., `foo.bar`)
     std::string name;
     /// Absolute filename of an import.
@@ -186,6 +190,9 @@ struct Cache {
   /// and the main module is "".
   std::unordered_map<std::string, Module> imports;
 
+  /// Classes whose field layouts have not been checked yet.
+  std::unordered_set<std::string> incompleteClasses;
+
   /// Set of unique (canonical) global identifiers for marking such variables as global
   /// in code-generation step and in JIT.
   std::map<std::string, ir::Var *> globals;
@@ -199,6 +206,7 @@ struct Cache {
     ClassStmt *ast = nullptr;
     /// Non-simplified AST. Used for base class instantiation.
     ClassStmt *originalAst = nullptr;
+    std::vector<Param> headerParams;
 
     /// Class method lookup table. Each non-canonical name points
     /// to a root function name of a corresponding method.

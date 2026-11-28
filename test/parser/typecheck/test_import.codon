@@ -123,6 +123,37 @@ from a.b.rec1_err import bar
 #! during the realization of <import a.b.rec2_err>
 #! during the realization of <import a.b.rec1_err>
 
+#%% import_recursive_types
+from type_cycle.cache import Cache
+#: node initialized
+#: cache initialized
+from type_cycle.node import Node
+
+cache = Cache[int, 2](42, [])
+node = Node[int, 2]([cache])
+cache.nodes.append(node)
+print(cache.nodes[0].caches[0].value)  #: 42
+
+#%% import_type_checking
+from typing import TYPE_CHECKING as checking
+import typing as typing_module
+
+if checking:
+    if typing_module.TYPE_CHECKING:
+        import type_cycle.cache as types
+    from type_cycle.node import Node
+    print("not executed")
+else:
+    print("runtime else")  #: runtime else
+
+cache = types.Cache[int, 2](42, [])
+node = Node[int, 2]([cache])
+print(node.caches[0].value)  #: 42
+
+from type_cycle.cache import Cache
+#: node initialized
+#: cache initialized
+
 #%% import_err_1,barebones
 class Foo:
     import bar #! unexpected expression in class definition

@@ -206,6 +206,7 @@ private: // Node typechecking rules
 private:
   /* Classes (class.cpp) */
   void visit(ClassStmt *) override;
+  TypeContext::Item preregisterClasses(Stmt *, std::vector<Param> *localParams = nullptr);
   std::vector<std::shared_ptr<types::ClassType>>
   parseBaseClasses(std::vector<Expr *> &, std::vector<Param> &, const Stmt *,
                    const std::string &, types::ClassType *);

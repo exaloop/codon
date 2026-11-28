@@ -272,6 +272,8 @@ std::vector<Type *> ClassType::getUnbounds(bool includeGenerics) const {
 }
 
 bool ClassType::canRealize() const {
+  if (cache->incompleteClasses.contains(name.str()))
+    return false;
   if (name == StdlibTypes::Type) {
     if (!hasUnbounds(false))
       return true; // always true!

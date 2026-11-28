@@ -1,0 +1,7 @@
+from .cache import Cache as Owner
+
+@dataclass
+class Node[T, N: Literal[int]]:
+    caches: List[Owner[T, N]]
+
+print("node initialized")

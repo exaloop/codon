@@ -163,6 +163,8 @@ private:
 public:
   /// Set if the standard library is currently being loaded.
   bool isStdlibLoading = false;
+  /// Resolve imports in a TYPE_CHECKING block without emitting initializer calls.
+  bool typeOnlyImports = false;
 
   /// The current type-checking level (for type instantiation and generalization).
   int typecheckLevel = 0;
