@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ..cache import Cache
 
 
+
 class Attr(Enum):
     """Codon AST node attribute."""
 
@@ -87,9 +88,13 @@ class Node:
     """Base class for parser AST nodes."""
 
     @contextmanager
-    def creation_context(ctx):
+    def creation_context(ctx=None):
         global _creation_context
         old = _creation_context if CODON else _creation_context.value
+        if CODON:
+            _creation_context = ctx
+        else:
+            _creation_context.value = ctx
         try:
             yield
         finally:

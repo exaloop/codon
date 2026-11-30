@@ -75,7 +75,7 @@ void TypecheckVisitor::visit(IdExpr *expr) {
     }
     if (!val->isVar()) {
       if (!(expr->hasAttribute(Attr::ExprDoNotRealize) && expr->getType()->getFunc())) {
-        if (auto r = realize(expr->getType())) {
+        if (auto r = realizeExprType(expr->getType())) {
           expr->value = r->realizedName();
           expr->setDone();
         }
@@ -172,7 +172,7 @@ void TypecheckVisitor::visit(DotExpr *expr) {
       expr->getMember());
   if (newExpr)
     resultExpr = newExpr;
-  else if (expr->getExpr()->isDone() && realize(expr->getType()))
+  else if (expr->getExpr()->isDone() && realizeExprType(expr->getType()))
     expr->setDone();
 }
 
@@ -584,7 +584,7 @@ std::pair<Expr *, bool> TypecheckVisitor::getClassMember(Expr *expr,
       auto t = instantiateTypeVar(payload.get());
       if (type)
         unify(type, t.get());
-      if (realize(t.get()))
+      if (realizeExprType(t.get()))
         return {wrapSide(N<IdExpr>(payload->realizedName())), true};
     }
     return {nullptr, true};

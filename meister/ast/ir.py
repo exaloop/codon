@@ -1,11 +1,8 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
-
 from dataclasses import field
 from typing import ClassVar
 
-from ..bridge import List, dataclass
 from ..ir import Function, Type
 
 __all__ = ["Function", "PyModule", "Type"]

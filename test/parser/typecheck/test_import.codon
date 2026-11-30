@@ -203,7 +203,8 @@ xa.sub.foo()  #: a.sub.foo
 from a.b.relative import result, run
 #: a
 #: a.sub
-print(result)  #: (42, 42, 5)
+#: a.sub.nodes
+print(result)  #: (42, 42, 5, 7, 7)
 run()
 #: a.sub.foo
 #: a.sub.foo

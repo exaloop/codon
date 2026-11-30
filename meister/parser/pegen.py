@@ -2,19 +2,7 @@ import os
 from dataclasses import dataclass
 
 from ..ast import nodes as ast
-from ..bridge import (
-    CODON,
-    Any,
-    Codon,
-    Dict,
-    Generator,
-    List,
-    Literal,
-    Optional,
-    Tuple,
-    cast,
-    inline,
-)
+from ..bridge import CODON, Any, Codon, Generator, Literal, Optional, SyntaxError, inline
 from . import tokenize
 
 Mark = int
@@ -50,7 +38,7 @@ class Comprehension:
 
     target: object
     iter: object
-    ifs: List[object]
+    ifs: list[object]
     is_async: bool = False
 
 
@@ -156,12 +144,12 @@ class Tokenizer:
     This is pretty tied to Python's syntax.
     """
 
-    _tokens: List[tokenize.TokenInfo]
+    _tokens: list[tokenize.TokenInfo]
     _tokengen: Generator[tokenize.TokenInfo]
     _index: int
     _verbose: bool
-    _lines: Dict[int, str]
-    _comments: Dict[int, tokenize.TokenInfo]
+    _lines: dict[int, str]
+    _comments: dict[int, tokenize.TokenInfo]
     _path: str
 
     def __init__(
@@ -183,7 +171,7 @@ class Tokenizer:
     def getnext(self) -> tokenize.TokenInfo:
         """Return the next token and updates the index."""
         if ENABLE_VERBOSE and self._verbose:
-            cached = not self._index == len(self._tokens)
+            cached = self._index != len(self._tokens)
             tok = self.peek()
             self._index += 1
             self.report(cached, False)
@@ -242,7 +230,7 @@ class Tokenizer:
                 return tok
         return self._tokens[-1] if self._tokens else None
 
-    def get_lines(self, line_numbers: List[int]) -> List[str]:
+    def get_lines(self, line_numbers: list[int]) -> list[str]:
         """Retrieve source lines corresponding to line numbers."""
         if self._lines:
             lines = self._lines
@@ -463,11 +451,11 @@ class BaseParser:
     _tokenizer: Tokenizer
     _verbose: bool
     _level: int
-    _cache: Dict[Tuple[Mark, int], Tuple[Any, Mark]]
+    _cache: dict[tuple[Mark, int], tuple[Any, Mark]]
     in_recursive_rule: int
     call_invalid_rules: bool
-    KEYWORDS: List[str]
-    SOFT_KEYWORDS: List[str]
+    KEYWORDS: list[str]
+    SOFT_KEYWORDS: list[str]
 
     def __init__(self, tokenizer: Tokenizer, verbose: bool = False):
         self._tokenizer = tokenizer
@@ -708,7 +696,7 @@ class CodonIndentationError(Exception):
 
 
 class CodonSyntaxError(SyntaxError):
-    location: Tuple[str, int, int, str, int, int]
+    location: tuple[str, int, int, str, int, int]
 
     def __init__(self, message: str = "", location=("", 0, 0, "", 0, 0)):
         super().__init__(message)
@@ -742,7 +730,7 @@ def parse_string(
 ):
     """Parse a string."""
 
-    from ...bridge import io
+    from ..bridge import io
 
     tok_stream = (
         token_stream_factory(io.StringIO(source))

@@ -1,16 +1,20 @@
 ### Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
-
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import ast
-from .bridge import Callable, Dict, Enum, List, Set, dataclass
-from .parser import parse
+from .ast import nodes as ast
+from .ast import types
+from .bridge import CODON, Callable
 
-if TYPE_CHECKING:
-    from .passes.typecheck.ctx import TypeContext
+
+# if not CODON:
+#     if TYPE_CHECKING:
+#         from .passes.typecheck.ctx import TypeContext
+class TypeContext:
+    pass
 
 
 FILE_GENERATED: str = "<generated>"
@@ -31,8 +35,6 @@ MAX_STATIC_ITER: int = 1024
 
 @dataclass
 class FrontendOptions:
-    """Ported frontend subset of codon/compiler/options.h::Options."""
-
     # true if compiling in debug mode
     debug: bool = True
     # true if compiling in JIT mode
@@ -51,14 +53,14 @@ class FrontendOptions:
     fast_math: bool = False
     auto_free: bool = False
     native: bool = True
-    disabled: tuple[str, ...] = ()
+    disabled: list[str] = []
     libdevice: str = "/usr/local/cuda/nvvm/libdevice/libdevice.10.bc"
     gpu_name: str = "sm_30"
     gpu_features: str = "+ptx42"
     ptx: str = ""
-    plugins: tuple[str, ...] = ()
+    plugins: list[str] = []
 
-    def get_early_defines(self) -> Dict[str, str]:
+    def get_early_defines(self) -> dict[str, str]:
         import sys
 
         # Match the insertion order observed in the C++ compiler's dumps.
@@ -100,7 +102,7 @@ class Import:
     # Unique import variable for checking already loaded imports.
     import_var: str = ""
     # File content (line:col indexable)
-    content: List[str]
+    content: list[str]
     # Set if loaded at toplevel
     loaded_at_toplevel: bool = True
 
@@ -110,7 +112,7 @@ class Import:
         filename: str,
         ctx: TypeContext,
         import_var: str = "",
-        content: List[str] | None = None,
+        content: list[str] | None = None,
         loaded_at_toplevel: bool = True,
     ):
         self.name = name
@@ -130,7 +132,7 @@ class ClassData:
         # Field name.
         name: str
         # A corresponding generic field type.
-        type: ast.types.Type
+        type: types.Type
         # Base class name (if available)
         base_class: str = ""
         type_expr: ast.Expr | None = None
@@ -141,28 +143,28 @@ class ClassData:
     @dataclass(init=False)
     class Realization:
         # Realized class type.
-        type: ast.types.Class
+        type: types.Class
         # A list of field names and realization's realized field types.
-        fields: List[tuple[str, ast.types.Type]]
+        fields: list[tuple[str, types.Type]]
         # IR type pointer.
-        ir: ast.ir.Type | None = None
+        ir: object | None = None
         # Bases (in MRO order)
-        bases: List[ast.types.Class]
+        bases: list[types.Class]
         # Realization vtable (for each base class).
         # Maps {base, function signature} to {thunk realization, thunk ID}.
         # Base can be the realization itself.
         # Order is important so map is used instead of unordered_map.
-        vtable: Dict[int, ast.types.Function]
+        vtable: dict[int, types.Function]
         # Realization ID
         id: int = 0
 
         def __init__(
             self,
-            type: ast.types.Class,
-            fields: List[tuple[str, ast.types.Type]] | None = None,
-            ir: ast.ir.Type | None = None,
-            bases: List[ast.types.Class] | None = None,
-            vtable: Dict[int, ast.types.Function] | None = None,
+            type: types.Class,
+            fields: list[tuple[str, types.Type]] | None = None,
+            ir: object | None = None,
+            bases: list[types.Class] | None = None,
+            vtable: dict[int, types.Function] | None = None,
             id: int = 0,
         ):
             self.type = type
@@ -182,21 +184,21 @@ class ClassData:
     original_ast: ast.ClassStmt | None = None
     # Class method lookup table. Each non-canonical name points
     # to a root function name of a corresponding method.
-    methods: Dict[str, str]
+    methods: dict[str, str]
     # A list of class' ClassData.Field instances. List is needed (instead of map) because
     # the order of the fields matters.
-    fields: List[ClassData.Field]
+    fields: list[ClassData.Field]
     # Dictionary of class variables: a name maps to a canonical name.
-    class_vars: Dict[str, str]
+    class_vars: dict[str, str]
     # Realization lookup table that maps a realized class name to the corresponding
     # ClassRealization instance.
-    realizations: Dict[str, ClassData.Realization]
+    realizations: dict[str, ClassData.Realization]
     # List of virtual method names
-    virtuals: Set[str]
+    virtuals: set[str]
     # MRO
-    mro: List[ast.types.Class]
+    mro: list[types.Class]
     # Classes whose base is this class
-    descendants: Set[str]
+    descendants: set[str]
     jit_cell: int = 0
 
     def __init__(
@@ -204,13 +206,13 @@ class ClassData:
         module: str = "",
         ast: ast.ClassStmt | None = None,
         original_ast: ast.ClassStmt | None = None,
-        methods: Dict[str, str] | None = None,
-        fields: List[ClassData.Field] | None = None,
-        class_vars: Dict[str, str] | None = None,
-        realizations: Dict[str, ClassData.Realization] | None = None,
-        virtuals: Set[str] | None = None,
-        mro: List[ast.types.Class] | None = None,
-        descendants: Set[str] | None = None,
+        methods: dict[str, str] | None = None,
+        fields: list[ClassData.Field] | None = None,
+        class_vars: dict[str, str] | None = None,
+        realizations: dict[str, ClassData.Realization] | None = None,
+        virtuals: set[str] | None = None,
+        mro: list[types.Class] | None = None,
+        descendants: set[str] | None = None,
         jit_cell: int = 0,
     ):
         self.module = module
@@ -226,7 +228,7 @@ class ClassData:
         self.jit_cell = jit_cell
 
     def has_rtti(self):
-        return len(self.mro) > 1 or self.ast.name == ast.types.Stdlib.Object
+        return len(self.mro) > 1 or self.ast.name == types.Stdlib.Object
 
 
 @dataclass(init=False)
@@ -234,14 +236,14 @@ class FunctionData:
     @dataclass(init=False)
     class Realization:
         # Realized function type.
-        type: ast.types.Function
+        type: types.Function
         # Realized function AST (stored here for later realization in code generations
         # stage).
         ast: ast.FunctionStmt | None = None
         # IR function pointer.
-        ir: ast.ir.Function | None = None
+        ir: object | None = None
         # Resolved captures
-        captures: List[str]
+        captures: list[str]
         # Super-dispatch targets are checked through their caller.
         # Whether this constructor requires an independent field-initialization check.
         # Targets realized only for super() dispatch are checked through the caller.
@@ -249,10 +251,10 @@ class FunctionData:
 
         def __init__(
             self,
-            type: ast.types.Function,
+            type: types.Function,
             ast: ast.FunctionStmt | None = None,
-            ir: ast.ir.Function | None = None,
-            captures: List[str] | None = None,
+            ir: object | None = None,
+            captures: list[str] | None = None,
             check_initialization: bool = False,
         ):
             self.type = type
@@ -267,25 +269,25 @@ class FunctionData:
     # Generic (unrealized) function template AST.
     ast: ast.FunctionStmt | None = None
     # Unrealized function type.
-    type: ast.types.Function | None = None
+    type: types.Function | None = None
     # Non-simplified AST.
     orig_ast: ast.FunctionStmt | None = None
     is_toplevel: bool = False
     # Realization lookup table that maps a realized function name to the corresponding
     # FunctionRealization instance.
-    realizations: Dict[str, FunctionData.Realization]
-    captures: Set[str]
+    realizations: dict[str, FunctionData.Realization]
+    captures: set[str]
 
     def __init__(
         self,
         module: str = "",
         root_name: str = "",
         ast: ast.FunctionStmt | None = None,
-        type: ast.types.Function | None = None,
+        type: types.Function | None = None,
         orig_ast: ast.FunctionStmt | None = None,
         is_toplevel: bool = False,
-        realizations: Dict[str, FunctionData.Realization] | None = None,
-        captures: Set[str] | None = None,
+        realizations: dict[str, FunctionData.Realization] | None = None,
+        captures: set[str] | None = None,
     ):
         self.module = module
         self.root_name = root_name
@@ -311,10 +313,10 @@ class Cache:
     fs: Filesystem
     # Stores a count for each identifier (name) seen in the code.
     # Used to generate unique identifier for each name in the code (e.g. Foo -> Foo.2).
-    identifier_count: Dict[str, int]
+    identifier_count: dict[str, int]
     # Maps a unique identifier back to the original name in the code
     # (e.g. Foo.2 -> Foo).
-    reverse_identifier_lookup: Dict[str, str]
+    reverse_identifier_lookup: dict[str, str]
     # Number of code-generated source code positions. Used to generate the next unique
     # source-code position information.
     generated_info_count: int = 0
@@ -333,75 +335,75 @@ class Cache:
     # Table of imported files that maps an absolute filename to an Import structure.
     # By convention, the key of the Codon's standard library is ":stdlib:",
     # and the main module is "".
-    imports: Dict[str, Import]
+    imports: dict[str, Import]
     # Set of unique (canonical) global identifiers for marking such variables as global
     # in code-generation step and in JIT.
-    globals: Dict[str, object]
+    globals: dict[str, object]
     # Class lookup table that maps a canonical class identifier to the corresponding
     # Class instance.
-    classes: Dict[str, ClassData]
+    classes: dict[str, ClassData]
     class_realization_cnt: int = 0
-    thunk_ids: Dict[str, int]
-    super_calls: Dict[int, ast.types.Function]
-    super_call_signatures: Dict[int, ast.types.Function]
+    thunk_ids: dict[str, int]
+    super_calls: dict[int, types.Function]
+    super_call_signatures: dict[int, types.Function]
     # Function lookup table that maps a canonical function identifier to the
     # corresponding Function instance.
-    functions: Dict[str, FunctionData]
+    functions: dict[str, FunctionData]
     # Maps a "root" name of each function to the list of names of the function
     # overloads (canonical names).
-    overloads: Dict[str, List[str]]
+    overloads: dict[str, list[str]]
     # Pointer to the later contexts needed for IR API access.
-    type_ctx: TypeContext
+    type_ctx: TypeContext | None
     codegen_ctx: object | None = None
     # Set of function realizations that are to be translated to IR.
-    pending_realizations: Set[tuple[str, str]]
+    pending_realizations: set[tuple[str, str]]
     # Custom operators
-    custom_block_stmts: Dict[str, tuple[bool, Callable[[TypeContext, ast.Stmt], ast.Stmt]]]
-    custom_expr_stmts: Dict[str, Callable[[TypeContext, ast.Expr | None], ast.Stmt]]
+    custom_block_stmts: dict[str, tuple[bool, Callable[[TypeContext, ast.Stmt], ast.Stmt]]]
+    custom_expr_stmts: dict[str, Callable[[TypeContext, ast.Expr | None], ast.Stmt]]
     options: FrontendOptions
     jit_cell: int = 0
-    generated_tuples: Set[int]
-    generated_kw_tuples: Dict[str, int]
-    generated_tuple_names: List[List[str]]
-    py_module: ast.ir.PyModule | None = None
-    _timings: Dict[str, float]
+    generated_tuples: set[int]
+    generated_kw_tuples: dict[str, int]
+    generated_tuple_names: list[list[str]]
+    py_module: object | None = None
+    _timings: dict[str, float]
 
     def __init__(
         self,
         argv0: str,
         fs: Filesystem | None = None,
-        identifier_count: Dict[str, int] | None = None,
-        reverse_identifier_lookup: Dict[str, str] | None = None,
+        identifier_count: dict[str, int] | None = None,
+        reverse_identifier_lookup: dict[str, str] | None = None,
         generated_info_count: int = 0,
         unbound_count: int = 256,
         var_count: int = 0,
         block_count: int = 1,
         compiler: object | None = None,
         module: object | None = None,
-        imports: Dict[str, Import] | None = None,
-        globals: Dict[str, object] | None = None,
-        classes: Dict[str, ClassData] | None = None,
+        imports: dict[str, Import] | None = None,
+        globals: dict[str, object] | None = None,
+        classes: dict[str, ClassData] | None = None,
         class_realization_cnt: int = 0,
-        thunk_ids: Dict[str, int] | None = None,
-        functions: Dict[str, FunctionData] | None = None,
-        overloads: Dict[str, List[str]] | None = None,
+        thunk_ids: dict[str, int] | None = None,
+        functions: dict[str, FunctionData] | None = None,
+        overloads: dict[str, list[str]] | None = None,
         type_ctx: TypeContext | None = None,
         codegen_ctx: object | None = None,
-        pending_realizations: Set[tuple[str, str]] | None = None,
+        pending_realizations: set[tuple[str, str]] | None = None,
         custom_block_stmts: dict | None = None,
         custom_expr_stmts: dict | None = None,
         is_jit: bool = False,
         jit_cell: int = 0,
-        generated_tuples: Set[int] | None = None,
-        generated_kw_tuples: Dict[str, int] | None = None,
-        generated_tuple_names: List[List[str]] | None = None,
+        generated_tuples: set[int] | None = None,
+        generated_kw_tuples: dict[str, int] | None = None,
+        generated_tuple_names: list[list[str]] | None = None,
         python_compat: bool = True,
         python_ext: bool = False,
-        py_module: ast.ir.PyModule | None = None,
+        py_module: object | None = None,
         options: FrontendOptions | None = None,
     ):
-        from .passes.typecheck.ctx import TypeContext
-        from .plugins import PluginManager
+        if not CODON:
+            from .passes.typecheck.ctx import TypeContext
 
         self.argv0 = argv0
         self.fs = fs or Filesystem(argv0=self.argv0)
@@ -424,17 +426,26 @@ class Cache:
         self.super_call_signatures = {}
         self.functions = {} if functions is None else functions
         self.overloads = {} if overloads is None else overloads
-        self.type_ctx = type_ctx or TypeContext(self, ".root")
+        if CODON:
+            self.type_ctx = None
+        else:
+            self.type_ctx = type_ctx or TypeContext(self, ".root")
         self.codegen_ctx = codegen_ctx
         self.pending_realizations = set() if pending_realizations is None else pending_realizations
         self.custom_block_stmts = {} if custom_block_stmts is None else custom_block_stmts
         self.custom_expr_stmts = {} if custom_expr_stmts is None else custom_expr_stmts
         self.options = options or FrontendOptions(jit=is_jit, pyext=python_ext, pynum=python_compat)
         version = self.options.get_early_defines()
-        self.plugins = PluginManager(
-            self.fs, tuple(int(version[f"__codon_version_{part}__"])
-                           for part in ("major", "minor", "micro"))
-        )
+        if not CODON:
+            from .plugins import PluginManager
+
+            self.plugins = PluginManager(
+                self.fs,
+                tuple(
+                    int(version[f"__codon_version_{part}__"])
+                    for part in ("major", "minor", "micro")
+                ),
+            )
         self.jit_cell = jit_cell
         self.generated_tuples = set() if generated_tuples is None else generated_tuples
         self.generated_kw_tuples = {} if generated_kw_tuples is None else generated_kw_tuples
@@ -493,10 +504,10 @@ class Cache:
         content[-1] = content[-1][: info.end_col]
         return "".join(content)
 
-    def get_class(self, typ: ast.types.Class) -> ClassData:
+    def get_class(self, typ: types.Class) -> ClassData:
         return self.classes[typ.name]
 
-    def get_method(self, typ: ast.types.Class, member: str) -> str:
+    def get_method(self, typ: types.Class, member: str) -> str:
         """
         Find the canonical name of a class method.
         """
@@ -504,7 +515,7 @@ class Cache:
             return cls.methods[member]
         assert False, f"cannot find '{member}' in '{typ.name}'"
 
-    def find_class(self, name: str) -> ast.types.Class | None:
+    def find_class(self, name: str) -> types.Class | None:
         """
         Realization API.
 
@@ -519,7 +530,7 @@ class Cache:
                 return cls[0].cls
         return None
 
-    def find_function(self, name: str) -> ast.types.Function | None:
+    def find_function(self, name: str) -> types.Function | None:
         """
         Find a function with a given canonical name and return a matching types::Type
         pointer or a nullptr if a function is not found.
@@ -533,8 +544,8 @@ class Cache:
         return None
 
     def find_method(
-        self, typ: ast.types.Class, member: str, args: List[ast.types.Type]
-    ) -> ast.types.Function | None:
+        self, typ: types.Class, member: str, args: list[types.Type]
+    ) -> types.Function | None:
         """
         Find the class method in a given class type that best matches the given arguments.
         Returns an _uninstantiated_ type.
@@ -547,7 +558,7 @@ class Cache:
     # Given a class type and the matching generic vector, instantiate the type and
     # realize it.
     def realize_type(
-        self, typ: ast.types.Class | str, generics: List[ast.types.Type] | None = None
+        self, typ: types.Class | str, generics: list[types.Type] | None = None
     ) -> ast.ir.Type | None:
         from .passes.typecheck.infer import realize
         from .passes.typecheck.utils import get_stdlib_type, instantiate
@@ -569,10 +580,10 @@ class Cache:
     # only if a generic cannot be deduced from the provided args.
     def realize_function(
         self,
-        typ: ast.types.Function,
-        args: List[ast.types.Type],
-        generics: List[ast.types.Type] | None = None,
-        parent_class: ast.types.Class | None = None,
+        typ: types.Function,
+        args: list[types.Type],
+        generics: list[types.Type] | None = None,
+        parent_class: types.Class | None = None,
     ) -> ast.ir.Function | None:
         from .passes.typecheck.infer import realize
         from .passes.typecheck.utils import instantiate
@@ -581,15 +592,15 @@ class Cache:
 
         fn_ir = None
         fn_type = instantiate(self.type_ctx, typ, parent_class)
-        if not isinstance(fn_type, ast.types.Function) or len(args) != len(fn_type) + 1:
+        if not isinstance(fn_type, types.Function) or len(args) != len(fn_type) + 1:
             return None
-        undo = ast.types.Type.UnifyContext()
+        undo = types.Type.UnifyContext()
         return_type = fn_type.ret_type
         if return_type.unify(args[0], undo) < 0:
             undo.undo()
             return None
         for idx in range(1, len(args)):
-            undo = ast.types.Type.UnifyContext()
+            undo = types.Type.UnifyContext()
             if fn_type[idx - 1].unify(args[idx], undo) < 0:
                 undo.undo()
                 return None
@@ -597,7 +608,7 @@ class Cache:
             if len(generics) != len(fn_type.func_generics):
                 return None
             for idx in range(len(generics)):
-                undo = ast.types.Type.UnifyContext()
+                undo = types.Type.UnifyContext()
                 if fn_type.func_generics[idx].type.unify(generics[idx], undo) < 0:
                     undo.undo()
                     return None
@@ -617,11 +628,11 @@ class Cache:
                 # copy it as it might be modified
                 if template := self.functions[key[0]].ast:
                     self.translate(template.clone())
-            if isinstance(realized, ast.types.Function) and realized.ast:
+            if isinstance(realized, types.Function) and realized.ast:
                 fn_ir = self.functions[realized.ast.name].realizations[realized.realized_name()].ir
         return fn_ir
 
-    def make_tuple(self, types: List[ast.types.Type]) -> ast.ir.Type | None:
+    def make_tuple(self, types: list[types.Type]) -> ast.ir.Type | None:
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
@@ -630,7 +641,7 @@ class Cache:
         typ = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types)), types)
         return self.realize_type(typ, types)
 
-    def make_function(self, types: List[ast.types.Type]) -> ast.ir.Type | None:
+    def make_function(self, types: list[types.Type]) -> ast.ir.Type | None:
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
@@ -639,18 +650,18 @@ class Cache:
         assert types, "types must have at least one argument"
         ret = types[0]
         args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types) - 1), types[1:])
-        return self.realize_type(ast.types.Stdlib.Function, [args, ret])
+        return self.realize_type(types.Stdlib.Function, [args, ret])
 
-    def make_union(self, types: List[ast.types.Type]) -> ast.ir.Type | None:
+    def make_union(self, types: list[types.Type]) -> ast.ir.Type | None:
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
         assert self.type_ctx
 
         args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types)), types)
-        return self.realize_type(ast.types.Stdlib.Union, [args])
+        return self.realize_type(types.Stdlib.Union, [args])
 
-    def get_realization_id(self, typ: ast.types.Class) -> int:
+    def get_realization_id(self, typ: types.Class) -> int:
         from .passes.typecheck.utils import get_class_realization
 
         assert self.type_ctx
@@ -658,7 +669,7 @@ class Cache:
         realization = get_class_realization(self.type_ctx, typ)
         return realization.id
 
-    def get_base_realization_ids(self, typ: ast.types.Class) -> List[int]:
+    def get_base_realization_ids(self, typ: types.Class) -> list[int]:
         from .passes.typecheck.utils import get_class_realization
 
         assert self.type_ctx
@@ -666,7 +677,7 @@ class Cache:
         realization = get_class_realization(self.type_ctx, typ)
         return [self.get_realization_id(base) for base in realization.bases]
 
-    def get_child_realization_ids(self, typ: ast.types.Class) -> List[int]:
+    def get_child_realization_ids(self, typ: types.Class) -> list[int]:
         from .passes.typecheck.utils import get_class_realization
 
         assert self.type_ctx
@@ -682,11 +693,15 @@ class Cache:
         return child_ids
 
     def parse_expr(self, expr: str) -> ast.Expr:
+        from .parser import parse
+
         node = parse(code=expr, rule="expressions")
         assert isinstance(node, ast.Expr)
         return node
 
     def parse(self, file: str | None = None, code: str | None = None) -> ast.Stmt:
+        from .parser import parse
+
         node = parse(file=file, code=code)
         assert isinstance(node, ast.Stmt)
         return node
@@ -708,7 +723,7 @@ class Cache:
 
     @ast.Node.creation_context(None)
     def scope(
-        self, node: ast.Stmt, globals: Dict[str, int] | None = None, dominate_all: bool = False
+        self, node: ast.Stmt, globals: dict[str, int] | None = None, dominate_all: bool = False
     ):
         from .passes import scope
 
@@ -806,7 +821,7 @@ class Cache:
             self.translate(self.functions[name].ast.clone())
 
     @staticmethod
-    def merge_c3(seqs: List[List[ast.types.Class]]) -> List[ast.types.Class]:
+    def merge_c3(seqs: list[list[types.Class]]) -> list[types.Class]:
         # Reference: https://www.python.org/download/releases/2.3/mro/
         result = []
         idx = 0
@@ -848,7 +863,7 @@ class Cache:
         library or relative to a file relativeTo. Set forceStdlib for searching only the
         standard library.
         """
-        paths: List[Path] = []
+        paths: list[Path] = []
         parent_relative_to = Path(relative_to).parent
         if what != "<jit>":
             if not force_stdlib:
@@ -891,10 +906,10 @@ class Cache:
 
 @dataclass(init=False)
 class Filesystem:
-    search_paths: List[Path]
+    search_paths: list[Path]
     argv0: str = ""
     module0: Path
-    extra_paths: List[Path]
+    extra_paths: list[Path]
 
     def __init__(self, argv0: str, module0: str = ""):
         import os
@@ -923,7 +938,7 @@ class Filesystem:
     def get_stdlib_paths(self):
         return self.search_paths
 
-    def read_lines(self, path: Path) -> List[str]:
+    def read_lines(self, path: Path) -> list[str]:
         import sys
 
         if str(path) == "-":
@@ -983,7 +998,7 @@ class Filesystem:
 @dataclass(init=False)
 class ResourceFilesystem(Filesystem):
     allow_external: bool = True
-    resources: Dict[str, str]
+    resources: dict[str, str]
 
     def __init__(self, argv0: str, module0: str = "", allow_external: bool = True):
         super().__init__(argv0, module0)
@@ -991,10 +1006,10 @@ class ResourceFilesystem(Filesystem):
         self.resources = {}
         self.search_paths = [Path("/stdlib")]
 
-    def read_lines(self, path: Path) -> List[str]:
+    def read_lines(self, path: Path) -> list[str]:
         if str(path) not in self.resources and self.allow_external:
             return super().read_lines(path)
-        lines: List[str] = []
+        lines = []
         if path == "-":
             raise FileNotFoundError("<stdin>")
         try:

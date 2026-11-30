@@ -3,7 +3,7 @@
 import io
 from abc import abstractmethod
 from collections.abc import Iterator, Callable
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 Generator = Iterator
 
 

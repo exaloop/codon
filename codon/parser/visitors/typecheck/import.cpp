@@ -36,10 +36,11 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
   // Fetch the import
   auto components = getImportPath(stmt->getFrom(), stmt->getDots());
   auto path = combine2(components, "/");
-  const bool relativeFrom = stmt->getDots() > 0 && !stmt->getFrom();
+  const bool relative = stmt->getDots() > 0;
+  const bool bareRelativeFrom = relative && !stmt->getFrom();
   auto file = getImportFile(ctx->cache, path, ctx->getFilename());
   if (!file) {
-    if (relativeFrom) {
+    if (bareRelativeFrom) {
       auto *relativeImport = N<ImportStmt>(
           stmt->getWhat(), nullptr, std::vector<Param>{}, nullptr,
           stmt->getAs().empty() ? cast<IdExpr>(stmt->getWhat())->getValue()
@@ -141,21 +142,26 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
     // Case 3: from foo import bar
     auto i = cast<IdExpr>(stmt->getWhat());
     seqassert(i, "not a valid import what expression");
-    auto c = relativeFrom ? import->ctx->Context<TypecheckItem>::find(i->getValue())
-                          : import->ctx->find(i->getValue());
+    auto c = relative ? import->ctx->Context<TypecheckItem>::find(i->getValue())
+                      : import->ctx->find(i->getValue());
     // Make sure that we are importing an existing global symbol
-    if (!c && relativeFrom &&
+    const auto filename = IFilesystem::path_t(file->path).filename();
+    if (!c && relative && (filename == "__init__.codon" || filename == "__init__.py") &&
         getImportFile(ctx->cache,
                       path.empty() ? i->getValue() : path + "/" + i->getValue(),
                       ctx->getFilename())) {
-      // Support from . import int and similar commands
+      // If the package does not export the name, import its submodule instead.
+      auto *submodule = stmt->getFrom() ? N<DotExpr>(stmt->getFrom(), i->getValue())
+                                        : stmt->getWhat();
       auto relativeImport = N<ImportStmt>(
-          stmt->getWhat(), nullptr, std::vector<Param>{}, nullptr,
+          submodule, nullptr, std::vector<Param>{}, nullptr,
           stmt->getAs().empty() ? i->getValue() : stmt->getAs(), stmt->getDots());
       resultStmt =
           transform(N<SuiteStmt>(std::vector<Stmt *>{resultStmt, relativeImport}));
       return;
     }
+    if (!c && relative && !bareRelativeFrom)
+      c = import->ctx->find(i->getValue());
     if (!c)
       E(Error::IMPORT_NO_NAME, i, i->getValue(), file->module);
     if (c->isConditional())

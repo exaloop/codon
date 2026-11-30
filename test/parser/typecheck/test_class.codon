@@ -83,6 +83,7 @@ class Foo:
 @tuple
 class Foo:
     a: Foo
+Foo  # Request the class value, which requires its layout.
 #! recursive value type 'Foo'
 #! during the realization of Foo
 #! during the realization of type[Foo]
@@ -135,6 +136,20 @@ class Node2:
         self.data = data
         self.children = []
 print Node2(3).data #: 3
+
+#%% forward_class_annotations,barebones
+class First:
+    item: Later
+    items: List[Later]
+
+def first(items: List[First]) -> First:
+    return items[0]
+
+class Later:
+    value: int
+
+obj = first([First(Later(7), [Later(8)])])
+print obj.item.value, obj.items[0].value #: 7 8
 
 #%% class_auto_init,barebones
 class X[T]:

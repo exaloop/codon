@@ -250,7 +250,7 @@ Expr *TypecheckVisitor::transform(Expr *expr, bool allowTypes) {
   }
   if (expr) {
     if (!expr->hasAttribute(Attr::ExprDoNotRealize)) {
-      if (auto p = realize(expr->getType())) {
+      if (auto p = realizeExprType(expr->getType())) {
         unify(expr->getType(), p);
       }
     }
@@ -279,11 +279,10 @@ Expr *TypecheckVisitor::transformType(Expr *expr, bool simple) {
     ne->setSrcInfo(expr->getSrcInfo());
     expr = ne;
   }
-  if (simple != ctx->simpleTypes)
-    std::swap(ctx->simpleTypes, simple);
+  // Keep realization deferred in nested type arguments even if they aren't simple.
+  SetInScope defer(&ctx->deferTypeRealization, simple || ctx->deferTypeRealization);
+  SetInScope simpleTypes(&ctx->simpleTypes, simple);
   expr = transform(expr);
-  if (simple != ctx->simpleTypes)
-    std::swap(ctx->simpleTypes, simple);
   if (expr) {
     if (expr->getType()->getStaticKind()) {
       ;

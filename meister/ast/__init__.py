@@ -1,3 +1,6 @@
-# ruff: noqa
+from ..bridge import CODON
+from . import types
 from .nodes import *
-from . import types, ir
+
+if not CODON:
+    from . import ir

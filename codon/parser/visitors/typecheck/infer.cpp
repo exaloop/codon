@@ -194,6 +194,13 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
   return result;
 }
 
+/// Realize the type of an expression, except for class values in type annotations.
+types::Type *TypecheckVisitor::realizeExprType(types::Type *type) {
+  if (ctx->deferTypeRealization && type && type->is(StdlibTypes::Type))
+    return nullptr;
+  return realize(type);
+}
+
 /// Realize a type and create IR type stub. If type is a function type, also realize the
 /// underlying function and generate IR function stub.
 /// @return realized type or nullptr if the type cannot be realized

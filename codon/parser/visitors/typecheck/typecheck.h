@@ -245,6 +245,7 @@ public:
   }
 
 private:
+  types::Type *realizeExprType(types::Type *type);
   Stmt *inferTypes(Stmt *, bool sweepForceRealize = false);
   types::TypePtr joinNullableTypes(types::Type *, types::Type *);
   types::Type *realizeFunc(types::FuncType *, bool = false);
