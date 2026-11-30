@@ -189,6 +189,8 @@ public:
   bool autoPython = false;
   /// True if no side-effects allowed
   bool simpleTypes = false;
+  /// Resolving an annotation without evaluating its types as class values.
+  bool deferTypeRealization = false;
 
   std::unordered_map<std::string, size_t> globalShadows;
 

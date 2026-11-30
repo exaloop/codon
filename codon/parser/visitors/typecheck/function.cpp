@@ -298,11 +298,13 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   }
 
   bool isClassMember = ctx->inClass();
+  const bool decoratedMethod = isClassMember && hasDecorators;
   Cache::Class *deducedClass = nullptr;
   if (isClassMember && stmt->getName() == "__init__") {
     auto *cls = getClass(ctx->getBase()->name);
     if (cls->ast->hasAttribute(Attr::ClassDeduce)) {
-      if (in(cls->methods, "__init__"))
+      if (auto *root = in(cls->methods, "__init__");
+          root && !getOverloads(*root).empty())
         E(Error::CUSTOM, stmt, "class '{}' with deduced fields must have a single __init__",
           getUnmangledName(ctx->getBase()->name));
       deducedClass = cls;
@@ -352,6 +354,10 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   if (!in(ctx->cache->overloads, rootName))
     ctx->cache->overloads.insert({rootName, {}});
   canonicalName += fmt::format(":{}", getOverloads(rootName).size());
+  // Only the wrapper is a public overload. The original
+  // gets a private name so the decorator can call it directly.
+  if (decoratedMethod)
+    canonicalName += ".decorated";
   ctx->cache->reverseIdentifierLookup[canonicalName] = stmt->getName();
 
   if (isClassMember) {
@@ -405,6 +411,14 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         stmt->items.insert(stmt->items.begin() + insertSize++, Param(cc));
       }
     }
+  }
+
+  // The decorated wrapper is a separate function and must resolve its own generics.
+  std::vector<Param> origParams;
+  Expr *origReturn = nullptr;
+  if (decoratedMethod) {
+    origParams = clone(stmt->items);
+    origReturn = clone(stmt->getReturn());
   }
 
   std::vector<Param> args;
@@ -665,19 +679,19 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
                                   getFunction(b)->getType()->funcGenerics.size();
                          }),
                      canonicalName);
-  } else {
+  } else if (!decoratedMethod) {
     overloads.push_back(canonicalName);
   }
 
-  auto val = ctx->addFunc(stmt->name, rootName, funcTyp);
-  // val->time = getTime();
+  if (!decoratedMethod)
+    ctx->addFunc(stmt->name, rootName, funcTyp);
   ctx->addFunc(canonicalName, canonicalName, funcTyp);
-  if (stmt->hasAttribute(Attr::Overload) || isClassMember) {
+  if (!decoratedMethod && (stmt->hasAttribute(Attr::Overload) || isClassMember)) {
     ctx->remove(stmt->name); // first overload will handle it!
   }
 
   // Special method handling
-  if (isClassMember) {
+  if (isClassMember && !decoratedMethod) {
     auto m = getClassMethod(parentClass, getUnmangledName(canonicalName));
     bool found = false;
     for (auto &i : getOverloads(m))
@@ -687,7 +701,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         break;
       }
     seqassert(found, "cannot find matching class method for {}", canonicalName);
-  } else {
+  } else if (!isClassMember) {
     // Hack so that we can later use same helpers for class overloads
     getClass(VAR_CLASS_TOPLEVEL)->methods[stmt->getName()] = rootName;
   }
@@ -731,19 +745,34 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
       a->setUpdate();
 
       cast<IdExpr>(a->getLhs())->value = defName;
+      const bool hasSelf = !stmt->hasAttribute(Attr::StaticMethod) &&
+                           !origParams.empty() &&
+                           origParams.front().getName() == "self" &&
+                           isId(origParams.front().getType(), "Self");
       std::vector<CallArg> args;
-      for (auto arg : *stmt) {
-        if (startswith(arg.name, "**"))
-          args.push_back(N<KeywordStarExpr>(N<IdExpr>(arg.name)));
-        else if (startswith(arg.name, "*"))
-          args.push_back(N<StarExpr>(N<IdExpr>(arg.name)));
+      for (const auto &arg : origParams) {
+        auto [stars, name] = arg.getNameWithStars();
+        // The decorated method must infer Self
+        if (hasSelf && arg.isGeneric() && name == "Self")
+          continue;
+        auto *value = N<IdExpr>(name);
+        if (stars == 2)
+          args.push_back(N<KeywordStarExpr>(value));
+        else if (stars == 1)
+          args.push_back(N<StarExpr>(value));
+        else if (arg.kind == Param::KeywordOnly)
+          args.emplace_back(name, value);
         else
-          args.push_back(N<IdExpr>(arg.name));
+          args.push_back(value);
       }
       Stmt *newFunc = N<FunctionStmt>(
-          stmt->getName(), clone(stmt->getReturn()), clone(stmt->items),
+          stmt->getName(), origReturn, std::move(origParams),
           N<SuiteStmt>(N<ReturnStmt>(N<CallExpr>(N<IdExpr>(defName), args))),
           std::vector<Expr *>{}, stmt->isAsync());
+      for (auto attr :
+           {Attr::HasSelf, Attr::Method, Attr::StaticMethod, Attr::Property})
+        if (stmt->hasAttribute(attr))
+          newFunc->setAttribute(attr);
       newFunc = transform(newFunc);
       resultStmt = N<SuiteStmt>(f, N<SuiteStmt>(transform(a), newFunc));
     } else {

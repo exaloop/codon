@@ -596,7 +596,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
       auto t = instantiateType(generateTuple(tt.size()), tt);
       unify(typ->getUnion()->generics[0].getType(), t);
       unify(expr->getType(), instantiateTypeVar(typ.get()));
-      if (auto realized = realize(expr->getType()); realized && !resultExpr) {
+      if (auto realized = realizeExprType(expr->getType()); realized && !resultExpr) {
         auto unionType = extractType(realized);
         resultExpr = N<IdExpr>(unionType->realizedName());
         resultExpr->setType(realized->shared_from_this());
@@ -620,7 +620,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
 
     // If the type is realizable, use the realized name instead of instantiation
     // (e.g. use Id("Ptr[u8]") instead of Instantiate(Ptr, {u8}))
-    if (auto rt = realize(expr->getType()); rt && !resultExpr) {
+    if (auto rt = realizeExprType(expr->getType()); rt && !resultExpr) {
       auto t = extractType(rt);
       resultExpr = N<IdExpr>(t->realizedName());
       resultExpr->setType(rt->shared_from_this());

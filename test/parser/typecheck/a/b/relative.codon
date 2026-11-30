@@ -1,10 +1,14 @@
 from . import int as integer_module
 from . import int
+from .int import int as builtin_int
+from ..sub import nodes as ast
+from ..sub import nodes
 from .. import sub as parent_module
 from .. import sub
 from .. import zoo as exported
 
-result = (int.value, integer_module.value, exported)
+result = (int.value, integer_module.value, exported, ast.value, nodes.value)
+assert builtin_int is type(1)
 
 def run():
     parent_module.foo()
