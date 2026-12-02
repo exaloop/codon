@@ -8,4 +8,7 @@ class Cache[T, N: Literal[int]](Parent[T]):
     value: T
     nodes: List[Node[T, N]]
 
+    class Entry[U]:
+        value: U
+
 print("cache initialized")

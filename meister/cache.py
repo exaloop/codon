@@ -557,9 +557,7 @@ class Cache:
 
     # Given a class type and the matching generic vector, instantiate the type and
     # realize it.
-    def realize_type(
-        self, typ: types.Class | str, generics: list[types.Type] | None = None
-    ) -> ast.ir.Type | None:
+    def realize_type(self, typ: types.Class | str, generics: list[types.Type] | None = None):
         from .passes.typecheck.infer import realize
         from .passes.typecheck.utils import get_stdlib_type, instantiate
 
@@ -584,7 +582,7 @@ class Cache:
         args: list[types.Type],
         generics: list[types.Type] | None = None,
         parent_class: types.Class | None = None,
-    ) -> ast.ir.Function | None:
+    ):
         from .passes.typecheck.infer import realize
         from .passes.typecheck.utils import instantiate
 
@@ -632,7 +630,7 @@ class Cache:
                 fn_ir = self.functions[realized.ast.name].realizations[realized.realized_name()].ir
         return fn_ir
 
-    def make_tuple(self, types: list[types.Type]) -> ast.ir.Type | None:
+    def make_tuple(self, types: list[types.Type]):
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
@@ -641,7 +639,7 @@ class Cache:
         typ = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types)), types)
         return self.realize_type(typ, types)
 
-    def make_function(self, types: list[types.Type]) -> ast.ir.Type | None:
+    def make_function(self, types: list[types.Type]):
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
@@ -652,7 +650,7 @@ class Cache:
         args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types) - 1), types[1:])
         return self.realize_type(types.Stdlib.Function, [args, ret])
 
-    def make_union(self, types: list[types.Type]) -> ast.ir.Type | None:
+    def make_union(self, types: list[types.Type]):
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
@@ -721,27 +719,28 @@ class Cache:
         # self.codegen_ctx.series = old
         # return current
 
-    @ast.Node.creation_context(None)
     def scope(
         self, node: ast.Stmt, globals: dict[str, int] | None = None, dominate_all: bool = False
     ):
         from .passes import scope
 
         # Count number of shadowed names to know which names change or not later on
-        ctx = scope.ScopeContext(self, scope=[])
-        visitor = scope.ScopingVisitor(ctx)
-        with visitor.conditional(node, block_id=0):
-            visitor.visit(node)
-            visitor.process_child_captures()
-            if dominate_all:
-                for name in ctx.map:
-                    visitor.dominate(name, report_errors=False)
-            if globals is not None:
-                for name, values in ctx.map.items():
-                    if (count := sum(1 for v in values if not v.ignore)) > 1:
-                        globals[name] = count
+        @ast.Node.creation_context(None)
+        def _scope(node, globals, dominate_all):
+            ctx = scope.ScopeContext(self, scope=[])
+            visitor = scope.ScopingVisitor(ctx)
+            with visitor.conditional(node, block_id=0):
+                visitor.visit(node)
+                visitor.process_child_captures()
+                if dominate_all:
+                    for name in ctx.map:
+                        visitor.dominate(name, report_errors=False)
+                if globals is not None:
+                    for name, values in ctx.map.items():
+                        if (count := sum(1 for v in values if not v.ignore)) > 1:
+                            globals[name] = count
 
-        return node
+        return _scope(node, globals, dominate_all)
 
     def typecheck[T: ast.Stmt | ast.Expr](self, node: T, ctx: TypeContext | None = None) -> T:
         from .passes.typecheck import TypeVisitor

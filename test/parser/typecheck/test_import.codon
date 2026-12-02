@@ -133,6 +133,7 @@ cache = Cache[int, 2](42, [])
 node = Node[int, 2]([cache])
 cache.nodes.append(node)
 print(cache.nodes[0].caches[0].value)  #: 42
+print(node.entry().value)  #: 42
 
 #%% import_type_checking
 from typing import TYPE_CHECKING as checking

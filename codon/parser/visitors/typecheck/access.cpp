@@ -542,6 +542,12 @@ std::pair<Expr *, bool> TypecheckVisitor::getClassMember(Expr *expr,
     return transform(e);
   };
 
+  // Look up nested types by their parent type, including through import aliases.
+  if (isTypeExpr(expr))
+    if (auto nested = ctx->find(fmt::format("{}.{}", typ->name, member));
+        nested && nested->isType())
+      return {wrapSide(N<IdExpr>(nested->getName())), true};
+
   // Case: class variable (`Cls.var`)
   if (auto cls = getClass(typ))
     if (auto var = in(cls->classVars, member)) {

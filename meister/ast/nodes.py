@@ -78,10 +78,10 @@ class Attr(Enum):
     ExprCapture = 257
 
 
-if CODON:
-    _creation_context = threading.ThreadLocal[Optional[Any]](None)
-else:
-    _creation_context = threading.local()
+# if CODON:
+#     _creation_context = threading.ThreadLocal[Optional[Any]] = None
+# else:
+#     _creation_context = threading.local()
 
 
 class Node:
@@ -139,13 +139,13 @@ class Node:
         end_lineno=0,
         end_col_offset=0,
     ):
-        ctx = _creation_context if CODON else _creation_context.value
-        if ctx is not None and info is None and not (lineno or end_lineno):
-            info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
+        # ctx = _creation_context if CODON else _creation_context.value
+        # if ctx is not None and info is None and not (lineno or end_lineno):
+        #     info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
         source_file = ""
-        if ctx is not None:
-            source_info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
-            source_file = source_info.file
+        # if ctx is not None:
+        #     source_info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
+        #     source_file = source_info.file
         self.info = (
             Node.SrcInfo(
                 source_file,
@@ -159,8 +159,8 @@ class Node:
         )
         self.attributes = {} if attributes is None else attributes
         self.cache = cache
-        if ctx is not None and isinstance(self, Stmt) and getattr(ctx, "time", 0):
-            self.attributes.setdefault(Attr.ExprTime, ctx.time)
+        # if ctx is not None and isinstance(self, Stmt) and getattr(ctx, "time", 0):
+        #     self.attributes.setdefault(Attr.ExprTime, ctx.time)
 
     def validate(self):
         pass
@@ -187,12 +187,12 @@ class Node:
     def has(self, key: Attr):
         return key in self.attributes
 
-    def get[T, U](self, key: Attr, typ: type[T], default: U = None) -> T | U:
+    def get(self, key: Attr, T: type, default: T | None = None) -> T | None:
         if (a := self.attributes.get(key, None)) is not None:
             return cast(T, a)
         return default
 
-    def setdefault[T](self, key: Attr, default: T | None = None) -> T:
+    def setdefault(self, key: Attr, default: T | None = None, T: type) -> T:
         return self.attributes.setdefault(key, default)  # type: ignore
 
     def erase(self, key: Attr):
@@ -1355,8 +1355,8 @@ class SuiteStmt(Stmt, ItemIterator):
         # wrapper copies the wrapped statement's source but not the visitor's
         # generated-statement metadata.
         # TODO: remove!
-        with Node.creation_context(None):
-            return SuiteStmt(stmt, info=stmt)
+        # with Node.creation_context(None):
+        return SuiteStmt(stmt, info=stmt)
 
 
 @dataclass(init=False)

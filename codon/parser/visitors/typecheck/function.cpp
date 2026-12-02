@@ -532,15 +532,15 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
           if (match(a.getType(),
                     M<InstantiateExpr>(M<IdExpr>(StdlibTypes::TypeTrait), M_))) {
             // Parse TraitVar
-            auto l = transformType(cast<InstantiateExpr>(a.getType())->front(), true)
-                         ->getType();
+            auto l = extractType(
+                transformType(cast<InstantiateExpr>(a.getType())->front(), true));
             if (l->getLink() && l->getLink()->trait)
               generic->getLink()->trait = l->getLink()->trait;
             else
               generic->getLink()->trait =
                   std::make_shared<types::TypeTrait>(l->shared_from_this());
           }
-          auto val = ctx->addType(varName, name, generic);
+          auto val = ctx->addType(varName, name, instantiateTypeVar(generic.get()));
           val->generic = true;
           if (defType)
             generic->defaultType = extractType(defType)->shared_from_this();

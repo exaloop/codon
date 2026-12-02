@@ -431,7 +431,10 @@ void TypecheckVisitor::visit(IndexExpr *expr) {
   if (isTypeExpr(expr->getExpr())) {
     // enum_test / class_static_protocols: static __getitem__ is ordinary class
     // subscription; instance __getitem__ methods still allow generic T[...].
-    auto methods = findMethod(extractClassType(expr->getExpr()), "__getitem__");
+    auto *cls = extractClassType(expr->getExpr());
+    if (!cls)
+      return; // The type parameter is not known yet (a generic)
+    auto methods = findMethod(cls, "__getitem__");
     if (std::ranges::any_of(methods, [](auto *method) {
           return method->ast->hasAttribute(Attr::StaticMethod);
         })) {
