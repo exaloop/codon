@@ -426,9 +426,17 @@ void TypecheckVisitor::checkFieldInitialization(types::FuncType *type,
 /// Register class types and explicit generic parameters, without checking their bodies.
 TypeContext::Item
 TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams) {
-  auto preregister = [&](ClassStmt *cls, std::vector<Param> &args) {
+  auto preregister = [&](ClassStmt *cls, const std::string &qualifiedName,
+                         const std::string &parent, std::vector<Param> &args) {
     const bool internal = cls->hasAttribute(Attr::Internal);
-    auto name = ctx->generateCanonicalName(cls->getName(), !internal, internal);
+    std::string name;
+    if (parent.empty()) {
+      name = ctx->generateCanonicalName(qualifiedName, !internal, internal);
+    } else {
+      // Keep source names for lookup, but distinguish identical names in other modules.
+      name = parent + "." + qualifiedName.substr(qualifiedName.rfind('.') + 1);
+      ctx->cache->reverseIdentifierLookup[name] = qualifiedName;
+    }
     auto type = name == StdlibTypes::Union
                     ? std::make_shared<UnionType>(ctx->cache)
                     : std::make_shared<ClassType>(ctx->cache, name);
@@ -457,58 +465,58 @@ TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams
           localParams ? transformType(clone(arg.getDefault())) : arg.getDefault();
       if (localParams && def)
         generic->defaultType = extractType(def)->shared_from_this();
-      if (auto kind = getStaticGeneric(arg.getType())) {
-        generic->staticKind = kind;
-        ctx->addVar(arg.getName(), varName, generic)->generic = true;
-      } else {
-        if (cast<IndexExpr>(arg.getType())) {
-          arg.type = transform(arg.getType());
-          auto ti = cast<InstantiateExpr>(arg.getType());
-          seqassert(ti && isId(ti->getExpr(), StdlibTypes::TypeTrait),
-                    "not a TypeTrait instantiation: {}", *arg.getType());
-          auto l = extractType(ti->front());
-          if (l->getLink() && l->getLink()->trait)
-            generic->trait = l->getLink()->trait;
-          else
-            generic->trait = std::make_shared<types::TypeTrait>(l->shared_from_this());
-        }
-        ctx->addType(arg.getName(), varName, generic)->generic = true;
-      }
+      generic->staticKind = getStaticGeneric(arg.getType());
       type->generics.emplace_back(varName, generic->generalize(ctx->typecheckLevel),
                                   generic->id, generic->staticKind);
+      if (generic->getStaticKind()) {
+        ctx->addVar(arg.getName(), varName, generic)->generic = true;
+      } else {
+        // Bootstrap the type[T] wrapper from its own header before publishing it.
+        auto wrapped = name == StdlibTypes::Type
+                           ? instantiateType(type.get(), {generic.get()})
+                           : instantiateTypeVar(generic.get());
+        ctx->addType(arg.getName(), varName, wrapped)->generic = true;
+      }
       args.emplace_back(varName, arg.getType(), def, arg.status);
     }
     for (const auto &arg : args)
-      ctx->forceFind(arg.name)->getType()->getLink()->kind = LinkType::Generic;
+      extractType(arg.name)->getLink()->kind = LinkType::Generic;
     return item;
   };
 
-  if (localParams)
-    return preregister(cast<ClassStmt>(stmt), *localParams);
+  if (localParams) {
+    auto *cls = cast<ClassStmt>(stmt);
+    return preregister(cls, cls->getName(),
+                       ctx->inClass() ? ctx->getBaseName().str() : "", *localParams);
+  }
 
   auto &headers = getImport(ctx->getModulePath())->classHeaders;
   std::unordered_set<std::string> names;
-  auto scan = [&](auto &&self, Stmt *node) -> void {
+  auto scan = [&](auto &&self, Stmt *node, const std::string &prefix,
+                  const std::string &parent) -> void {
     if (auto *suite = cast<SuiteStmt>(node)) {
       for (auto *child : *suite)
-        self(self, child);
+        self(self, child, prefix, parent);
       return;
     }
     auto *cls = cast<ClassStmt>(node);
     if (!cls || cls->hasAttribute(Attr::Extend))
       return;
 
+    auto name = prefix + cls->getName();
     std::vector<Param> args;
-    auto item = preregister(cls, args);
+    auto item = preregister(cls, name, parent, args);
     ctx->cache->classes[item->getName()].headerParams = std::move(args);
     headers.emplace(cls->getSrcInfo().id, item);
     ctx->cache->incompleteClasses.insert(item->getName());
     ctx->addAlwaysVisible(item);
     // Do not let a forward declaration shadow an existing name.
-    if (names.insert(cls->getName()).second && !ctx->find(cls->getName()))
-      ctx->add(cls->getName(), item);
+    if (names.insert(name).second && !ctx->find(name))
+      ctx->add(name, item);
+    // Handle nested classes
+    self(self, cls->getSuite(), name + ".", item->getName());
   };
-  scan(scan, stmt);
+  scan(scan, stmt, "", "");
   return nullptr;
 }
 
@@ -528,7 +536,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
   types::ClassType *typ = nullptr;
   bool predeclared = false;
   if (!stmt->hasAttribute(Attr::Extend)) {
-    if (ctx->isGlobal() && !ctx->isConditional()) {
+    if ((ctx->isGlobal() || ctx->inClass()) && !ctx->isConditional()) {
       if (auto *module = in(ctx->cache->imports, ctx->getModulePath()))
         if (auto *header = in(module->classHeaders, stmt->getSrcInfo().id);
             header && getUnmangledNameRef((*header)->getName()) == name)
@@ -582,7 +590,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
         if (!a.isGeneric())
           continue;
         auto val = ctx->forceFind(a.name);
-        val->type->getLink()->kind = LinkType::Unbound;
+        extractType(val->getType())->getLink()->kind = LinkType::Unbound;
         ctx->add(getUnmangledName(val->canonicalName), val);
         args.emplace_back(val->canonicalName, nullptr, nullptr, a.status);
       }
@@ -590,7 +598,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       for (size_t i = 0; i < args.size(); ++i) {
         auto &param = args[i];
         auto val = ctx->forceFind(param.name);
-        auto *generic = val->getType()->getLink();
+        auto *generic = extractType(val->getType())->getLink();
         if (predeclared && param.getDefault()) {
           // Defaults can refer to names imported before the class declaration.
           param.defaultValue = transformType(clone(param.getDefault()));
@@ -602,9 +610,21 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
         generic->kind = LinkType::Unbound;
         generic->level = ctx->typecheckLevel;
         if (!generic->getStaticKind()) {
-          val = std::make_shared<TypecheckItem>(*val);
-          // wrap generics with type[] to mark such things as types
-          val->type = instantiateTypeVar(generic);
+          // Resolve traits
+          if (cast<IndexExpr>(param.type)) {
+            param.type = transform(param.type);
+            auto ti = cast<InstantiateExpr>(param.type);
+            seqassert(ti && isId(ti->getExpr(), StdlibTypes::TypeTrait),
+                      "not a TypeTrait instantiation: {}", *(param.type));
+            auto l = extractType(ti->front());
+            if (l->getLink() && l->getLink()->trait)
+              generic->trait = l->getLink()->trait;
+            else
+              generic->trait = std::make_shared<TypeTrait>(l->shared_from_this());
+            typ->generics[i].getType()->getLink()->trait =
+                std::static_pointer_cast<Trait>(
+                    generic->trait->generalize(ctx->typecheckLevel));
+          }
         }
         ctx->add(getUnmangledNameRef(param.name), val);
         ctx->add(param.name, val);
