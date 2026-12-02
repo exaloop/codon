@@ -1347,7 +1347,9 @@ types::Type *TypecheckVisitor::extractType(Expr *e) const {
     return e->getType();
   if (auto i = cast<InstantiateExpr>(e))
     if (isId(i->getExpr(), StdlibTypes::Type))
-      return e->getType();
+      // The expression for type[T] has type[type[T]], but the annotation
+      // describes values of type[T]. Strip the outer wrapper.
+      return extractClassGeneric(e->getType());
   return extractType(e->getType());
 }
 

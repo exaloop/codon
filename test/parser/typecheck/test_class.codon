@@ -151,6 +151,16 @@ class Later:
 obj = first([First(Later(7), [Later(8)])])
 print obj.item.value, obj.items[0].value #: 7 8
 
+#%% forward_class_shadows_stdlib,barebones
+class Holder:
+    def get(self) -> Union | None:
+        return Union(7)
+
+class Union:
+    value: int
+
+print Holder().get().value #: 7
+
 #%% forward_nested_class_annotations,barebones
 def read(info: Node.SrcInfo, position: Node.SrcInfo.Position[int],
          size: Scalar[int]) -> Node.SrcInfo:
