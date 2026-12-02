@@ -490,6 +490,15 @@ class Child(Foo[int]):
 
 print(Child(10).x)  #: [10]
 
+class Updated(Foo[int]):
+    def __init__(self, value):
+        super().__init__(value)
+        self.x = [value + 1]
+        self.label = "updated"
+
+updated = Updated(10)
+print(updated.x, updated.y, updated.label)  #: [11] (1, 10) updated
+
 #%% class_deduce_multiple_inits,barebones
 class Bar:
     def __init__(self, y: float):

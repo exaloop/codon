@@ -223,6 +223,8 @@ struct Cache {
       /// Base class name (if available)
       std::string baseClass;
       Expr *typeExpr;
+      /// Whether this field was inferred from this class's initializer.
+      bool autoDeduced = false;
 
       ClassField(const std::string &name, const types::TypePtr &type,
                  const std::string &baseClass, Expr *typeExpr = nullptr)
