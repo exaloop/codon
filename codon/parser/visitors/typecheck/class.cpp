@@ -679,6 +679,8 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
           auto ta = transformType(clean_clone(a.getType()), true);
           args.emplace_back(varName, ta, transform(clone(a.getDefault()), true));
           cls.fields.emplace_back(varName, nullptr, canonicalName);
+          cls.fields.back().autoDeduced =
+              stmt->hasAttribute(Attr::ClassDeduce) && !a.getType() && !a.getDefault();
         }
       }
     }
@@ -1158,10 +1160,17 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
         if (a.isValue() && !ClassStmt::isClassVar(a)) {
           if (acls->fields[ai].baseClass == acls->ast->getName()) {
             auto name = a.getName();
-            for (auto &aa : args) {
-              if (aa.getName() == name)
+            if (auto arg = std::ranges::find(args, name, &Param::name);
+                arg != args.end()) {
+              auto deduced = std::ranges::find_if(cls->fields, [&](const auto &field) {
+                return field.name == name && field.autoDeduced;
+              });
+              if (!arg->isValue() || deduced == cls->fields.end())
                 E(Error::CUSTOM, getSrcInfo(), "field '{}' already defined",
-                  getUnmangledName(a.getName()));
+                  getUnmangledName(name));
+              // An assignment to an inherited field does not declare a new field.
+              args.erase(arg);
+              cls->fields.erase(deduced);
             }
             args.emplace_back(name, transformType(clean_clone(a.getType()), true),
                               transform(clean_clone(a.getDefault())));

@@ -43,21 +43,21 @@ class TypeVisitor(ast.NodeVisitor):
 
         self.ctx.node_stack.append(node)
         self.ctx.prepend_stmts.append([])
-        with (
-            self.ctx.substitute("time", node.get(ast.Attr.ExprTime, int, 0)),
-            ast.Node.creation_context(self.ctx),
-        ):
+        with self.ctx.substitute("time", node.get(ast.Attr.ExprTime, int, 0)):
             transformed = cast(ast.Stmt, self.visit(node))
         self.ctx.node_stack.pop()
         prepended = self.ctx.prepend_stmts.pop()
-        node = transformed
-        assert isinstance(node, ast.Stmt)
+        assert isinstance(transformed, ast.Stmt)
+        if not transformed.info.line:
+            transformed.info = node.info
         if prepended:
-            prepended.append(node)
-            node = ast.SuiteStmt(*prepended, done=all(s.done for s in prepended))
-        if node.done:
+            prepended.append(transformed)
+            transformed = ast.SuiteStmt(
+                *prepended, done=all(s.done for s in prepended), info=transformed.info
+            )
+        if transformed.done:
             self.ctx.changed_nodes += 1
-        return node
+        return transformed
 
     def visit_expr(
         self,
@@ -104,11 +104,12 @@ class TypeVisitor(ast.NodeVisitor):
                 node.type = utils.instantiate_unbound(self.ctx, node.info)
             if not node.done:
                 self.ctx.node_stack.append(node)
-                with ast.Node.creation_context(self.ctx):
-                    transformed = self.visit(node)
+                transformed = self.visit(node)
                 assert isinstance(transformed, ast.Expr)
                 self.ctx.node_stack.pop()
                 if transformed is not node:
+                    if not transformed.info.line:
+                        transformed.info = node.info
                     for attr, value in node.attributes.items():
                         transformed.attributes.setdefault(attr, value)
                     transformed.orig = node.orig or node
@@ -452,11 +453,9 @@ def typecheck_node(
     Simplify an AST node. Assumes that the standard library is loaded.
     """
     ctx.prepare_checkpoint()
-    with ast.Node.creation_context(None):
-        preamble = ast.SuiteStmt()
+    preamble = ast.SuiteStmt()
     with ctx.substitute("filename", file), ctx.substitute("preamble", preamble):
         if inferred := infer.infer_types(ctx, node, is_toplevel=sweep_force_realize):
-            with ast.Node.creation_context(None):
-                return ast.SuiteStmt(preamble, inferred)
+            return ast.SuiteStmt(preamble, inferred)
         raise TypecheckError(trace=utils.find_typecheck_errors(ctx, node))
     return None

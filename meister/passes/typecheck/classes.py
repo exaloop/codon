@@ -1437,8 +1437,7 @@ def codegen_magic(
     else:
         assert False, f"invalid magic {magic}"
 
-    with ast.Node.creation_context(None):
-        fn = ast.FunctionStmt(f"__{magic}__", ret=ret, items=fn_args, suite=ast.SuiteStmt(*stmts))
+    fn = ast.FunctionStmt(f"__{magic}__", ret=ret, items=fn_args, suite=ast.SuiteStmt(*stmts))
     for attribute in attrs:
         fn.set(attribute)
     return fn

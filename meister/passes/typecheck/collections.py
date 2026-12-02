@@ -180,8 +180,7 @@ def typecheck_generator(self: TypeVisitor, node: ast.GeneratorExpr) -> ast.Node:
     assert expr
 
     def set_final_expr(node, expr):
-        with ast.Node.creation_context(None):
-            stmt = ast.ExprStmt(expr)
+        stmt = ast.ExprStmt(expr)
         node.iter_blocks(expr_fn=lambda _: stmt)
 
     if node.kind is ast.GeneratorExpr.Kind.ListGenerator:

@@ -355,8 +355,7 @@ def realize_func(
             )
         is_import = utils.is_import_fn(typ.ast.name)
         if is_import:
-            with ast.Node.creation_context(ctx):
-                return _realize_func_body(ctx, typ, force, fn_data, existing, True, old_ctx)
+            return _realize_func_body(ctx, typ, force, fn_data, existing, True, old_ctx)
         ctx.add_block()
         try:
             new_base = Base(name=typ.ast.name, type=typ, return_type=typ.ret_type)
@@ -368,8 +367,7 @@ def realize_func(
                     if ctx.base_name.startswith(ctx.bases[idx].name):
                         ctx.base.parent = idx
                         break
-                with ast.Node.creation_context(ctx):
-                    return _realize_func_body(ctx, typ, force, fn_data, existing, False, old_ctx)
+                return _realize_func_body(ctx, typ, force, fn_data, existing, False, old_ctx)
         finally:
             ctx.pop_block()
 

@@ -1,8 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io
 
 import copy
-import threading
-from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from sys import intern
@@ -78,30 +76,8 @@ class Attr(Enum):
     ExprCapture = 257
 
 
-# if CODON:
-#     _creation_context = threading.ThreadLocal[Optional[Any]] = None
-# else:
-#     _creation_context = threading.local()
-
-
 class Node:
     """Base class for parser AST nodes."""
-
-    @contextmanager
-    def creation_context(ctx=None):
-        global _creation_context
-        old = _creation_context if CODON else _creation_context.value
-        if CODON:
-            _creation_context = ctx
-        else:
-            _creation_context.value = ctx
-        try:
-            yield
-        finally:
-            if CODON:
-                _creation_context = old
-            else:
-                _creation_context.value = old
 
     @dataclass(init=False)
     class SrcInfo:
@@ -138,14 +114,15 @@ class Node:
         col_offset=0,
         end_lineno=0,
         end_col_offset=0,
+        *,
+        ctx=None,
     ):
-        # ctx = _creation_context if CODON else _creation_context.value
-        # if ctx is not None and info is None and not (lineno or end_lineno):
-        #     info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
         source_file = ""
-        # if ctx is not None:
-        #     source_info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
-        #     source_file = source_info.file
+        if ctx is not None and info is None:
+            source_info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
+            source_file = source_info.file
+            if not (lineno or end_lineno):
+                info = source_info
         self.info = (
             Node.SrcInfo(
                 source_file,
@@ -159,8 +136,9 @@ class Node:
         )
         self.attributes = {} if attributes is None else attributes
         self.cache = cache
-        # if ctx is not None and isinstance(self, Stmt) and getattr(ctx, "time", 0):
-        #     self.attributes.setdefault(Attr.ExprTime, ctx.time)
+        if ctx is not None and isinstance(self, Stmt):
+            if hasattr(ctx, "time") and ctx.time:
+                self.attributes.setdefault(Attr.ExprTime, ctx.time)
 
     def validate(self):
         pass
@@ -598,7 +576,7 @@ class StringExpr(Expr):
     ):
         super().__init__(**kwargs)
         if isinstance(value, str):
-            self.strings = [StringExpr.String(value=value, prefix=prefix)]
+            self.strings = [StringExpr.String(value=value, prefix=prefix, **kwargs)]
         else:
             self.strings = value
         self.value = self.strings[0].value if len(self.strings) == 1 else ""
@@ -1035,7 +1013,7 @@ class CallExpr(Expr, ItemIterator):
                 if isinstance(i, CallExpr.Arg):
                     self.items.append(CallExpr.Arg(i.value, name=i.name, info=i.info))
                 elif isinstance(i, Expr):
-                    self.items.append(CallExpr.Arg(i))
+                    self.items.append(CallExpr.Arg(i, **kwargs))
                 else:
                     raise NodeError(i, "invalid CallExpr argument")
         self.expr = expr
@@ -1340,7 +1318,7 @@ class SuiteStmt(Stmt, ItemIterator):
         if node is None:
             return
         elif isinstance(node, Expr):
-            self.items.append(ExprStmt(expr=node, done=node.done))
+            self.items.append(ExprStmt(expr=node, done=node.done, ctx=node))
         else:
             self.items.append(node)
         self.done = self.done and node.done
@@ -1354,8 +1332,6 @@ class SuiteStmt(Stmt, ItemIterator):
         # SuiteStmt::wrap uses Cache::NS rather than TypecheckVisitor::N, so the
         # wrapper copies the wrapped statement's source but not the visitor's
         # generated-statement metadata.
-        # TODO: remove!
-        # with Node.creation_context(None):
         return SuiteStmt(stmt, info=stmt)
 
 

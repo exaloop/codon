@@ -1,3 +1,5 @@
+from sys import intern
+
 from .. import ast
 from . import parser, pegen, tokenize
 
@@ -21,17 +23,29 @@ def parse(
         if line_offset:
             gen = offset_tokens(gen)
         tokenizer = pegen.Tokenizer(gen, verbose=verbose)
-        engine = parser.CodonParser(tokenizer, verbose=verbose)
-        tree = engine.parse(rule)
+        filename = intern(file) if file else ""
+        engine = parser.CodonParser(tokenizer, verbose=verbose, filename=filename or "<unknown>")
+        try:
+            tree = engine.parse(rule)
+        except ast.NodeError as error:
+            # AST validation can fail before there is a tree to walk.
+            if filename and error.info and not error.info.file:
+                error.info.file = filename
+            raise
         assert tree
+        if filename:  # Update filenames
+            pending = [tree]
+            while pending:
+                node = pending.pop()
+                if not node.info.file:
+                    node.info.file = filename
+                pending.extend(ast.iter_child_nodes(node))
         return tree
 
-    with ast.Node.creation_context(ast.Node.SrcInfo(file or "")):
-        if code is None:
-            with open(file) as f:
-                gen = tokenize.generate_tokens(f)
-                return helper(gen)
-        else:
-            assert code
-            gen = tokenize.generate_tokens([l + "\n" for l in code.split("\n")])
+    if code is None:
+        with open(file) as f:
+            gen = tokenize.generate_tokens(f)
             return helper(gen)
+    else:
+        gen = tokenize.generate_tokens([l + "\n" for l in code.split("\n")])
+        return helper(gen)

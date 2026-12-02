@@ -725,22 +725,18 @@ class Cache:
         from .passes import scope
 
         # Count number of shadowed names to know which names change or not later on
-        @ast.Node.creation_context(None)
-        def _scope(node, globals, dominate_all):
-            ctx = scope.ScopeContext(self, scope=[])
-            visitor = scope.ScopingVisitor(ctx)
-            with visitor.conditional(node, block_id=0):
-                visitor.visit(node)
-                visitor.process_child_captures()
-                if dominate_all:
-                    for name in ctx.map:
-                        visitor.dominate(name, report_errors=False)
-                if globals is not None:
-                    for name, values in ctx.map.items():
-                        if (count := sum(1 for v in values if not v.ignore)) > 1:
-                            globals[name] = count
-
-        return _scope(node, globals, dominate_all)
+        ctx = scope.ScopeContext(self, scope=[])
+        visitor = scope.ScopingVisitor(ctx)
+        with visitor.conditional(node, block_id=0):
+            visitor.visit(node)
+            visitor.process_child_captures()
+            if dominate_all:
+                for name in ctx.map:
+                    visitor.dominate(name, report_errors=False)
+            if globals is not None:
+                for name, values in ctx.map.items():
+                    if (count := sum(1 for v in values if not v.ignore)) > 1:
+                        globals[name] = count
 
     def typecheck[T: ast.Stmt | ast.Expr](self, node: T, ctx: TypeContext | None = None) -> T:
         from .passes.typecheck import TypeVisitor
