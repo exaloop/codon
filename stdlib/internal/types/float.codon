@@ -2,6 +2,16 @@
 
 from internal.attributes import commutative
 
+@pure
+@llvm
+def _inf() -> float:
+    ret double 0x7FF0000000000000
+
+@pure
+@llvm
+def _nan() -> float:
+    ret double 0x7FF8000000000000
+
 def _divmod(a: F, b: F, F: type) -> Tuple[F, F]:
     if __py_numerics__:
         if not b:
@@ -35,11 +45,23 @@ class float:
 
     @overload
     def __new__(what, /) -> float:
-        # do not overload! (needed to avoid pyobj conversion)
+        # Keep runtime dispatch generic to avoid implicit pyobj conversion.
         if isinstance(what, str) or isinstance(what, Optional[str]):
             return float._from_str(what)
         else:
             return what.__float__()
+
+    @overload
+    def __new__(what: Literal[str], /) -> float:
+        negative: Literal[bool] = what[:1] == "-"
+        word: Literal[str] = what[1:] if negative or what[:1] == "+" else what
+        if (word == "inf" or word == "Inf" or word == "INF"
+                or word == "infinity" or word == "Infinity" or word == "INFINITY"):
+            return -_inf() if negative else _inf()
+        elif word == "nan" or word == "NaN" or word == "NAN":
+            return -_nan() if negative else _nan()
+        else:
+            return float._from_str(what)
 
     def __repr__(self, /) -> str:
         return self.__format__(str())
@@ -319,18 +341,13 @@ class float:
     def __round__(self, ndigits=None, /):
         @pure
         @llvm
-        def inf() -> float:
-            ret double 0x7FF0000000000000
-
-        @pure
-        @llvm
         def ordered_not_equal(x: float, y: float) -> bool:
             %tmp = fcmp one double %x, %y
             %res = zext i1 %tmp to i8
             ret i8 %res
 
         def isfinite(x: float):
-            return ordered_not_equal(x.__abs__(), inf())
+            return ordered_not_equal(x.__abs__(), _inf())
 
         if ndigits is None:
             return self._rint().__int__()
