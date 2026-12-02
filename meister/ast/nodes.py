@@ -187,12 +187,12 @@ class Node:
     def has(self, key: Attr):
         return key in self.attributes
 
-    def get(self, key: Attr, T: type, default: T | None = None) -> T | None:
+    def get[T](self, key: Attr, typ: type[T], default: T | None = None) -> T | None:
         if (a := self.attributes.get(key, None)) is not None:
             return cast(T, a)
         return default
 
-    def setdefault(self, key: Attr, default: T | None = None, T: type) -> T:
+    def setdefault[T](self, key: Attr, default: T | None = None) -> T:
         return self.attributes.setdefault(key, default)  # type: ignore
 
     def erase(self, key: Attr):

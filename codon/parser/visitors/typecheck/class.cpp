@@ -510,8 +510,8 @@ TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams
     headers.emplace(cls->getSrcInfo().id, item);
     ctx->cache->incompleteClasses.insert(item->getName());
     ctx->addAlwaysVisible(item);
-    // Do not let a forward declaration shadow an existing name.
-    if (names.insert(name).second && !ctx->find(name))
+    // Let local classes shadow stdlib names
+    if (names.insert(name).second && !ctx->Context<TypecheckItem>::find(name))
       ctx->add(name, item);
     // Handle nested classes
     self(self, cls->getSuite(), name + ".", item->getName());

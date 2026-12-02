@@ -1276,6 +1276,27 @@ assert not static.function.can_call(bound)
 assert bound(1) == 1 and bound('s') == 's'
 print('bound can_call ok')  #: bound can_call ok
 
+#%% typed_class_argument,barebones
+def get[T](key: int, typ: type[T], default: T | None = None) -> T | None:
+    return default
+
+print(get(1, int).__class__.__name__, get(2, int, 7), get(3, str, "ok"))  #: Optional[int] 7 ok
+
+def make[T](typ: type[T]) -> T:
+    return typ()
+
+def class_of[T](value: T) -> type[T]:
+    return T
+
+assert make(int) == 0
+assert class_of(5) is int
+
+#%% typed_class_argument_mismatch,barebones
+def get[T](key: int, typ: type[T], default: T | None = None) -> T | None:
+    return default
+
+get(1, int, "wrong")  #! 'Optional[str]' does not match expected type 'Optional[int]'
+
 #%% finally_exception_to_caller
 import asyncio
 

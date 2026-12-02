@@ -560,8 +560,9 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
       (*expr)[i] = transformType((*expr)[i]);
       auto t = extractType((*expr)[i]->getType());
       isOptional |= t->is(StdlibTypes::Optional) || t->is(StdlibTypes::NoneType);
-      if (t->getUnion()) {
-        for (auto &g : t->getUnion()->generics[0].type->getClass()->generics) {
+      if (auto *u = t->getUnion()) {
+        auto *members = extractClassGeneric(u)->getClass();
+        for (auto &g : members->generics) {
           auto gt = g.getType()->shared_from_this();
           types.emplace_back(gt);
           isOptional |= gt->is(StdlibTypes::Optional);

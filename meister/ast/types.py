@@ -1117,7 +1117,6 @@ class Class(Type):
         )
 
 
-@dataclass(init=False, eq=False)
 class Literal(Class):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1517,7 +1516,6 @@ class Function(Class):
         return len(self.arg_type.generics)
 
 
-@dataclass(init=False, eq=False)
 class Union(Class):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1573,7 +1571,6 @@ class Union(Class):
         return [realization[key] for key in sorted(realization)]
 
 
-@dataclass(init=False, eq=False)
 class Trait(Type):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
