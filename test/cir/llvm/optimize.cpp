@@ -475,6 +475,82 @@ def scalar_alignment_control(data: Ptr[int]) -> int:
       testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
+TEST(SIMDCodegenTest, AlignsHeapVectorStorage) {
+  auto options = Options::getDefault("build/codon_test");
+  options->debug = false;
+  options->native = false;
+  options->standalone = true;
+  options->march = "x86-64";
+  options->mcpu = "skylake-avx512";
+  options->mattrs.clear();
+  Compiler compiler(*options);
+  llvm::cantFail(compiler.parseCode("heap_vectors.codon", R"(
+from simd import Vec
+V = Vec[u64, 8]
+
+class Box:
+    value: V
+
+@export
+def field_read(box: Box) -> V:
+    return box.value
+
+@export
+def field_write(box: Box, value: V):
+    box.value = value
+
+@export
+def pair_read(p: Ptr[Tuple[V, V]], i: int) -> V:
+    return p[i][1]
+
+@export
+def pair_write(p: Ptr[Tuple[V, V]], i: int, value: V):
+    p[i] = value, value
+
+@export
+def heap_frames(value: V):
+    yield value
+    yield value + 1u64
+)"));
+  llvm::cantFail(compiler.compile());
+  auto *module = compiler.getLLVMVisitor()->getModule();
+  ir::optimize(module, options.get());
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  for (auto name : {"field_read", "field_write", "pair_read", "pair_write"}) {
+    SCOPED_TRACE(name);
+    auto *function = module->getFunction(name);
+    ASSERT_NE(function, nullptr);
+    unsigned accesses = 0;
+    for (auto &instruction : llvm::instructions(function)) {
+      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction);
+          load && load->getType()->isVectorTy()) {
+        EXPECT_LE(load->getAlign().value(), 16u);
+        ++accesses;
+      } else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+                 store && store->getValueOperand()->getType()->isVectorTy()) {
+        EXPECT_LE(store->getAlign().value(), 16u);
+        ++accesses;
+      }
+    }
+    EXPECT_GT(accesses, 0u);
+  }
+
+  // The promise (unlike a class field) must meet LLVM's frame ABI: the
+  // escaping handle is actually aligned, not merely annotated as aligned.
+  auto *frames = module->getFunction("heap_frames");
+  ASSERT_NE(frames, nullptr);
+  unsigned returns = 0;
+  for (auto &block : *frames) {
+    if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator())) {
+      auto bits = llvm::computeKnownBits(ret->getReturnValue(), module->getDataLayout());
+      EXPECT_GE(bits.countMinTrailingZeros(), 6u);
+      ++returns;
+    }
+  }
+  EXPECT_GT(returns, 0u);
+}
+
 TEST(SIMDCodegenTest, LowersExtendedAPIsToVectorInstructions) {
   ASSERT_EXIT(
       {

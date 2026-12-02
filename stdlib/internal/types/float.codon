@@ -26,7 +26,7 @@ def _divmod(a: F, b: F, F: type) -> Tuple[F, F]:
 
         return (floordiv, mod)
     else:
-        return (a.cdiv(b), a.cmod(b))
+        return (a.cdiv(b).__trunc__(), a.cmod(b))
 
 @extend
 class float:
@@ -455,12 +455,6 @@ class float:
 
 @extend
 class float32:
-    @pure
-    @llvm
-    def __new__(self: float) -> float32:
-        %0 = fptrunc double %self to float
-        ret float %0
-
     @overload
     def __new__(what: float32) -> float32:
         return what
@@ -816,12 +810,6 @@ class float32:
 
 @extend
 class float16:
-    @pure
-    @llvm
-    def __new__(self: float) -> float16:
-        %0 = fptrunc double %self to half
-        ret half %0
-
     @overload
     def __new__(what: float16) -> float16:
         return what
@@ -1123,12 +1111,6 @@ class float16:
 
 @extend
 class bfloat16:
-    @pure
-    @llvm
-    def __new__(self: float) -> bfloat16:
-        %0 = fptrunc double %self to bfloat
-        ret bfloat %0
-
     @overload
     def __new__(what: bfloat16) -> bfloat16:
         return what
@@ -1430,12 +1412,6 @@ class bfloat16:
 
 @extend
 class float128:
-    @pure
-    @llvm
-    def __new__(self: float) -> float128:
-        %0 = fpext double %self to fp128
-        ret fp128 %0
-
     @overload
     def __new__(what: float128) -> float128:
         return what

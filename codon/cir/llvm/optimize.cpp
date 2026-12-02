@@ -305,7 +305,7 @@ struct AllocInfo {
     bool atomic = allocator == "seq_alloc_atomic" ||
                   allocator == "seq_alloc_atomic_uncollectable";
     auto explicitAlignment = returnAlignment(cast<CallBase>(ai));
-    auto heapAlignment = Align(2 * layout.getPointerSize(0));
+    auto heapAlignment = getHeapAlignment(layout);
     stackAlignment = std::max(atomic ? Align(1) : layout.getPointerABIAlignment(0),
                               explicitAlignment);
     auto requireAlignment = [&](MaybeAlign required, Align available) {

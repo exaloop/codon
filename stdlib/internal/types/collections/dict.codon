@@ -60,7 +60,7 @@ class LookupResult:
 
 class OrderedDict:
     _used: int
-    _usable: int
+    _usable: int  # number of EMPTY hash slots we can still consume before rehashing
     _indices: cobj
     _nentries: int
     _entries: Ptr[DictEntry[K, V]]
@@ -105,6 +105,8 @@ class OrderedDict:
 
     def _clear_slot(self, i: int):
         self._clear_active(i)
+        if i + 1 == self._nentries:
+            self._nentries = i
         if not (K.__atomic__ and V.__atomic__):
             str.memset((self._entries + i).as_byte(), byte(0),
                        gc.sizeof(DictEntry[K, V]))
@@ -249,10 +251,22 @@ class OrderedDict:
     def resize(self, minused: int):
         self._resize(minused)
 
-    def __setitem__(self, key: K, value: V, /):
-        if self._usable == 0:
+    def _insert(self, key: K, value: V, h: int, slot: int):
+        empty = _get_index(self._indices, self._log2_index_bytes, slot) == _DKIX_EMPTY
+        if self._nentries == self._capacity or (empty and self._usable == 0):
             self._resize(self._used + 1)
+            slot = self._lookup(key, h).slot
+            empty = True
 
+        ix = self._nentries
+        self._entries[ix] = DictEntry[K, V](key, value, h)
+        self._set_active(ix)
+        _set_index(self._indices, self._log2_index_bytes, slot, ix)
+        self._nentries += 1
+        self._usable -= int(empty)
+        self._used += 1
+
+    def __setitem__(self, key: K, value: V, /):
         h = self._hash(key)
         r = self._lookup(key, h)
 
@@ -262,15 +276,7 @@ class OrderedDict:
             self._entries[ix] = DictEntry[K, V](old.key, value, old.hash)
             return
 
-        ix = self._nentries
-        self._nentries += 1
-
-        self._entries[ix] = DictEntry[K, V](key, value, h)
-        self._set_active(ix)
-        _set_index(self._indices, self._log2_index_bytes, r.slot, ix)
-
-        self._usable -= 1
-        self._used += 1
+        self._insert(key, value, h, r.slot)
 
     def __getitem__(self, key: K, /):
         h = self._hash(key)
@@ -307,19 +313,7 @@ class OrderedDict:
         r = self._lookup(key, h)
 
         if not r.found:
-            if self._usable == 0:
-                self._resize(self._used + 1)
-                r = self._lookup(key, h)
-
-            ix = self._nentries
-            self._nentries += 1
-
-            self._entries[ix] = DictEntry[K, V](key, value, h)
-            self._set_active(ix)
-            _set_index(self._indices, self._log2_index_bytes, r.slot, ix)
-
-            self._usable -= 1
-            self._used += 1
+            self._insert(key, value, h, r.slot)
             return value
 
         ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
@@ -529,19 +523,7 @@ class OrderedDict:
             e = self._entries[ix]
             self._entries[ix] = e.with_value(op(e.value, other))
         else:
-            if self._usable == 0:
-                self._resize(self._used + 1)
-                r = self._lookup(key, h)
-
-            ix = self._nentries
-            self._nentries += 1
-
-            self._entries[ix] = DictEntry[K, V](key, op(dflt, other), h)
-            self._set_active(ix)
-            _set_index(self._indices, self._log2_index_bytes, r.slot, ix)
-
-            self._usable -= 1
-            self._used += 1
+            self._insert(key, op(dflt, other), h, r.slot)
 
     def increment(self, key: K, by: T = 1, T: type):
         h = self._hash(key)
@@ -552,19 +534,7 @@ class OrderedDict:
             e = self._entries[ix]
             self._entries[ix] = e.with_value(e.value + by)
         else:
-            if self._usable == 0:
-                self._resize(self._used + 1)
-                r = self._lookup(key, h)
-
-            ix = self._nentries
-            self._nentries += 1
-
-            self._entries[ix] = DictEntry[K, V](key, by, h)
-            self._set_active(ix)
-            _set_index(self._indices, self._log2_index_bytes, r.slot, ix)
-
-            self._usable -= 1
-            self._used += 1
+            self._insert(key, by, h, r.slot)
 
 
 #############

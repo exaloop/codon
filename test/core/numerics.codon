@@ -902,7 +902,8 @@ else:
         assert op.mod(-10, 3) == -1
         assert op.mod(-1, 0.3) == -0.10000000000000003
         assert divmod(-10, 3) == (-3, -1)
-        assert divmod(-1, 0.3) == (-3.33333333333333333, -0.10000000000000003)
+        assert divmod(-1, 0.3) == (-3.0, -0.10000000000000003)
+        assert divmod(7.5, 2.0) == (3.0, 1.5)
 
         # with vars (evaluated in IR)
         a = -5
@@ -949,8 +950,8 @@ else:
         assert op.truediv(-5.6, 2.0) == -2.8
         assert op.mod(-10.0, 3) == -1.0
         assert op.mod(-1.0, 0.3) == -0.10000000000000003
-        assert divmod(-10.0, 3) == (-3.33333333333333333, -1.0)
-        assert divmod(-1.0, 0.3) == (-3.33333333333333333, -0.10000000000000003)
+        assert divmod(-10.0, 3) == (-3.0, -1.0)
+        assert divmod(-1.0, 0.3) == (-3.0, -0.10000000000000003)
 
         # with vars (evaluated in IR)
         a = -5.6

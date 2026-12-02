@@ -520,6 +520,28 @@ def test_check_control():
             failures += 1
         assert failures == 6
 
+class VectorBox:
+    value: Vec[u64, 8]
+
+@noinline
+def vector_pairs(box: VectorBox, offset: int):
+    a = box.value
+    yield a, a + u64(offset)
+    yield a + 1u64, a + u64(offset + 1)
+
+@test
+def test_heap_vector_storage():
+    box = VectorBox(Vec[u64, 8]([u64(i) for i in range(8)]))
+    pairs = []
+    for offset in range(12):
+        box.value = box.value + 1u64
+        pairs.extend(vector_pairs(box, offset))
+    for i, (a, b) in enumerate(pairs):
+        offset, step = divmod(i, 2)
+        expected = [u64(lane + offset + step + 1) for lane in range(8)]
+        assert a.scatter() == expected
+        assert b.scatter() == [v + u64(offset) for v in expected]
+
 test_new()
 test_cast()
 test_op()
@@ -527,6 +549,7 @@ test_utils()
 test_signedness_and_float_edges()
 test_integer_division_and_shifts()
 test_memory_layout()
+test_heap_vector_storage()
 test_masks_scalars_and_lanes()
 test_reductions_and_math()
 test_shuffles()

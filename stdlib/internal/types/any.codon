@@ -221,6 +221,7 @@ class Capsule:
 
     @pure
     @derives
+    @llvm_heap_access
     @llvm
     def _get(ref: Capsule[T], T: type) -> T:
         %0 = extractvalue { ptr } %ref, 0

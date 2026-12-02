@@ -11,6 +11,12 @@
 namespace codon {
 namespace ir {
 
+// BDWGC allocates in granules of two pointer-sized words. Do not promise
+// the (potentially much stronger) natural alignment of an LLVM vector.
+inline llvm::Align getHeapAlignment(const llvm::DataLayout &layout) {
+  return llvm::Align(2 * layout.getPointerSize(0));
+}
+
 std::unique_ptr<llvm::TargetMachine>
 getTargetMachine(llvm::Triple triple, llvm::StringRef cpuStr,
                  llvm::StringRef featuresStr, const llvm::TargetOptions &targetOptions,

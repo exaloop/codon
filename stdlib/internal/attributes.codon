@@ -41,6 +41,11 @@ def llvm_c_call():
     pass
 
 @__attribute__
+def llvm_heap_access():
+    """Cap inline LLVM loads and stores at the GC allocation's alignment."""
+    pass
+
+@__attribute__
 def nocapture():
     pass
 
