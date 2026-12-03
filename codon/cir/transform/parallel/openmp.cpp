@@ -1730,8 +1730,8 @@ void OpenMPPass::handle(ImperativeForFlow *v) {
     auto *extras = util::makeTuple(extraArgs, M);
     std::vector<Type *> templateFuncArgs = {
         types.i32ptr, types.i32ptr,
-        M->getPointerType(M->getTupleType(
-            {types.i64, types.i64, types.i64, extras->getType()}))};
+        M->getPointerType(
+            M->getTupleType({types.i64, types.i64, types.i64, extras->getType()}))};
     auto *templateFunc =
         M->getOrRealizeFunc(templateFuncName, templateFuncArgs, {}, ompModule);
     seqassertn(templateFunc, "imperative loop outline template not found");

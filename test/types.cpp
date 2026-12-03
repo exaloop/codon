@@ -745,9 +745,8 @@ TEST(JITOptionsTest, RejectsInvalidOptions) {
         R"({"disabled": "folding"})", R"({"mattrs": [1]})", R"({"jit": false})",
         R"({"standalone": true})", R"({"unknown": true})", R"({"quick": 1})",
         R"({"quick": true, "debug": true})", R"({"threads": -1})",
-        R"({"threads": 1.5})", R"({"threads": true})",
-        R"({"threads": 4294967296})", R"({"defines": ["missing-value"]})",
-        R"({"defines": ["name=1", "name=2"]})"}) {
+        R"({"threads": 1.5})", R"({"threads": true})", R"({"threads": 4294967296})",
+        R"({"defines": ["missing-value"]})", R"({"defines": ["name=1", "name=2"]})"}) {
     auto result = jit_validate_options(settings);
     EXPECT_EQ(result.result, nullptr);
     EXPECT_NE(result.error, nullptr) << settings;
