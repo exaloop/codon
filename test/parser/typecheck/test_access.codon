@@ -457,7 +457,7 @@ class A[T]:
 
 print A.B.C[str].foo(1,1,1,True) #! 'int' does not match expected type 'str'
 
-#%% nested_deep_class_error_2_NOPY,barebones
+#%% nested_deep_class_specialized_parent_NOPY,barebones
 class A[T]:
     a: T
     class B[U]:
@@ -466,7 +466,7 @@ class A[T]:
             c: V
             def foo[W](t: V, u: V, v: V, w: W):
                 return (t, u, v, w)
-print A.B[int].C[float].foo(1,1,1,True) #! 'A.B[int]' object has no attribute 'C'
+print A.B[int].C[float].foo(1,1,1,True) #: (1.0, 1.0, 1.0, True)
 
 #%% nested_class_function,barebones
 def f(x):

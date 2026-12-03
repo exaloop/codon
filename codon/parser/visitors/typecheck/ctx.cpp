@@ -125,6 +125,7 @@ TypeContext::Item TypeContext::addAlwaysVisible(const TypeContext::Item &item,
 
 TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
                                     const char *inBase) const {
+  Item forward = nullptr;
   auto it = map.find(name);
   bool isMangled = in(name, ".");
   if (it != map.end()) {
@@ -138,12 +139,17 @@ TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
       if (!sameBase && !base.starts_with(i->baseName.str())) {
         continue; // avoid middle realizations
       }
-      if (!sameBase || !time || i->moduleName != getModule()) {
-        return i;
-      } else {
-        if (i->getTime() <= time)
-          return i;
+      if (sameBase && time && i->moduleName == getModule() && i->getTime() > time)
+        continue;
+      // Forward class names are available to annotations, but do not shadow an
+      // existing value before their class statement is checked.
+      if (!deferTypeRealization && !inBase && name != i->getName() && i->isType() &&
+          cache->incompleteClasses.contains(i->getName())) {
+        if (!forward)
+          forward = i;
+        continue;
       }
+      return i;
     }
   }
 
@@ -158,7 +164,7 @@ TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
   if (!t && cache->typeCtx.get() != this)
     t = cache->typeCtx->Context<TypecheckItem>::find(name);
 
-  return t;
+  return t ? t : forward;
 }
 
 TypeContext::Item TypeContext::forceFind(const std::string &name) const {
