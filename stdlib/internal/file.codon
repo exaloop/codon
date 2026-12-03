@@ -3001,7 +3001,7 @@ def _file_text_errors(errors: Optional[str]) -> str:
     return "strict" if errors is None else errors
 
 def _file_path_string(path) -> str:
-    if isinstance(path, str):
+    if isinstance(path, str) or isinstance(path, Optional[str]):
         return path
     elif hasattr(path, "__fspath__"):
         value = path.__fspath__()

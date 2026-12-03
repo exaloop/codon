@@ -44,6 +44,8 @@ class List:
 
     @staticmethod
     def _unpack(source, count: Literal[int], has_star: Literal[bool]):
+        if isinstance(source, Optional):
+            return List._unpack(unwrap(source), count, has_star)
         if isinstance(source, Tuple):
             if static.len(source) < count:
                 compile_error("not enough values to unpack")
