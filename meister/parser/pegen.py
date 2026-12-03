@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass
 
 from ..ast import nodes as ast
-from ..bridge import CODON, Any, Codon, Generator, Literal, Optional, SyntaxError, inline
+from ..bridge import CODON, Any, Codon, Generator, Literal, Optional, SyntaxError, inline, static
 from . import tokenize
 
 Mark = int
@@ -30,16 +30,6 @@ EXPR_NAME_MAPPING = {
     "IfExpr": "conditional expression",
     "AssignExpr": "named expression",
 }
-
-
-@dataclass
-class Comprehension:
-    """Parser-only carrier used until a GeneratorExpr loop nest is built."""
-
-    target: object
-    iter: object
-    ifs: list[object]
-    is_async: bool = False
 
 
 def unescape(string, utf8=True):
@@ -308,7 +298,7 @@ def memoize(method):
         verbose = self._verbose
         mark = self._mark()
         if CODON:
-            fn = int(method.__raw__())
+            fn = int(static.function.realized(method, self, *args).__raw__())
         else:
             fn = id(method)
         key = mark, fn
@@ -355,7 +345,7 @@ def memoize_left_rec(method):
         verbose = self._verbose
         mark = self._mark()
         if CODON:
-            fn = int(method.__raw__())
+            fn = int(static.function.realized(method, self).__raw__())
         else:
             fn = id(method)
         key = mark, fn
@@ -434,7 +424,7 @@ def memoize_left_rec(method):
             self._cache[key] = cast(Any, tree), endmark
             return tree
         else:
-            tree, endmark = hit
+            tree, endmark = Codon.unwrap(hit)
             tree = Codon.unwrap(tree, R)
             if ENABLE_VERBOSE and verbose:
                 print(f"{fill}{method_name}() -> {tree!s:.200} [fresh]")
@@ -808,7 +798,7 @@ class Parser(BaseParser):
             return str(None)
         elif node_t is ast.BoolExpr:
             return str(node.value)
-        elif node_t in (ast.IntExpr, ast.FloatExpr, ast.StringExpr):
+        elif node_t is ast.IntExpr or node_t is ast.FloatExpr or node_t is ast.StringExpr:
             return "literal"
 
         try:
@@ -914,7 +904,7 @@ class Parser(BaseParser):
                 )
             )
         elif items and not items[-1].name and isinstance(items[-1].value, ast.EllipsisExpr):
-            items[-1].value.mode = ast.EllipsisExpr.Kind.Partial
+            cast(ast.EllipsisExpr, items[-1].value).mode = ast.EllipsisExpr.Kind.Partial
         return ast.CallExpr(
             expr=expr,
             items=items,

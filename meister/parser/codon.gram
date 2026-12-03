@@ -1027,15 +1027,15 @@ kvpair[Tuple[ast.Expr | None, ast.Expr]]:
 # Comprehensions & Generators
 # ---------------------------
 
-for_if_clauses[List[Comprehension]]:
+for_if_clauses[List[ast.GeneratorExpr._Comprehension]]:
     | a=for_if_clause+ { a }
 
-for_if_clause[Comprehension]:
+for_if_clause[ast.GeneratorExpr._Comprehension]:
     | 'async' 'for' a=star_targets 'in' ~ b=disjunction c=('if' z=disjunction { z })* {
-        Comprehension(target=a, iter=b, ifs=c, is_async=True)
+        ast.GeneratorExpr._Comprehension(target=a, iter=b, ifs=c, is_async=True)
     }
     | 'for' a=star_targets 'in' ~ b=disjunction c=('if' z=disjunction { z })* {
-       Comprehension(target=a, iter=b, ifs=c, is_async=False)
+       ast.GeneratorExpr._Comprehension(target=a, iter=b, ifs=c, is_async=False)
     }
     | invalid_for_target
 

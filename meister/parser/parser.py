@@ -1,7 +1,7 @@
 import itertools
 
-from ..ast import nodes as ast
 from ..bridge import *
+from ..ast import nodes as ast
 from .pegen import *
 
 
@@ -1360,6 +1360,7 @@ class CodonParser(Parser):
             and (self.expect_forced(self.expect_literal(":"), "':'"))
             and (b := self.block())
         ):
+            d = Codon.unwrap(d)
             n = Codon.unwrap(n)
             b = Codon.unwrap(b)
             tok = self._tokenizer.get_last_non_whitespace_token()
@@ -1378,6 +1379,7 @@ class CodonParser(Parser):
                 end_col_offset=end_col_offset,
             )
         self._reset(mark)
+        d = None
         n = None
         t = None
         params = None
@@ -2640,7 +2642,7 @@ class CodonParser(Parser):
         return None
 
     def case_block(self) -> Optional[ast.MatchStmt.Case]:
-        # case_block: invalid_case_block | "case" expression guard? ':' block
+        # case_block: invalid_case_block | "case" match_pattern guard? ':' block
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
@@ -2676,16 +2678,33 @@ class CodonParser(Parser):
     def match_pattern(self) -> Optional[ast.Expr]:
         # match_pattern: expression ['as' NAME]
         mark = self._mark()
-        if value := self.expression():
-            if self.expect_literal("as"):
-                if name := self.name():
-                    return ast.AssignExpr(
-                        ast.IdExpr(name.string, info=value.info), value, info=value.info
-                    )
-                self._reset(mark)
-                return None
-            return value
+        tok = self._tokenizer.peek()
+        start_lineno, start_col_offset = tok.start
+        if (value := self.expression()) and (alias := self._tmp_85(),):
+            value = Codon.unwrap(value)
+            tok = self._tokenizer.get_last_non_whitespace_token()
+            end_lineno, end_col_offset = tok.end
+            return (
+                ast.AssignExpr(
+                    ast.IdExpr(
+                        alias,
+                        lineno=start_lineno,
+                        col_offset=start_col_offset,
+                        end_lineno=end_lineno,
+                        end_col_offset=end_col_offset,
+                    ),
+                    value,
+                    lineno=start_lineno,
+                    col_offset=start_col_offset,
+                    end_lineno=end_lineno,
+                    end_col_offset=end_col_offset,
+                )
+                if alias
+                else value
+            )
         self._reset(mark)
+        value = None
+        alias = None
         return None
 
     def guard(self) -> Optional[ast.Expr]:
@@ -2753,14 +2772,14 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.AssignExpr(
-                var=ast.IdExpr(
-                    value=target,
+                ast.IdExpr(
+                    target,
                     lineno=start_lineno,
                     col_offset=start_col_offset,
                     end_lineno=end_lineno,
                     end_col_offset=end_col_offset,
                 ),
-                expr=pattern,
+                pattern,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -2779,7 +2798,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if patterns := self._gather_85():
+        if patterns := self._gather_86():
             patterns = Codon.unwrap(patterns)
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -2852,7 +2871,7 @@ class CodonParser(Parser):
         start_lineno, start_col_offset = tok.start
         if (value := self.signed_number()) and (
             self.negative_lookahead(
-                self._tmp_87,
+                self._tmp_88,
             )
         ):
             value = Codon.unwrap(value)
@@ -2883,7 +2902,7 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.BoolExpr(
-                value=True,
+                True,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -2894,7 +2913,7 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.BoolExpr(
-                value=False,
+                False,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -2910,7 +2929,7 @@ class CodonParser(Parser):
         start_lineno, start_col_offset = tok.start
         if (signed_number := self.signed_number()) and (
             self.negative_lookahead(
-                self._tmp_88,
+                self._tmp_89,
             )
         ):
             signed_number = Codon.unwrap(signed_number)
@@ -2941,7 +2960,7 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.BoolExpr(
-                value=True,
+                True,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -2952,7 +2971,7 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.BoolExpr(
-                value=False,
+                False,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -3132,7 +3151,7 @@ class CodonParser(Parser):
             and (name := self.name())
             and (
                 self.negative_lookahead(
-                    self._tmp_89,
+                    self._tmp_90,
                 )
             )
         ):
@@ -3165,7 +3184,7 @@ class CodonParser(Parser):
         mark = self._mark()
         if (attr := self.attr()) and (
             self.negative_lookahead(
-                self._tmp_90,
+                self._tmp_91,
             )
         ):
             attr = Codon.unwrap(attr)
@@ -3295,7 +3314,7 @@ class CodonParser(Parser):
     def maybe_sequence_pattern(self) -> Optional[List[ast.Expr]]:
         # maybe_sequence_pattern: ','.maybe_star_pattern+ ','?
         mark = self._mark()
-        if (patterns := self._gather_91()) and (self.expect_literal(","),):
+        if (patterns := self._gather_92()) and (self.expect_literal(","),):
             patterns = Codon.unwrap(patterns)
             return patterns
         self._reset(mark)
@@ -3463,17 +3482,17 @@ class CodonParser(Parser):
     def items_pattern(self) -> Optional[List[Tuple[ast.Expr, ast.Expr]]]:
         # items_pattern: ','.key_value_pattern+
         mark = self._mark()
-        if _gather_93 := self._gather_93():
-            _gather_93 = Codon.unwrap(_gather_93)
-            return _gather_93
+        if _gather_94 := self._gather_94():
+            _gather_94 = Codon.unwrap(_gather_94)
+            return _gather_94
         self._reset(mark)
-        _gather_93 = None
+        _gather_94 = None
         return None
 
     def key_value_pattern(self) -> Optional[Tuple[ast.Expr, ast.Expr]]:
         # key_value_pattern: (literal_expr | attr) ':' pattern
         mark = self._mark()
-        if (key := self._tmp_95()) and (self.expect_literal(":")) and (pattern := self.pattern()):
+        if (key := self._tmp_96()) and (self.expect_literal(":")) and (pattern := self.pattern()):
             key = Codon.unwrap(key)
             pattern = Codon.unwrap(pattern)
             return (key, pattern)
@@ -3614,7 +3633,7 @@ class CodonParser(Parser):
     def positional_patterns(self) -> Optional[List[ast.Expr]]:
         # positional_patterns: ','.pattern+
         mark = self._mark()
-        if args := self._gather_96():
+        if args := self._gather_97():
             args = Codon.unwrap(args)
             return args
         self._reset(mark)
@@ -3624,11 +3643,11 @@ class CodonParser(Parser):
     def keyword_patterns(self) -> Optional[List[Tuple[str, ast.Expr]]]:
         # keyword_patterns: ','.keyword_pattern+
         mark = self._mark()
-        if _gather_98 := self._gather_98():
-            _gather_98 = Codon.unwrap(_gather_98)
-            return _gather_98
+        if _gather_99 := self._gather_99():
+            _gather_99 = Codon.unwrap(_gather_99)
+            return _gather_99
         self._reset(mark)
-        _gather_98 = None
+        _gather_99 = None
         return None
 
     def keyword_pattern(self) -> Optional[Tuple[str, ast.Expr]]:
@@ -3713,7 +3732,7 @@ class CodonParser(Parser):
     def type_param_seq(self) -> Optional[List[ast.Param]]:
         # type_param_seq: ','.type_param+ ','?
         mark = self._mark()
-        if (a := self._gather_100()) and (self.expect_literal(","),):
+        if (a := self._gather_101()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -3766,7 +3785,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (a := self.expression()) and (b := self._loop1_102()) and (self.expect_literal(","),):
+        if (a := self.expression()) and (b := self._loop1_103()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             tok = self._tokenizer.get_last_non_whitespace_token()
@@ -3878,7 +3897,7 @@ class CodonParser(Parser):
         start_lineno, start_col_offset = tok.start
         if (
             (a := self.star_expression())
-            and (b := self._loop1_103())
+            and (b := self._loop1_104())
             and (self.expect_literal(","),)
         ):
             a = Codon.unwrap(a)
@@ -3944,7 +3963,7 @@ class CodonParser(Parser):
     def star_named_expressions(self) -> Optional[List[ast.Expr]]:
         # star_named_expressions: ','.star_named_expression+ ','?
         mark = self._mark()
-        if (a := self._gather_104()) and (self.expect_literal(","),):
+        if (a := self._gather_105()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -4037,7 +4056,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (a := self.disjunction()) and (b := self._loop1_106()):
+        if (a := self.disjunction()) and (b := self._loop1_107()):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             tok = self._tokenizer.get_last_non_whitespace_token()
@@ -4077,7 +4096,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (a := self.conjunction()) and (b := self._loop1_107()):
+        if (a := self.conjunction()) and (b := self._loop1_108()):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             tok = self._tokenizer.get_last_non_whitespace_token()
@@ -4106,7 +4125,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (a := self.inversion()) and (b := self._loop1_108()):
+        if (a := self.inversion()) and (b := self._loop1_109()):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             tok = self._tokenizer.get_last_non_whitespace_token()
@@ -4161,7 +4180,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (a := self.bitwise_or()) and (b := self._loop1_109()):
+        if (a := self.bitwise_or()) and (b := self._loop1_110()):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             tok = self._tokenizer.get_last_non_whitespace_token()
@@ -4859,7 +4878,7 @@ class CodonParser(Parser):
             return a
         self._reset(mark)
         a = None
-        if (a := self._gather_110()) and (self.expect_literal(","),):
+        if (a := self._gather_111()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -4883,7 +4902,7 @@ class CodonParser(Parser):
             (a := self.expression(),)
             and (self.expect_literal(":"))
             and (b := self.expression(),)
-            and (c := self._tmp_112(),)
+            and (c := self._tmp_113(),)
         ):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -4929,7 +4948,7 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.BoolExpr(
-                value=True,
+                True,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -4940,7 +4959,7 @@ class CodonParser(Parser):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.BoolExpr(
-                value=False,
+                False,
                 lineno=start_lineno,
                 col_offset=start_col_offset,
                 end_lineno=end_lineno,
@@ -4959,7 +4978,7 @@ class CodonParser(Parser):
         self._reset(mark)
         if (
             self.positive_lookahead(
-                self._tmp_113,
+                self._tmp_114,
             )
         ) and (strings := self.strings()):
             strings = Codon.unwrap(strings)
@@ -4999,21 +5018,21 @@ class CodonParser(Parser):
             return any_number
         self._reset(mark)
         any_number = None
-        if (self.positive_lookahead(self.expect_literal, "(")) and (_tmp_114 := self._tmp_114()):
-            _tmp_114 = Codon.unwrap(_tmp_114)
-            return _tmp_114
-        self._reset(mark)
-        _tmp_114 = None
-        if (self.positive_lookahead(self.expect_literal, "[")) and (_tmp_115 := self._tmp_115()):
+        if (self.positive_lookahead(self.expect_literal, "(")) and (_tmp_115 := self._tmp_115()):
             _tmp_115 = Codon.unwrap(_tmp_115)
             return _tmp_115
         self._reset(mark)
         _tmp_115 = None
-        if (self.positive_lookahead(self.expect_literal, "{")) and (_tmp_116 := self._tmp_116()):
+        if (self.positive_lookahead(self.expect_literal, "[")) and (_tmp_116 := self._tmp_116()):
             _tmp_116 = Codon.unwrap(_tmp_116)
             return _tmp_116
         self._reset(mark)
         _tmp_116 = None
+        if (self.positive_lookahead(self.expect_literal, "{")) and (_tmp_117 := self._tmp_117()):
+            _tmp_117 = Codon.unwrap(_tmp_117)
+            return _tmp_117
+        self._reset(mark)
+        _tmp_117 = None
         if self.expect_literal("..."):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -5101,8 +5120,8 @@ class CodonParser(Parser):
         start_lineno, start_col_offset = tok.start
         if (
             (a := self.lambda_slash_no_default())
-            and (b := self._loop0_117(),)
-            and (c := self._loop0_118(),)
+            and (b := self._loop0_118(),)
+            and (c := self._loop0_119(),)
             and (d := self.lambda_star_etc(),)
         ):
             a = Codon.unwrap(a)
@@ -5125,7 +5144,7 @@ class CodonParser(Parser):
         d = None
         if (
             (a := self.lambda_slash_with_default())
-            and (b := self._loop0_119(),)
+            and (b := self._loop0_120(),)
             and (c := self.lambda_star_etc(),)
         ):
             a = Codon.unwrap(a)
@@ -5145,8 +5164,8 @@ class CodonParser(Parser):
         b = None
         c = None
         if (
-            (a := self._loop1_120())
-            and (b := self._loop0_121(),)
+            (a := self._loop1_121())
+            and (b := self._loop0_122(),)
             and (c := self.lambda_star_etc(),)
         ):
             a = Codon.unwrap(a)
@@ -5165,7 +5184,7 @@ class CodonParser(Parser):
         a = None
         b = None
         c = None
-        if (a := self._loop1_122()) and (b := self.lambda_star_etc(),):
+        if (a := self._loop1_123()) and (b := self.lambda_star_etc(),):
             a = Codon.unwrap(a)
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -5198,13 +5217,13 @@ class CodonParser(Parser):
     def lambda_slash_no_default(self) -> Optional[List[Tuple[ast.Param, ast.Expr | None]]]:
         # lambda_slash_no_default: lambda_param_no_default+ '/' ',' | lambda_param_no_default+ '/' &':'
         mark = self._mark()
-        if (a := self._loop1_123()) and (self.expect_literal("/")) and (self.expect_literal(",")):
+        if (a := self._loop1_124()) and (self.expect_literal("/")) and (self.expect_literal(",")):
             a = Codon.unwrap(a)
             return [(p, None) for p in a]
         self._reset(mark)
         a = None
         if (
-            (a := self._loop1_124())
+            (a := self._loop1_125())
             and (self.expect_literal("/"))
             and (self.positive_lookahead(self.expect_literal, ":"))
         ):
@@ -5218,8 +5237,8 @@ class CodonParser(Parser):
         # lambda_slash_with_default: lambda_param_no_default* lambda_param_with_default+ '/' ',' | lambda_param_no_default* lambda_param_with_default+ '/' &':'
         mark = self._mark()
         if (
-            (a := self._loop0_125(),)
-            and (b := self._loop1_126())
+            (a := self._loop0_126(),)
+            and (b := self._loop1_127())
             and (self.expect_literal("/"))
             and (self.expect_literal(","))
         ):
@@ -5229,8 +5248,8 @@ class CodonParser(Parser):
         a = None
         b = None
         if (
-            (a := self._loop0_127(),)
-            and (b := self._loop1_128())
+            (a := self._loop0_128(),)
+            and (b := self._loop1_129())
             and (self.expect_literal("/"))
             and (self.positive_lookahead(self.expect_literal, ":"))
         ):
@@ -5259,7 +5278,7 @@ class CodonParser(Parser):
         if (
             (self.expect_literal("*"))
             and (a := self.lambda_param_no_default())
-            and (b := self._loop0_129(),)
+            and (b := self._loop0_130(),)
             and (c := self.lambda_kwds(),)
         ):
             a = Codon.unwrap(a)
@@ -5271,7 +5290,7 @@ class CodonParser(Parser):
         if (
             (self.expect_literal("*"))
             and (self.expect_literal(","))
-            and (b := self._loop1_130())
+            and (b := self._loop1_131())
             and (c := self.lambda_kwds(),)
         ):
             b = Codon.unwrap(b)
@@ -5410,7 +5429,7 @@ class CodonParser(Parser):
         start_lineno, start_col_offset = tok.start
         if (
             (left := self.expect_literal("{"))
-            and (a := self._tmp_131())
+            and (a := self._tmp_132())
             and (debug_expr := self.expect_literal("="),)
             and (conversion := self.fstring_conversion(),)
             and (format := self.fstring_full_format_spec(),)
@@ -5457,23 +5476,25 @@ class CodonParser(Parser):
     def fstring_full_format_spec(self) -> Optional[List]:
         # fstring_full_format_spec: ':' fstring_format_char*
         mark = self._mark()
-        if (self.expect_literal(":")) and (spec := self._loop0_132(),):
+        if (self.expect_literal(":")) and (spec := self._loop0_133(),):
             return spec
         self._reset(mark)
         spec = None
         return None
 
-    def fstring_format_char(self):
+    def fstring_format_char(self) -> Optional:
         # fstring_format_char: fstring_replacement_field | FSTRING_MIDDLE
         mark = self._mark()
-        if field := self.fstring_replacement_field():
-            return field
+        if fstring_replacement_field := self.fstring_replacement_field():
+            fstring_replacement_field = Codon.unwrap(fstring_replacement_field)
+            return fstring_replacement_field
         self._reset(mark)
-        if a := self.fstring_middle():
-            a = Codon.unwrap(a)
-            return a
+        fstring_replacement_field = None
+        if fstring_middle := self.fstring_middle():
+            fstring_middle = Codon.unwrap(fstring_middle)
+            return fstring_middle
         self._reset(mark)
-        a = None
+        fstring_middle = None
         return None
 
     @memoize
@@ -5482,7 +5503,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if a := self._loop1_136():
+        if a := self._loop1_134():
             a = Codon.unwrap(a)
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -5552,7 +5573,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (self.expect_literal("(")) and (a := self._tmp_137(),) and (self.expect_literal(")")):
+        if (self.expect_literal("(")) and (a := self._tmp_135(),) and (self.expect_literal(")")):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.TupleExpr(
@@ -5624,7 +5645,7 @@ class CodonParser(Parser):
     def double_starred_kvpairs(self) -> Optional[List[Tuple[ast.Expr | None, ast.Expr]]]:
         # double_starred_kvpairs: ','.double_starred_kvpair+ ','?
         mark = self._mark()
-        if (a := self._gather_138()) and (self.expect_literal(","),):
+        if (a := self._gather_136()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -5658,17 +5679,17 @@ class CodonParser(Parser):
         b = None
         return None
 
-    def for_if_clauses(self) -> Optional[List[Comprehension]]:
+    def for_if_clauses(self) -> Optional[List[ast.GeneratorExpr._Comprehension]]:
         # for_if_clauses: for_if_clause+
         mark = self._mark()
-        if a := self._loop1_140():
+        if a := self._loop1_138():
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
         a = None
         return None
 
-    def for_if_clause(self) -> Optional[Comprehension]:
+    def for_if_clause(self) -> Optional[ast.GeneratorExpr._Comprehension]:
         # for_if_clause: 'async' 'for' star_targets 'in' ~ disjunction (('if' disjunction))* | 'for' star_targets 'in' ~ disjunction (('if' disjunction))* | invalid_for_target
         mark = self._mark()
         cut = False
@@ -5679,11 +5700,11 @@ class CodonParser(Parser):
             and (self.expect_literal("in"))
             and (cut := True)
             and (b := self.disjunction())
-            and (c := self._loop0_141(),)
+            and (c := self._loop0_139(),)
         ):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
-            return Comprehension(target=a, iter=b, ifs=c, is_async=True)
+            return ast.GeneratorExpr._Comprehension(target=a, iter=b, ifs=c, is_async=True)
         self._reset(mark)
         if cut:
             return None
@@ -5697,11 +5718,11 @@ class CodonParser(Parser):
             and (self.expect_literal("in"))
             and (cut := True)
             and (b := self.disjunction())
-            and (c := self._loop0_142(),)
+            and (c := self._loop0_140(),)
         ):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
-            return Comprehension(target=a, iter=b, ifs=c, is_async=False)
+            return ast.GeneratorExpr._Comprehension(target=a, iter=b, ifs=c, is_async=False)
         self._reset(mark)
         if cut:
             return None
@@ -5784,7 +5805,7 @@ class CodonParser(Parser):
         start_lineno, start_col_offset = tok.start
         if (
             (self.expect_literal("("))
-            and (a := self._tmp_143())
+            and (a := self._tmp_141())
             and (b := self.for_if_clauses())
             and (self.expect_literal(")"))
         ):
@@ -5881,7 +5902,7 @@ class CodonParser(Parser):
     def args(self) -> Optional[Tuple[List[ast.Expr], List[ast.CallExpr.Arg]]]:
         # args: ','.call_argument+
         mark = self._mark()
-        if a := self._gather_144():
+        if a := self._gather_142():
             a = Codon.unwrap(a)
             return (a, [])
         self._reset(mark)
@@ -5953,23 +5974,23 @@ class CodonParser(Parser):
     def kwargs(self) -> Optional[List[object]]:
         # kwargs: ','.kwarg_or_starred+ ',' ','.kwarg_or_double_starred+ | ','.kwarg_or_starred+ | ','.kwarg_or_double_starred+
         mark = self._mark()
-        if (a := self._gather_146()) and (self.expect_literal(",")) and (b := self._gather_148()):
+        if (a := self._gather_144()) and (self.expect_literal(",")) and (b := self._gather_146()):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             return a + b
         self._reset(mark)
         a = None
         b = None
+        if _gather_148 := self._gather_148():
+            _gather_148 = Codon.unwrap(_gather_148)
+            return _gather_148
+        self._reset(mark)
+        _gather_148 = None
         if _gather_150 := self._gather_150():
             _gather_150 = Codon.unwrap(_gather_150)
             return _gather_150
         self._reset(mark)
         _gather_150 = None
-        if _gather_152 := self._gather_152():
-            _gather_152 = Codon.unwrap(_gather_152)
-            return _gather_152
-        self._reset(mark)
-        _gather_152 = None
         return None
 
     def starred_expression(self) -> Optional[ast.Expr]:
@@ -6085,7 +6106,7 @@ class CodonParser(Parser):
             return a
         self._reset(mark)
         a = None
-        if (a := self.star_target()) and (b := self._loop0_154(),) and (self.expect_literal(","),):
+        if (a := self.star_target()) and (b := self._loop0_152(),) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -6104,7 +6125,7 @@ class CodonParser(Parser):
     def star_targets_list_seq(self) -> Optional[List[ast.Expr]]:
         # star_targets_list_seq: ','.star_target+ ','?
         mark = self._mark()
-        if (a := self._gather_155()) and (self.expect_literal(","),):
+        if (a := self._gather_153()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -6114,7 +6135,7 @@ class CodonParser(Parser):
     def star_targets_tuple_seq(self) -> Optional[List[ast.Expr]]:
         # star_targets_tuple_seq: star_target ((',' star_target))+ ','? | star_target ','
         mark = self._mark()
-        if (a := self.star_target()) and (b := self._loop1_157()) and (self.expect_literal(","),):
+        if (a := self.star_target()) and (b := self._loop1_155()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             return [a] + b
@@ -6134,7 +6155,7 @@ class CodonParser(Parser):
         mark = self._mark()
         tok = self._tokenizer.peek()
         start_lineno, start_col_offset = tok.start
-        if (self.expect_literal("*")) and (a := self._tmp_158()):
+        if (self.expect_literal("*")) and (a := self._tmp_156()):
             a = Codon.unwrap(a)
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
@@ -6540,7 +6561,7 @@ class CodonParser(Parser):
     def del_targets(self) -> Optional[List[ast.Expr]]:
         # del_targets: ','.del_target+ ','?
         mark = self._mark()
-        if (a := self._gather_159()) and (self.expect_literal(","),):
+        if (a := self._gather_157()) and (self.expect_literal(","),):
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -6634,7 +6655,11 @@ class CodonParser(Parser):
             return a
         self._reset(mark)
         a = None
-        if (self.expect_literal("(")) and (a := self.del_targets(),) and (self.expect_literal(")")):
+        if (
+            (self.expect_literal("("))
+            and (a := self.del_targets(),)
+            and (self.expect_literal(")"))
+        ):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.TupleExpr(
@@ -6646,7 +6671,11 @@ class CodonParser(Parser):
             )
         self._reset(mark)
         a = None
-        if (self.expect_literal("[")) and (a := self.del_targets(),) and (self.expect_literal("]")):
+        if (
+            (self.expect_literal("["))
+            and (a := self.del_targets(),)
+            and (self.expect_literal("]"))
+        ):
             tok = self._tokenizer.get_last_non_whitespace_token()
             end_lineno, end_col_offset = tok.end
             return ast.ListExpr(
@@ -6663,7 +6692,7 @@ class CodonParser(Parser):
     def invalid_arguments(self) -> None:
         # invalid_arguments: ((','.(starred_expression | (assignment_expression | expression !':=') !'=')+ ',' kwargs) | kwargs) ',' ','.(starred_expression !'=')+ | expression for_if_clauses ',' [args | expression for_if_clauses] | NAME '=' expression for_if_clauses | [(args ',')] NAME '=' &(',' | ')') | args for_if_clauses | args ',' expression for_if_clauses | args ',' args
         mark = self._mark()
-        if (self._tmp_161()) and (a := self.expect_literal(",")) and (self._gather_162()):
+        if (self._tmp_159()) and (a := self.expect_literal(",")) and (self._gather_160()):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_starting_from(
                 "iterable argument unpacking follows keyword argument unpacking",
@@ -6675,7 +6704,7 @@ class CodonParser(Parser):
             (a := self.expression())
             and (b := self.for_if_clauses())
             and (self.expect_literal(","))
-            and (self._tmp_164(),)
+            and (self._tmp_162(),)
         ):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
@@ -6702,12 +6731,12 @@ class CodonParser(Parser):
         a = None
         b = None
         if (
-            (self._tmp_165(),)
+            (self._tmp_163(),)
             and (a := self.name())
             and (b := self.expect_literal("="))
             and (
                 self.positive_lookahead(
-                    self._tmp_166,
+                    self._tmp_164,
                 )
             )
         ):
@@ -6764,7 +6793,7 @@ class CodonParser(Parser):
     def invalid_kwarg(self) -> None:
         # invalid_kwarg: ('True' | 'False' | 'None') '=' | NAME '=' expression for_if_clauses | !(NAME '=') expression '=' | '**' expression '=' expression
         mark = self._mark()
-        if (a := self._tmp_167()) and (b := self.expect_literal("=")):
+        if (a := self._tmp_165()) and (b := self.expect_literal("=")):
             a = Codon.unwrap(a)
             b = Codon.unwrap(b)
             return self.raise_syntax_error_known_range(f"cannot assign to {a.string}", a, b)
@@ -6788,7 +6817,7 @@ class CodonParser(Parser):
         if (
             (
                 self.negative_lookahead(
-                    self._tmp_168,
+                    self._tmp_166,
                 )
             )
             and (a := self.expression())
@@ -6898,7 +6927,7 @@ class CodonParser(Parser):
         if (
             (
                 self.negative_lookahead(
-                    self._tmp_169,
+                    self._tmp_167,
                 )
             )
             and (a := self.pipe())
@@ -6922,7 +6951,7 @@ class CodonParser(Parser):
             and (b := self.disjunction())
             and (
                 self.negative_lookahead(
-                    self._tmp_170,
+                    self._tmp_168,
                 )
             )
         ):
@@ -6940,7 +6969,7 @@ class CodonParser(Parser):
             and (b := self.expect_literal(":"))
             and (
                 self.positive_lookahead(
-                    self._tmp_171,
+                    self._tmp_169,
                 )
             )
         ):
@@ -6971,7 +7000,7 @@ class CodonParser(Parser):
             and (b := self.bitwise_or())
             and (
                 self.negative_lookahead(
-                    self._tmp_172,
+                    self._tmp_170,
                 )
             )
         ):
@@ -6990,7 +7019,7 @@ class CodonParser(Parser):
         if (
             (
                 self.negative_lookahead(
-                    self._tmp_173,
+                    self._tmp_171,
                 )
             )
             and (a := self.bitwise_or())
@@ -6998,7 +7027,7 @@ class CodonParser(Parser):
             and (self.bitwise_or())
             and (
                 self.negative_lookahead(
-                    self._tmp_174,
+                    self._tmp_172,
                 )
             )
         ):
@@ -7033,7 +7062,7 @@ class CodonParser(Parser):
         if (
             (a := self.star_named_expression())
             and (self.expect_literal(","))
-            and (self._loop0_175(),)
+            and (self._loop0_173(),)
             and (self.expect_literal(":"))
             and (self.expression())
         ):
@@ -7048,19 +7077,19 @@ class CodonParser(Parser):
             return self.raise_syntax_error_known_location("illegal target for annotation", a)
         self._reset(mark)
         a = None
-        if (self._loop0_176(),) and (a := self.star_expressions()) and (self.expect_literal("=")):
+        if (self._loop0_174(),) and (a := self.star_expressions()) and (self.expect_literal("=")):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_invalid_target(Target.STAR_TARGETS, a)
         self._reset(mark)
         a = None
-        if (self._loop0_177(),) and (a := self.yield_expr()) and (self.expect_literal("=")):
+        if (self._loop0_175(),) and (a := self.yield_expr()) and (self.expect_literal("=")):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location(
                 "assignment to yield expression not possible", a
             )
         self._reset(mark)
         a = None
-        if (a := self.star_expressions()) and (self.augassign()) and (self._tmp_178()):
+        if (a := self.star_expressions()) and (self.augassign()) and (self._tmp_176()):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location(
                 f"'{self.get_expr_name(a)}' is an illegal expression for augmented assignment", a
@@ -7117,7 +7146,7 @@ class CodonParser(Parser):
     def invalid_comprehension(self) -> None:
         # invalid_comprehension: ('[' | '(' | '{') starred_expression for_if_clauses | ('[' | '{') star_named_expression ',' star_named_expressions for_if_clauses | ('[' | '{') star_named_expression ',' for_if_clauses
         mark = self._mark()
-        if (self._tmp_179()) and (a := self.starred_expression()) and (self.for_if_clauses()):
+        if (self._tmp_177()) and (a := self.starred_expression()) and (self.for_if_clauses()):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location(
                 "iterable unpacking cannot be used in comprehension", a
@@ -7125,7 +7154,7 @@ class CodonParser(Parser):
         self._reset(mark)
         a = None
         if (
-            (self._tmp_180())
+            (self._tmp_178())
             and (a := self.star_named_expression())
             and (self.expect_literal(","))
             and (b := self.star_named_expressions())
@@ -7140,7 +7169,7 @@ class CodonParser(Parser):
         a = None
         b = None
         if (
-            (self._tmp_181())
+            (self._tmp_179())
             and (a := self.star_named_expression())
             and (b := self.expect_literal(","))
             and (self.for_if_clauses())
@@ -7178,10 +7207,12 @@ class CodonParser(Parser):
         mark = self._mark()
         if (a := self.expect_literal("/")) and (self.expect_literal(",")):
             a = Codon.unwrap(a)
-            return self.raise_syntax_error_known_location("at least one argument must precede /", a)
+            return self.raise_syntax_error_known_location(
+                "at least one argument must precede /", a
+            )
         self._reset(mark)
         a = None
-        if (self._tmp_182()) and (self._loop0_183(),) and (a := self.expect_literal("/")):
+        if (self._tmp_180()) and (self._loop0_181(),) and (a := self.expect_literal("/")):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("/ may appear only once", a)
         self._reset(mark)
@@ -7189,7 +7220,7 @@ class CodonParser(Parser):
         if (
             self.call_invalid_rules
             and (self.slash_no_default(),)
-            and (self._loop0_184(),)
+            and (self._loop0_182(),)
             and (self.invalid_parameters_helper())
             and (a := self.param_no_default())
         ):
@@ -7200,9 +7231,9 @@ class CodonParser(Parser):
         self._reset(mark)
         a = None
         if (
-            (self._loop0_185(),)
+            (self._loop0_183(),)
             and (a := self.expect_literal("("))
-            and (self._loop1_186())
+            and (self._loop1_184())
             and (self.expect_literal(","),)
             and (b := self.expect_literal(")"))
         ):
@@ -7215,18 +7246,18 @@ class CodonParser(Parser):
         a = None
         b = None
         if (
-            (self._tmp_187(),)
-            and (self._loop0_188(),)
+            (self._tmp_185(),)
+            and (self._loop0_186(),)
             and (self.expect_literal("*"))
-            and (self._tmp_189())
-            and (self._loop0_190(),)
+            and (self._tmp_187())
+            and (self._loop0_188(),)
             and (a := self.expect_literal("/"))
         ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("/ must be ahead of *", a)
         self._reset(mark)
         a = None
-        if (self._loop1_191()) and (self.expect_literal("/")) and (a := self.expect_literal("*")):
+        if (self._loop1_189()) and (self.expect_literal("/")) and (a := self.expect_literal("*")):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("expected comma between / and *", a)
         self._reset(mark)
@@ -7238,7 +7269,7 @@ class CodonParser(Parser):
         mark = self._mark()
         if (a := self.expect_literal("=")) and (
             self.positive_lookahead(
-                self._tmp_192,
+                self._tmp_190,
             )
         ):
             a = Codon.unwrap(a)
@@ -7250,7 +7281,7 @@ class CodonParser(Parser):
     def invalid_star_etc(self) -> None:
         # invalid_star_etc: '*' (')' | (',' (')' | '**'))) | '*' param '=' | '*' (param_no_default | ',') param_maybe_default* '*' (param_no_default | ',')
         mark = self._mark()
-        if (a := self.expect_literal("*")) and (self._tmp_193()):
+        if (a := self.expect_literal("*")) and (self._tmp_191()):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("named arguments must follow bare *", a)
         self._reset(mark)
@@ -7264,10 +7295,10 @@ class CodonParser(Parser):
         a = None
         if (
             (self.expect_literal("*"))
-            and (self._tmp_194())
-            and (self._loop0_195(),)
+            and (self._tmp_192())
+            and (self._loop0_193(),)
             and (a := self.expect_literal("*"))
-            and (self._tmp_196())
+            and (self._tmp_194())
         ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("* argument may appear only once", a)
@@ -7309,7 +7340,7 @@ class CodonParser(Parser):
             (self.expect_literal("**"))
             and (self.param())
             and (self.expect_literal(","))
-            and (a := self._tmp_197())
+            and (a := self._tmp_195())
         ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location(
@@ -7327,7 +7358,7 @@ class CodonParser(Parser):
             return a
         self._reset(mark)
         a = None
-        if a := self._loop1_198():
+        if a := self._loop1_196():
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -7339,10 +7370,12 @@ class CodonParser(Parser):
         mark = self._mark()
         if (a := self.expect_literal("/")) and (self.expect_literal(",")):
             a = Codon.unwrap(a)
-            return self.raise_syntax_error_known_location("at least one argument must precede /", a)
+            return self.raise_syntax_error_known_location(
+                "at least one argument must precede /", a
+            )
         self._reset(mark)
         a = None
-        if (self._tmp_199()) and (self._loop0_200(),) and (a := self.expect_literal("/")):
+        if (self._tmp_197()) and (self._loop0_198(),) and (a := self.expect_literal("/")):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("/ may appear only once", a)
         self._reset(mark)
@@ -7350,7 +7383,7 @@ class CodonParser(Parser):
         if (
             self.call_invalid_rules
             and (self.lambda_slash_no_default(),)
-            and (self._loop0_201(),)
+            and (self._loop0_199(),)
             and (self.invalid_lambda_parameters_helper())
             and (a := self.lambda_param_no_default())
         ):
@@ -7361,9 +7394,9 @@ class CodonParser(Parser):
         self._reset(mark)
         a = None
         if (
-            (self._loop0_202(),)
+            (self._loop0_200(),)
             and (a := self.expect_literal("("))
-            and (self._gather_203())
+            and (self._gather_201())
             and (self.expect_literal(","),)
             and (b := self.expect_literal(")"))
         ):
@@ -7376,18 +7409,18 @@ class CodonParser(Parser):
         a = None
         b = None
         if (
-            (self._tmp_205(),)
-            and (self._loop0_206(),)
+            (self._tmp_203(),)
+            and (self._loop0_204(),)
             and (self.expect_literal("*"))
-            and (self._tmp_207())
-            and (self._loop0_208(),)
+            and (self._tmp_205())
+            and (self._loop0_206(),)
             and (a := self.expect_literal("/"))
         ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("/ must be ahead of *", a)
         self._reset(mark)
         a = None
-        if (self._loop1_209()) and (self.expect_literal("/")) and (a := self.expect_literal("*")):
+        if (self._loop1_207()) and (self.expect_literal("/")) and (a := self.expect_literal("*")):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("expected comma between / and *", a)
         self._reset(mark)
@@ -7402,7 +7435,7 @@ class CodonParser(Parser):
             return a
         self._reset(mark)
         a = None
-        if a := self._loop1_210():
+        if a := self._loop1_208():
             a = Codon.unwrap(a)
             return a
         self._reset(mark)
@@ -7412,10 +7445,14 @@ class CodonParser(Parser):
     def invalid_lambda_star_etc(self) -> None:
         # invalid_lambda_star_etc: '*' (':' | ',' (':' | '**')) | '*' lambda_param '=' | '*' (lambda_param_no_default | ',') lambda_param_maybe_default* '*' (lambda_param_no_default | ',')
         mark = self._mark()
-        if (self.expect_literal("*")) and (self._tmp_211()):
+        if (self.expect_literal("*")) and (self._tmp_209()):
             return self.raise_syntax_error("named arguments must follow bare *")
         self._reset(mark)
-        if (self.expect_literal("*")) and (self.lambda_param()) and (a := self.expect_literal("=")):
+        if (
+            (self.expect_literal("*"))
+            and (self.lambda_param())
+            and (a := self.expect_literal("="))
+        ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location(
                 "var-positional argument cannot have default value", a
@@ -7424,10 +7461,10 @@ class CodonParser(Parser):
         a = None
         if (
             (self.expect_literal("*"))
-            and (self._tmp_212())
-            and (self._loop0_213(),)
+            and (self._tmp_210())
+            and (self._loop0_211(),)
             and (a := self.expect_literal("*"))
-            and (self._tmp_214())
+            and (self._tmp_212())
         ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location("* argument may appear only once", a)
@@ -7465,7 +7502,7 @@ class CodonParser(Parser):
             (self.expect_literal("**"))
             and (self.lambda_param())
             and (self.expect_literal(","))
-            and (a := self._tmp_215())
+            and (a := self._tmp_213())
         ):
             a = Codon.unwrap(a)
             return self.raise_syntax_error_known_location(
@@ -7484,7 +7521,7 @@ class CodonParser(Parser):
             and (a := self.expression())
             and (
                 self.positive_lookahead(
-                    self._tmp_216,
+                    self._tmp_214,
                 )
             )
         ):
@@ -7539,7 +7576,7 @@ class CodonParser(Parser):
         mark = self._mark()
         if (
             (a := self.expect_literal("import"))
-            and (self._gather_217())
+            and (self._gather_215())
             and (self.expect_literal("from"))
             and (self.dotted_name())
         ):
@@ -7571,23 +7608,23 @@ class CodonParser(Parser):
         if (
             (self.expect_literal("async"),)
             and (self.expect_literal("with"))
-            and (self._gather_219())
+            and (self._gather_217())
             and (self.expect_forced(self.expect_literal(":"), "':'"))
         ):
-            return  # pragma: no cover
+            return None  # pragma: no cover
         self._reset(mark)
         if (
             (self.expect_literal("async"),)
             and (self.expect_literal("with"))
             and (self.expect_literal("("))
-            and (self._gather_221())
+            and (self._gather_219())
             and (self.expect_literal(","),)
             and (self.expect_literal(")"))
             and (self.expect_forced(self.expect_literal(":"), "':'"))
         ):
-            return  # pragma: no cover
+            return None  # pragma: no cover
         self._reset(mark)
-        return
+        return None
 
     def invalid_with_stmt_indent(self) -> None:
         # invalid_with_stmt_indent: 'async'? 'with' ','.(expression ['as' star_target])+ ':' NEWLINE !INDENT | 'async'? 'with' '(' ','.(expressions ['as' star_target])+ ','? ')' ':' NEWLINE !INDENT
@@ -7595,7 +7632,7 @@ class CodonParser(Parser):
         if (
             (self.expect_literal("async"),)
             and (a := self.expect_literal("with"))
-            and (self._gather_223())
+            and (self._gather_221())
             and (self.expect_literal(":"))
             and (self.expect_type(tokenize.Tokens.NEWLINE))
             and (self.negative_lookahead(self.expect_type, tokenize.Tokens.INDENT))
@@ -7610,7 +7647,7 @@ class CodonParser(Parser):
             (self.expect_literal("async"),)
             and (a := self.expect_literal("with"))
             and (self.expect_literal("("))
-            and (self._gather_225())
+            and (self._gather_223())
             and (self.expect_literal(","),)
             and (self.expect_literal(")"))
             and (self.expect_literal(":"))
@@ -7646,7 +7683,7 @@ class CodonParser(Parser):
             and (self.block())
             and (
                 self.negative_lookahead(
-                    self._tmp_227,
+                    self._tmp_225,
                 )
             )
         ):
@@ -7655,12 +7692,12 @@ class CodonParser(Parser):
         if (
             (self.expect_literal("try"))
             and (self.expect_literal(":"))
-            and (self._loop0_228(),)
-            and (self._loop1_229())
+            and (self._loop0_226(),)
+            and (self._loop1_227())
             and (a := self.expect_literal("except"))
             and (b := self.expect_literal("*"))
             and (self.expression())
-            and (self._tmp_230(),)
+            and (self._tmp_228(),)
             and (self.expect_literal(":"))
         ):
             a = Codon.unwrap(a)
@@ -7675,7 +7712,7 @@ class CodonParser(Parser):
             (self.expect_literal("try"))
             and (self.expect_forced(self.expect_literal(":"), "':'"))
             and (self.block())
-            and (self._loop1_231())
+            and (self._loop1_229())
             and (self.else_block(),)
             and (self.finally_block(),)
         ):
@@ -7684,10 +7721,10 @@ class CodonParser(Parser):
         if (
             (self.expect_literal("try"))
             and (self.expect_literal(":"))
-            and (self._loop0_232(),)
-            and (self._loop1_233())
+            and (self._loop0_230(),)
+            and (self._loop1_231())
             and (a := self.expect_literal("except"))
-            and (self._tmp_234(),)
+            and (self._tmp_232(),)
             and (self.expect_literal(":"))
         ):
             a = Codon.unwrap(a)
@@ -7707,7 +7744,7 @@ class CodonParser(Parser):
             and (a := self.expression())
             and (self.expect_literal(","))
             and (self.expressions())
-            and (self._tmp_235(),)
+            and (self._tmp_233(),)
             and (self.expect_literal(":"))
         ):
             a = Codon.unwrap(a)
@@ -7720,7 +7757,7 @@ class CodonParser(Parser):
             (self.expect_literal("except"))
             and (self.expect_literal("*"),)
             and (self.expression())
-            and (self._tmp_236(),)
+            and (self._tmp_234(),)
             and (self.expect_type(tokenize.Tokens.NEWLINE))
         ):
             return self.raise_syntax_error("expected ':'")
@@ -7732,7 +7769,7 @@ class CodonParser(Parser):
         ):
             return self.raise_syntax_error("expected ':'")
         self._reset(mark)
-        if (self.expect_literal("except")) and (self.expect_literal("*")) and (self._tmp_237()):
+        if (self.expect_literal("except")) and (self.expect_literal("*")) and (self._tmp_235()):
             return self.raise_syntax_error("expected one or more exception types")
         self._reset(mark)
         return None
@@ -7760,7 +7797,7 @@ class CodonParser(Parser):
         if (
             (a := self.expect_literal("except"))
             and (self.expression())
-            and (self._tmp_238(),)
+            and (self._tmp_236(),)
             and (self.expect_literal(":"))
             and (self.expect_type(tokenize.Tokens.NEWLINE))
             and (self.negative_lookahead(self.expect_type, tokenize.Tokens.INDENT))
@@ -7792,7 +7829,7 @@ class CodonParser(Parser):
             (a := self.expect_literal("except"))
             and (self.expect_literal("*"))
             and (self.expression())
-            and (self._tmp_239(),)
+            and (self._tmp_237(),)
             and (self.expect_literal(":"))
             and (self.expect_type(tokenize.Tokens.NEWLINE))
             and (self.negative_lookahead(self.expect_type, tokenize.Tokens.INDENT))
@@ -7902,7 +7939,7 @@ class CodonParser(Parser):
         # invalid_class_argument_pattern: [positional_patterns ','] keyword_patterns ',' positional_patterns
         mark = self._mark()
         if (
-            (self._tmp_240(),)
+            (self._tmp_238(),)
             and (self.keyword_patterns())
             and (self.expect_literal(","))
             and (a := self.positional_patterns())
@@ -8049,7 +8086,7 @@ class CodonParser(Parser):
             and (self.expect_literal("("))
             and (self.params(),)
             and (self.expect_literal(")"))
-            and (self._tmp_241(),)
+            and (self._tmp_239(),)
             and (self.expect_literal(":"))
             and (self.expect_type(tokenize.Tokens.NEWLINE))
             and (self.negative_lookahead(self.expect_type, tokenize.Tokens.INDENT))
@@ -8069,7 +8106,7 @@ class CodonParser(Parser):
             (self.expect_literal("class"))
             and (self.name())
             and (self.type_params(),)
-            and (self._tmp_242(),)
+            and (self._tmp_240(),)
             and (self.expect_type(tokenize.Tokens.NEWLINE))
         ):
             return self.raise_syntax_error("expected ':'")
@@ -8078,7 +8115,7 @@ class CodonParser(Parser):
             (a := self.expect_literal("class"))
             and (self.name())
             and (self.type_params(),)
-            and (self._tmp_243(),)
+            and (self._tmp_241(),)
             and (self.expect_literal(":"))
             and (self.expect_type(tokenize.Tokens.NEWLINE))
             and (self.negative_lookahead(self.expect_type, tokenize.Tokens.INDENT))
@@ -8096,7 +8133,7 @@ class CodonParser(Parser):
         mark = self._mark()
         if (
             self.call_invalid_rules
-            and (self._gather_244())
+            and (self._gather_242())
             and (self.expect_literal(","))
             and (self.invalid_kvpair())
         ):
@@ -8119,7 +8156,7 @@ class CodonParser(Parser):
             and (a := self.expect_literal(":"))
             and (
                 self.positive_lookahead(
-                    self._tmp_246,
+                    self._tmp_244,
                 )
             )
         ):
@@ -8160,7 +8197,7 @@ class CodonParser(Parser):
             and (a := self.expect_literal(":"))
             and (
                 self.positive_lookahead(
-                    self._tmp_247,
+                    self._tmp_245,
                 )
             )
         ):
@@ -8231,7 +8268,7 @@ class CodonParser(Parser):
         a = None
         if (self.expect_literal("{")) and (
             self.negative_lookahead(
-                self._tmp_248,
+                self._tmp_246,
             )
         ):
             return self.raise_syntax_error_on_next_token(
@@ -8240,10 +8277,10 @@ class CodonParser(Parser):
         self._reset(mark)
         if (
             (self.expect_literal("{"))
-            and (self._tmp_249())
+            and (self._tmp_247())
             and (
                 self.negative_lookahead(
-                    self._tmp_250,
+                    self._tmp_248,
                 )
             )
         ):
@@ -8253,11 +8290,11 @@ class CodonParser(Parser):
         self._reset(mark)
         if (
             (self.expect_literal("{"))
-            and (self._tmp_251())
+            and (self._tmp_249())
             and (self.expect_literal("="))
             and (
                 self.negative_lookahead(
-                    self._tmp_252,
+                    self._tmp_250,
                 )
             )
         ):
@@ -8266,7 +8303,7 @@ class CodonParser(Parser):
         if (
             self.call_invalid_rules
             and (self.expect_literal("{"))
-            and (self._tmp_253())
+            and (self._tmp_251())
             and (self.expect_literal("="),)
             and (self.invalid_conversion_character())
         ):
@@ -8274,12 +8311,12 @@ class CodonParser(Parser):
         self._reset(mark)
         if (
             (self.expect_literal("{"))
-            and (self._tmp_254())
+            and (self._tmp_252())
             and (self.expect_literal("="),)
-            and (self._tmp_255(),)
+            and (self._tmp_253(),)
             and (
                 self.negative_lookahead(
-                    self._tmp_256,
+                    self._tmp_254,
                 )
             )
         ):
@@ -8287,20 +8324,22 @@ class CodonParser(Parser):
         self._reset(mark)
         if (
             (self.expect_literal("{"))
-            and (self._tmp_257())
+            and (self._tmp_255())
             and (self.expect_literal("="),)
-            and (self._tmp_258(),)
+            and (self._tmp_256(),)
             and (self.expect_literal(":"))
-            and (self._loop0_259(),)
+            and (self._loop0_257(),)
             and (self.negative_lookahead(self.expect_literal, "}"))
         ):
-            return self.raise_syntax_error_on_next_token("f-string: expecting '}', or format specs")
+            return self.raise_syntax_error_on_next_token(
+                "f-string: expecting '}', or format specs"
+            )
         self._reset(mark)
         if (
             (self.expect_literal("{"))
-            and (self._tmp_260())
+            and (self._tmp_258())
             and (self.expect_literal("="),)
-            and (self._tmp_261(),)
+            and (self._tmp_259(),)
             and (self.negative_lookahead(self.expect_literal, "}"))
         ):
             return self.raise_syntax_error_on_next_token("f-string: expecting '}'")
@@ -8312,7 +8351,7 @@ class CodonParser(Parser):
         mark = self._mark()
         if (self.expect_literal("!")) and (
             self.positive_lookahead(
-                self._tmp_262,
+                self._tmp_260,
             )
         ):
             return self.raise_syntax_error_on_next_token("f-string: missing conversion character")
@@ -8502,12 +8541,12 @@ class CodonParser(Parser):
         # _loop1_13: (star_targets '=')
         mark = self._mark()
         children = []
-        while _tmp_263_ := self._tmp_263():
-            _tmp_263 = Codon.unwrap(_tmp_263_)
-            children.append(_tmp_263)
+        while _tmp_261_ := self._tmp_261():
+            _tmp_261 = Codon.unwrap(_tmp_261_)
+            children.append(_tmp_261)
             mark = self._mark()
         self._reset(mark)
-        _tmp_263 = None
+        _tmp_261 = None
         return children
 
     def _tmp_14(self) -> Optional:
@@ -8636,24 +8675,24 @@ class CodonParser(Parser):
         # _loop0_24: ('.' | '...')
         mark = self._mark()
         children = []
-        while _tmp_264_ := self._tmp_264():
-            _tmp_264 = Codon.unwrap(_tmp_264_)
-            children.append(_tmp_264)
+        while _tmp_262_ := self._tmp_262():
+            _tmp_262 = Codon.unwrap(_tmp_262_)
+            children.append(_tmp_262)
             mark = self._mark()
         self._reset(mark)
-        _tmp_264 = None
+        _tmp_262 = None
         return children
 
     def _loop1_25(self) -> List:
         # _loop1_25: ('.' | '...')
         mark = self._mark()
         children = []
-        while _tmp_265_ := self._tmp_265():
-            _tmp_265 = Codon.unwrap(_tmp_265_)
-            children.append(_tmp_265)
+        while _tmp_263_ := self._tmp_263():
+            _tmp_263 = Codon.unwrap(_tmp_263_)
+            children.append(_tmp_263)
             mark = self._mark()
         self._reset(mark)
-        _tmp_265 = None
+        _tmp_263 = None
         return children
 
     def _loop0_27(self) -> List:
@@ -8891,13 +8930,13 @@ class CodonParser(Parser):
     def _tmp_46(self) -> Optional:
         # _tmp_46: '@' ("llvm" | "python")
         mark = self._mark()
-        if (literal := self.expect_literal("@")) and (_tmp_266 := self._tmp_266()):
+        if (literal := self.expect_literal("@")) and (_tmp_264 := self._tmp_264()):
             literal = Codon.unwrap(literal)
-            _tmp_266 = Codon.unwrap(_tmp_266)
-            return [literal, _tmp_266]
+            _tmp_264 = Codon.unwrap(_tmp_264)
+            return [literal, _tmp_264]
         self._reset(mark)
         literal = None
-        _tmp_266 = None
+        _tmp_264 = None
         return None
 
     def _tmp_47(self) -> Optional:
@@ -9198,12 +9237,12 @@ class CodonParser(Parser):
         # _loop0_71: ('not' 'break')
         mark = self._mark()
         children = []
-        while _tmp_267_ := self._tmp_267():
-            _tmp_267 = Codon.unwrap(_tmp_267_)
-            children.append(_tmp_267)
+        while _tmp_265_ := self._tmp_265():
+            _tmp_265 = Codon.unwrap(_tmp_265_)
+            children.append(_tmp_265)
             mark = self._mark()
         self._reset(mark)
-        _tmp_267 = None
+        _tmp_265 = None
         return children
 
     def _loop0_73(self) -> List:
@@ -9366,8 +9405,18 @@ class CodonParser(Parser):
         case_block = None
         return children
 
-    def _loop0_86(self) -> List:
-        # _loop0_86: '|' closed_pattern
+    def _tmp_85(self) -> Optional:
+        # _tmp_85: 'as' NAME
+        mark = self._mark()
+        if (self.expect_literal("as")) and (name := self.name()):
+            name = Codon.unwrap(name)
+            return name.string
+        self._reset(mark)
+        name = None
+        return None
+
+    def _loop0_87(self) -> List:
+        # _loop0_87: '|' closed_pattern
         mark = self._mark()
         children = []
         while (self.expect_literal("|")) and (elem_ := self.closed_pattern()):
@@ -9378,31 +9427,16 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_85(self) -> Optional:
-        # _gather_85: closed_pattern _loop0_86
+    def _gather_86(self) -> Optional:
+        # _gather_86: closed_pattern _loop0_87
         mark = self._mark()
-        if (elem := self.closed_pattern()) is not None and (seq := self._loop0_86()) is not None:
+        if (elem := self.closed_pattern()) is not None and (seq := self._loop0_87()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
         self._reset(mark)
         elem = None
         seq = None
-        return None
-
-    def _tmp_87(self) -> Optional:
-        # _tmp_87: '+' | '-'
-        mark = self._mark()
-        if literal := self.expect_literal("+"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("-"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
         return None
 
     def _tmp_88(self) -> Optional:
@@ -9421,19 +9455,14 @@ class CodonParser(Parser):
         return None
 
     def _tmp_89(self) -> Optional:
-        # _tmp_89: '.' | '(' | '='
+        # _tmp_89: '+' | '-'
         mark = self._mark()
-        if literal := self.expect_literal("."):
+        if literal := self.expect_literal("+"):
             literal = Codon.unwrap(literal)
             return literal
         self._reset(mark)
         literal = None
-        if literal := self.expect_literal("("):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("="):
+        if literal := self.expect_literal("-"):
             literal = Codon.unwrap(literal)
             return literal
         self._reset(mark)
@@ -9460,8 +9489,28 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _loop0_92(self) -> List:
-        # _loop0_92: ',' maybe_star_pattern
+    def _tmp_91(self) -> Optional:
+        # _tmp_91: '.' | '(' | '='
+        mark = self._mark()
+        if literal := self.expect_literal("."):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("("):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("="):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
+    def _loop0_93(self) -> List:
+        # _loop0_93: ',' maybe_star_pattern
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.maybe_star_pattern()):
@@ -9472,11 +9521,11 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_91(self) -> Optional:
-        # _gather_91: maybe_star_pattern _loop0_92
+    def _gather_92(self) -> Optional:
+        # _gather_92: maybe_star_pattern _loop0_93
         mark = self._mark()
         if (elem := self.maybe_star_pattern()) is not None and (
-            seq := self._loop0_92()
+            seq := self._loop0_93()
         ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
@@ -9486,8 +9535,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_94(self) -> List:
-        # _loop0_94: ',' key_value_pattern
+    def _loop0_95(self) -> List:
+        # _loop0_95: ',' key_value_pattern
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.key_value_pattern()):
@@ -9498,10 +9547,12 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_93(self) -> Optional:
-        # _gather_93: key_value_pattern _loop0_94
+    def _gather_94(self) -> Optional:
+        # _gather_94: key_value_pattern _loop0_95
         mark = self._mark()
-        if (elem := self.key_value_pattern()) is not None and (seq := self._loop0_94()) is not None:
+        if (elem := self.key_value_pattern()) is not None and (
+            seq := self._loop0_95()
+        ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -9510,8 +9561,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _tmp_95(self) -> Optional:
-        # _tmp_95: literal_expr | attr
+    def _tmp_96(self) -> Optional:
+        # _tmp_96: literal_expr | attr
         mark = self._mark()
         if literal_expr := self.literal_expr():
             literal_expr = Codon.unwrap(literal_expr)
@@ -9525,8 +9576,8 @@ class CodonParser(Parser):
         attr = None
         return None
 
-    def _loop0_97(self) -> List:
-        # _loop0_97: ',' pattern
+    def _loop0_98(self) -> List:
+        # _loop0_98: ',' pattern
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.pattern()):
@@ -9537,10 +9588,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_96(self) -> Optional:
-        # _gather_96: pattern _loop0_97
+    def _gather_97(self) -> Optional:
+        # _gather_97: pattern _loop0_98
         mark = self._mark()
-        if (elem := self.pattern()) is not None and (seq := self._loop0_97()) is not None:
+        if (elem := self.pattern()) is not None and (seq := self._loop0_98()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -9549,8 +9600,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_99(self) -> List:
-        # _loop0_99: ',' keyword_pattern
+    def _loop0_100(self) -> List:
+        # _loop0_100: ',' keyword_pattern
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.keyword_pattern()):
@@ -9561,10 +9612,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_98(self) -> Optional:
-        # _gather_98: keyword_pattern _loop0_99
+    def _gather_99(self) -> Optional:
+        # _gather_99: keyword_pattern _loop0_100
         mark = self._mark()
-        if (elem := self.keyword_pattern()) is not None and (seq := self._loop0_99()) is not None:
+        if (elem := self.keyword_pattern()) is not None and (seq := self._loop0_100()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -9573,8 +9624,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_101(self) -> List:
-        # _loop0_101: ',' type_param
+    def _loop0_102(self) -> List:
+        # _loop0_102: ',' type_param
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.type_param()):
@@ -9585,10 +9636,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_100(self) -> Optional:
-        # _gather_100: type_param _loop0_101
+    def _gather_101(self) -> Optional:
+        # _gather_101: type_param _loop0_102
         mark = self._mark()
-        if (elem := self.type_param()) is not None and (seq := self._loop0_101()) is not None:
+        if (elem := self.type_param()) is not None and (seq := self._loop0_102()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -9597,32 +9648,32 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop1_102(self) -> List:
-        # _loop1_102: (',' expression)
-        mark = self._mark()
-        children = []
-        while _tmp_268_ := self._tmp_268():
-            _tmp_268 = Codon.unwrap(_tmp_268_)
-            children.append(_tmp_268)
-            mark = self._mark()
-        self._reset(mark)
-        _tmp_268 = None
-        return children
-
     def _loop1_103(self) -> List:
-        # _loop1_103: (',' star_expression)
+        # _loop1_103: (',' expression)
         mark = self._mark()
         children = []
-        while _tmp_269_ := self._tmp_269():
-            _tmp_269 = Codon.unwrap(_tmp_269_)
-            children.append(_tmp_269)
+        while _tmp_266_ := self._tmp_266():
+            _tmp_266 = Codon.unwrap(_tmp_266_)
+            children.append(_tmp_266)
             mark = self._mark()
         self._reset(mark)
-        _tmp_269 = None
+        _tmp_266 = None
         return children
 
-    def _loop0_105(self) -> List:
-        # _loop0_105: ',' star_named_expression
+    def _loop1_104(self) -> List:
+        # _loop1_104: (',' star_expression)
+        mark = self._mark()
+        children = []
+        while _tmp_267_ := self._tmp_267():
+            _tmp_267 = Codon.unwrap(_tmp_267_)
+            children.append(_tmp_267)
+            mark = self._mark()
+        self._reset(mark)
+        _tmp_267 = None
+        return children
+
+    def _loop0_106(self) -> List:
+        # _loop0_106: ',' star_named_expression
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.star_named_expression()):
@@ -9633,11 +9684,11 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_104(self) -> Optional:
-        # _gather_104: star_named_expression _loop0_105
+    def _gather_105(self) -> Optional:
+        # _gather_105: star_named_expression _loop0_106
         mark = self._mark()
         if (elem := self.star_named_expression()) is not None and (
-            seq := self._loop0_105()
+            seq := self._loop0_106()
         ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
@@ -9647,8 +9698,32 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop1_106(self) -> List:
-        # _loop1_106: (pipe_operator disjunction)
+    def _loop1_107(self) -> List:
+        # _loop1_107: (pipe_operator disjunction)
+        mark = self._mark()
+        children = []
+        while _tmp_268_ := self._tmp_268():
+            _tmp_268 = Codon.unwrap(_tmp_268_)
+            children.append(_tmp_268)
+            mark = self._mark()
+        self._reset(mark)
+        _tmp_268 = None
+        return children
+
+    def _loop1_108(self) -> List:
+        # _loop1_108: ('or' conjunction)
+        mark = self._mark()
+        children = []
+        while _tmp_269_ := self._tmp_269():
+            _tmp_269 = Codon.unwrap(_tmp_269_)
+            children.append(_tmp_269)
+            mark = self._mark()
+        self._reset(mark)
+        _tmp_269 = None
+        return children
+
+    def _loop1_109(self) -> List:
+        # _loop1_109: ('and' inversion)
         mark = self._mark()
         children = []
         while _tmp_270_ := self._tmp_270():
@@ -9659,32 +9734,8 @@ class CodonParser(Parser):
         _tmp_270 = None
         return children
 
-    def _loop1_107(self) -> List:
-        # _loop1_107: ('or' conjunction)
-        mark = self._mark()
-        children = []
-        while _tmp_271_ := self._tmp_271():
-            _tmp_271 = Codon.unwrap(_tmp_271_)
-            children.append(_tmp_271)
-            mark = self._mark()
-        self._reset(mark)
-        _tmp_271 = None
-        return children
-
-    def _loop1_108(self) -> List:
-        # _loop1_108: ('and' inversion)
-        mark = self._mark()
-        children = []
-        while _tmp_272_ := self._tmp_272():
-            _tmp_272 = Codon.unwrap(_tmp_272_)
-            children.append(_tmp_272)
-            mark = self._mark()
-        self._reset(mark)
-        _tmp_272 = None
-        return children
-
-    def _loop1_109(self) -> List:
-        # _loop1_109: compare_op_bitwise_or_pair
+    def _loop1_110(self) -> List:
+        # _loop1_110: compare_op_bitwise_or_pair
         mark = self._mark()
         children = []
         while compare_op_bitwise_or_pair_ := self.compare_op_bitwise_or_pair():
@@ -9695,11 +9746,11 @@ class CodonParser(Parser):
         compare_op_bitwise_or_pair = None
         return children
 
-    def _loop0_111(self) -> List:
-        # _loop0_111: ',' (slice | starred_expression)
+    def _loop0_112(self) -> List:
+        # _loop0_112: ',' (slice | starred_expression)
         mark = self._mark()
         children = []
-        while (self.expect_literal(",")) and (elem_ := self._tmp_273()):
+        while (self.expect_literal(",")) and (elem_ := self._tmp_271()):
             elem = Codon.unwrap(elem_)
             children.append(elem)
             mark = self._mark()
@@ -9707,10 +9758,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_110(self) -> Optional:
-        # _gather_110: (slice | starred_expression) _loop0_111
+    def _gather_111(self) -> Optional:
+        # _gather_111: (slice | starred_expression) _loop0_112
         mark = self._mark()
-        if (elem := self._tmp_273()) is not None and (seq := self._loop0_111()) is not None:
+        if (elem := self._tmp_271()) is not None and (seq := self._loop0_112()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -9719,8 +9770,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _tmp_112(self) -> Optional:
-        # _tmp_112: ':' expression?
+    def _tmp_113(self) -> Optional:
+        # _tmp_113: ':' expression?
         mark = self._mark()
         if (self.expect_literal(":")) and (d := self.expression(),):
             return d
@@ -9728,8 +9779,8 @@ class CodonParser(Parser):
         d = None
         return None
 
-    def _tmp_113(self) -> Optional:
-        # _tmp_113: STRING | FSTRING_START | STRING_PREFIX
+    def _tmp_114(self) -> Optional:
+        # _tmp_114: STRING | FSTRING_START | STRING_PREFIX
         mark = self._mark()
         if string := self.string():
             string = Codon.unwrap(string)
@@ -9748,8 +9799,8 @@ class CodonParser(Parser):
         string_prefix = None
         return None
 
-    def _tmp_114(self) -> Optional:
-        # _tmp_114: tuple | group | genexp
+    def _tmp_115(self) -> Optional:
+        # _tmp_115: tuple | group | genexp
         mark = self._mark()
         if tuple := self.tuple():
             tuple = Codon.unwrap(tuple)
@@ -9768,8 +9819,8 @@ class CodonParser(Parser):
         genexp = None
         return None
 
-    def _tmp_115(self) -> Optional:
-        # _tmp_115: list | listcomp
+    def _tmp_116(self) -> Optional:
+        # _tmp_116: list | listcomp
         mark = self._mark()
         if list := self.list():
             list = Codon.unwrap(list)
@@ -9783,8 +9834,8 @@ class CodonParser(Parser):
         listcomp = None
         return None
 
-    def _tmp_116(self) -> Optional:
-        # _tmp_116: dict | set | dictcomp | setcomp
+    def _tmp_117(self) -> Optional:
+        # _tmp_117: dict | set | dictcomp | setcomp
         mark = self._mark()
         if dict := self.dict():
             dict = Codon.unwrap(dict)
@@ -9808,8 +9859,8 @@ class CodonParser(Parser):
         setcomp = None
         return None
 
-    def _loop0_117(self) -> List:
-        # _loop0_117: lambda_param_no_default
+    def _loop0_118(self) -> List:
+        # _loop0_118: lambda_param_no_default
         mark = self._mark()
         children = []
         while lambda_param_no_default_ := self.lambda_param_no_default():
@@ -9818,18 +9869,6 @@ class CodonParser(Parser):
             mark = self._mark()
         self._reset(mark)
         lambda_param_no_default = None
-        return children
-
-    def _loop0_118(self) -> List:
-        # _loop0_118: lambda_param_with_default
-        mark = self._mark()
-        children = []
-        while lambda_param_with_default_ := self.lambda_param_with_default():
-            lambda_param_with_default = Codon.unwrap(lambda_param_with_default_)
-            children.append(lambda_param_with_default)
-            mark = self._mark()
-        self._reset(mark)
-        lambda_param_with_default = None
         return children
 
     def _loop0_119(self) -> List:
@@ -9844,20 +9883,8 @@ class CodonParser(Parser):
         lambda_param_with_default = None
         return children
 
-    def _loop1_120(self) -> List:
-        # _loop1_120: lambda_param_no_default
-        mark = self._mark()
-        children = []
-        while lambda_param_no_default_ := self.lambda_param_no_default():
-            lambda_param_no_default = Codon.unwrap(lambda_param_no_default_)
-            children.append(lambda_param_no_default)
-            mark = self._mark()
-        self._reset(mark)
-        lambda_param_no_default = None
-        return children
-
-    def _loop0_121(self) -> List:
-        # _loop0_121: lambda_param_with_default
+    def _loop0_120(self) -> List:
+        # _loop0_120: lambda_param_with_default
         mark = self._mark()
         children = []
         while lambda_param_with_default_ := self.lambda_param_with_default():
@@ -9868,8 +9895,20 @@ class CodonParser(Parser):
         lambda_param_with_default = None
         return children
 
-    def _loop1_122(self) -> List:
-        # _loop1_122: lambda_param_with_default
+    def _loop1_121(self) -> List:
+        # _loop1_121: lambda_param_no_default
+        mark = self._mark()
+        children = []
+        while lambda_param_no_default_ := self.lambda_param_no_default():
+            lambda_param_no_default = Codon.unwrap(lambda_param_no_default_)
+            children.append(lambda_param_no_default)
+            mark = self._mark()
+        self._reset(mark)
+        lambda_param_no_default = None
+        return children
+
+    def _loop0_122(self) -> List:
+        # _loop0_122: lambda_param_with_default
         mark = self._mark()
         children = []
         while lambda_param_with_default_ := self.lambda_param_with_default():
@@ -9881,15 +9920,15 @@ class CodonParser(Parser):
         return children
 
     def _loop1_123(self) -> List:
-        # _loop1_123: lambda_param_no_default
+        # _loop1_123: lambda_param_with_default
         mark = self._mark()
         children = []
-        while lambda_param_no_default_ := self.lambda_param_no_default():
-            lambda_param_no_default = Codon.unwrap(lambda_param_no_default_)
-            children.append(lambda_param_no_default)
+        while lambda_param_with_default_ := self.lambda_param_with_default():
+            lambda_param_with_default = Codon.unwrap(lambda_param_with_default_)
+            children.append(lambda_param_with_default)
             mark = self._mark()
         self._reset(mark)
-        lambda_param_no_default = None
+        lambda_param_with_default = None
         return children
 
     def _loop1_124(self) -> List:
@@ -9904,8 +9943,8 @@ class CodonParser(Parser):
         lambda_param_no_default = None
         return children
 
-    def _loop0_125(self) -> List:
-        # _loop0_125: lambda_param_no_default
+    def _loop1_125(self) -> List:
+        # _loop1_125: lambda_param_no_default
         mark = self._mark()
         children = []
         while lambda_param_no_default_ := self.lambda_param_no_default():
@@ -9916,20 +9955,8 @@ class CodonParser(Parser):
         lambda_param_no_default = None
         return children
 
-    def _loop1_126(self) -> List:
-        # _loop1_126: lambda_param_with_default
-        mark = self._mark()
-        children = []
-        while lambda_param_with_default_ := self.lambda_param_with_default():
-            lambda_param_with_default = Codon.unwrap(lambda_param_with_default_)
-            children.append(lambda_param_with_default)
-            mark = self._mark()
-        self._reset(mark)
-        lambda_param_with_default = None
-        return children
-
-    def _loop0_127(self) -> List:
-        # _loop0_127: lambda_param_no_default
+    def _loop0_126(self) -> List:
+        # _loop0_126: lambda_param_no_default
         mark = self._mark()
         children = []
         while lambda_param_no_default_ := self.lambda_param_no_default():
@@ -9940,8 +9967,8 @@ class CodonParser(Parser):
         lambda_param_no_default = None
         return children
 
-    def _loop1_128(self) -> List:
-        # _loop1_128: lambda_param_with_default
+    def _loop1_127(self) -> List:
+        # _loop1_127: lambda_param_with_default
         mark = self._mark()
         children = []
         while lambda_param_with_default_ := self.lambda_param_with_default():
@@ -9952,8 +9979,32 @@ class CodonParser(Parser):
         lambda_param_with_default = None
         return children
 
-    def _loop0_129(self) -> List:
-        # _loop0_129: lambda_param_maybe_default
+    def _loop0_128(self) -> List:
+        # _loop0_128: lambda_param_no_default
+        mark = self._mark()
+        children = []
+        while lambda_param_no_default_ := self.lambda_param_no_default():
+            lambda_param_no_default = Codon.unwrap(lambda_param_no_default_)
+            children.append(lambda_param_no_default)
+            mark = self._mark()
+        self._reset(mark)
+        lambda_param_no_default = None
+        return children
+
+    def _loop1_129(self) -> List:
+        # _loop1_129: lambda_param_with_default
+        mark = self._mark()
+        children = []
+        while lambda_param_with_default_ := self.lambda_param_with_default():
+            lambda_param_with_default = Codon.unwrap(lambda_param_with_default_)
+            children.append(lambda_param_with_default)
+            mark = self._mark()
+        self._reset(mark)
+        lambda_param_with_default = None
+        return children
+
+    def _loop0_130(self) -> List:
+        # _loop0_130: lambda_param_maybe_default
         mark = self._mark()
         children = []
         while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
@@ -9964,8 +10015,8 @@ class CodonParser(Parser):
         lambda_param_maybe_default = None
         return children
 
-    def _loop1_130(self) -> List:
-        # _loop1_130: lambda_param_maybe_default
+    def _loop1_131(self) -> List:
+        # _loop1_131: lambda_param_maybe_default
         mark = self._mark()
         children = []
         while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
@@ -9976,8 +10027,8 @@ class CodonParser(Parser):
         lambda_param_maybe_default = None
         return children
 
-    def _tmp_131(self) -> Optional:
-        # _tmp_131: yield_expr | star_expressions
+    def _tmp_132(self) -> Optional:
+        # _tmp_132: yield_expr | star_expressions
         mark = self._mark()
         if yield_expr := self.yield_expr():
             yield_expr = Codon.unwrap(yield_expr)
@@ -9991,8 +10042,8 @@ class CodonParser(Parser):
         star_expressions = None
         return None
 
-    def _loop0_132(self) -> List:
-        # _loop0_132: fstring_format_char
+    def _loop0_133(self) -> List:
+        # _loop0_133: fstring_format_char
         mark = self._mark()
         children = []
         while fstring_format_char_ := self.fstring_format_char():
@@ -10003,8 +10054,8 @@ class CodonParser(Parser):
         fstring_format_char = None
         return children
 
-    def _loop1_136(self) -> List:
-        # _loop1_136: (any_string)
+    def _loop1_134(self) -> List:
+        # _loop1_134: (any_string)
         mark = self._mark()
         children = []
         while any_string_ := self.any_string():
@@ -10015,8 +10066,8 @@ class CodonParser(Parser):
         any_string = None
         return children
 
-    def _tmp_137(self) -> Optional:
-        # _tmp_137: star_named_expression ',' star_named_expressions?
+    def _tmp_135(self) -> Optional:
+        # _tmp_135: star_named_expression ',' star_named_expressions?
         mark = self._mark()
         if (
             (y := self.star_named_expression())
@@ -10030,8 +10081,8 @@ class CodonParser(Parser):
         z = None
         return None
 
-    def _loop0_139(self) -> List:
-        # _loop0_139: ',' double_starred_kvpair
+    def _loop0_137(self) -> List:
+        # _loop0_137: ',' double_starred_kvpair
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.double_starred_kvpair()):
@@ -10042,11 +10093,11 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_138(self) -> Optional:
-        # _gather_138: double_starred_kvpair _loop0_139
+    def _gather_136(self) -> Optional:
+        # _gather_136: double_starred_kvpair _loop0_137
         mark = self._mark()
         if (elem := self.double_starred_kvpair()) is not None and (
-            seq := self._loop0_139()
+            seq := self._loop0_137()
         ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
@@ -10056,8 +10107,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop1_140(self) -> List:
-        # _loop1_140: for_if_clause
+    def _loop1_138(self) -> List:
+        # _loop1_138: for_if_clause
         mark = self._mark()
         children = []
         while for_if_clause_ := self.for_if_clause():
@@ -10068,32 +10119,32 @@ class CodonParser(Parser):
         for_if_clause = None
         return children
 
-    def _loop0_141(self) -> List:
-        # _loop0_141: ('if' disjunction)
+    def _loop0_139(self) -> List:
+        # _loop0_139: ('if' disjunction)
         mark = self._mark()
         children = []
-        while _tmp_274_ := self._tmp_274():
-            _tmp_274 = Codon.unwrap(_tmp_274_)
-            children.append(_tmp_274)
+        while _tmp_272_ := self._tmp_272():
+            _tmp_272 = Codon.unwrap(_tmp_272_)
+            children.append(_tmp_272)
             mark = self._mark()
         self._reset(mark)
-        _tmp_274 = None
+        _tmp_272 = None
         return children
 
-    def _loop0_142(self) -> List:
-        # _loop0_142: ('if' disjunction)
+    def _loop0_140(self) -> List:
+        # _loop0_140: ('if' disjunction)
         mark = self._mark()
         children = []
-        while _tmp_275_ := self._tmp_275():
-            _tmp_275 = Codon.unwrap(_tmp_275_)
-            children.append(_tmp_275)
+        while _tmp_273_ := self._tmp_273():
+            _tmp_273 = Codon.unwrap(_tmp_273_)
+            children.append(_tmp_273)
             mark = self._mark()
         self._reset(mark)
-        _tmp_275 = None
+        _tmp_273 = None
         return children
 
-    def _tmp_143(self) -> Optional:
-        # _tmp_143: assignment_expression | expression !':='
+    def _tmp_141(self) -> Optional:
+        # _tmp_141: assignment_expression | expression !':='
         mark = self._mark()
         if assignment_expression := self.assignment_expression():
             assignment_expression = Codon.unwrap(assignment_expression)
@@ -10109,8 +10160,8 @@ class CodonParser(Parser):
         expression = None
         return None
 
-    def _loop0_145(self) -> List:
-        # _loop0_145: ',' call_argument
+    def _loop0_143(self) -> List:
+        # _loop0_143: ',' call_argument
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.call_argument()):
@@ -10121,10 +10172,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_144(self) -> Optional:
-        # _gather_144: call_argument _loop0_145
+    def _gather_142(self) -> Optional:
+        # _gather_142: call_argument _loop0_143
         mark = self._mark()
-        if (elem := self.call_argument()) is not None and (seq := self._loop0_145()) is not None:
+        if (elem := self.call_argument()) is not None and (seq := self._loop0_143()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -10133,8 +10184,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_147(self) -> List:
-        # _loop0_147: ',' kwarg_or_starred
+    def _loop0_145(self) -> List:
+        # _loop0_145: ',' kwarg_or_starred
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.kwarg_or_starred()):
@@ -10145,10 +10196,12 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_146(self) -> Optional:
-        # _gather_146: kwarg_or_starred _loop0_147
+    def _gather_144(self) -> Optional:
+        # _gather_144: kwarg_or_starred _loop0_145
         mark = self._mark()
-        if (elem := self.kwarg_or_starred()) is not None and (seq := self._loop0_147()) is not None:
+        if (elem := self.kwarg_or_starred()) is not None and (
+            seq := self._loop0_145()
+        ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -10157,8 +10210,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_149(self) -> List:
-        # _loop0_149: ',' kwarg_or_double_starred
+    def _loop0_147(self) -> List:
+        # _loop0_147: ',' kwarg_or_double_starred
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.kwarg_or_double_starred()):
@@ -10169,10 +10222,36 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_148(self) -> Optional:
-        # _gather_148: kwarg_or_double_starred _loop0_149
+    def _gather_146(self) -> Optional:
+        # _gather_146: kwarg_or_double_starred _loop0_147
         mark = self._mark()
         if (elem := self.kwarg_or_double_starred()) is not None and (
+            seq := self._loop0_147()
+        ) is not None:
+            elem = Codon.unwrap(elem)
+            seq = Codon.unwrap(seq)
+            return [elem] + seq
+        self._reset(mark)
+        elem = None
+        seq = None
+        return None
+
+    def _loop0_149(self) -> List:
+        # _loop0_149: ',' kwarg_or_starred
+        mark = self._mark()
+        children = []
+        while (self.expect_literal(",")) and (elem_ := self.kwarg_or_starred()):
+            elem = Codon.unwrap(elem_)
+            children.append(elem)
+            mark = self._mark()
+        self._reset(mark)
+        elem = None
+        return children
+
+    def _gather_148(self) -> Optional:
+        # _gather_148: kwarg_or_starred _loop0_149
+        mark = self._mark()
+        if (elem := self.kwarg_or_starred()) is not None and (
             seq := self._loop0_149()
         ) is not None:
             elem = Codon.unwrap(elem)
@@ -10184,31 +10263,7 @@ class CodonParser(Parser):
         return None
 
     def _loop0_151(self) -> List:
-        # _loop0_151: ',' kwarg_or_starred
-        mark = self._mark()
-        children = []
-        while (self.expect_literal(",")) and (elem_ := self.kwarg_or_starred()):
-            elem = Codon.unwrap(elem_)
-            children.append(elem)
-            mark = self._mark()
-        self._reset(mark)
-        elem = None
-        return children
-
-    def _gather_150(self) -> Optional:
-        # _gather_150: kwarg_or_starred _loop0_151
-        mark = self._mark()
-        if (elem := self.kwarg_or_starred()) is not None and (seq := self._loop0_151()) is not None:
-            elem = Codon.unwrap(elem)
-            seq = Codon.unwrap(seq)
-            return [elem] + seq
-        self._reset(mark)
-        elem = None
-        seq = None
-        return None
-
-    def _loop0_153(self) -> List:
-        # _loop0_153: ',' kwarg_or_double_starred
+        # _loop0_151: ',' kwarg_or_double_starred
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.kwarg_or_double_starred()):
@@ -10219,11 +10274,11 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_152(self) -> Optional:
-        # _gather_152: kwarg_or_double_starred _loop0_153
+    def _gather_150(self) -> Optional:
+        # _gather_150: kwarg_or_double_starred _loop0_151
         mark = self._mark()
         if (elem := self.kwarg_or_double_starred()) is not None and (
-            seq := self._loop0_153()
+            seq := self._loop0_151()
         ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
@@ -10233,20 +10288,20 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_154(self) -> List:
-        # _loop0_154: (',' star_target)
+    def _loop0_152(self) -> List:
+        # _loop0_152: (',' star_target)
         mark = self._mark()
         children = []
-        while _tmp_276_ := self._tmp_276():
-            _tmp_276 = Codon.unwrap(_tmp_276_)
-            children.append(_tmp_276)
+        while _tmp_274_ := self._tmp_274():
+            _tmp_274 = Codon.unwrap(_tmp_274_)
+            children.append(_tmp_274)
             mark = self._mark()
         self._reset(mark)
-        _tmp_276 = None
+        _tmp_274 = None
         return children
 
-    def _loop0_156(self) -> List:
-        # _loop0_156: ',' star_target
+    def _loop0_154(self) -> List:
+        # _loop0_154: ',' star_target
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.star_target()):
@@ -10257,10 +10312,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_155(self) -> Optional:
-        # _gather_155: star_target _loop0_156
+    def _gather_153(self) -> Optional:
+        # _gather_153: star_target _loop0_154
         mark = self._mark()
-        if (elem := self.star_target()) is not None and (seq := self._loop0_156()) is not None:
+        if (elem := self.star_target()) is not None and (seq := self._loop0_154()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -10269,20 +10324,20 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop1_157(self) -> List:
-        # _loop1_157: (',' star_target)
+    def _loop1_155(self) -> List:
+        # _loop1_155: (',' star_target)
         mark = self._mark()
         children = []
-        while _tmp_277_ := self._tmp_277():
-            _tmp_277 = Codon.unwrap(_tmp_277_)
-            children.append(_tmp_277)
+        while _tmp_275_ := self._tmp_275():
+            _tmp_275 = Codon.unwrap(_tmp_275_)
+            children.append(_tmp_275)
             mark = self._mark()
         self._reset(mark)
-        _tmp_277 = None
+        _tmp_275 = None
         return children
 
-    def _tmp_158(self) -> Optional:
-        # _tmp_158: !'*' star_target
+    def _tmp_156(self) -> Optional:
+        # _tmp_156: !'*' star_target
         mark = self._mark()
         if (self.negative_lookahead(self.expect_literal, "*")) and (
             star_target := self.star_target()
@@ -10293,8 +10348,8 @@ class CodonParser(Parser):
         star_target = None
         return None
 
-    def _loop0_160(self) -> List:
-        # _loop0_160: ',' del_target
+    def _loop0_158(self) -> List:
+        # _loop0_158: ',' del_target
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.del_target()):
@@ -10305,10 +10360,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_159(self) -> Optional:
-        # _gather_159: del_target _loop0_160
+    def _gather_157(self) -> Optional:
+        # _gather_157: del_target _loop0_158
         mark = self._mark()
-        if (elem := self.del_target()) is not None and (seq := self._loop0_160()) is not None:
+        if (elem := self.del_target()) is not None and (seq := self._loop0_158()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -10317,14 +10372,14 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _tmp_161(self) -> Optional:
-        # _tmp_161: (','.(starred_expression | (assignment_expression | expression !':=') !'=')+ ',' kwargs) | kwargs
+    def _tmp_159(self) -> Optional:
+        # _tmp_159: (','.(starred_expression | (assignment_expression | expression !':=') !'=')+ ',' kwargs) | kwargs
         mark = self._mark()
-        if _tmp_278 := self._tmp_278():
-            _tmp_278 = Codon.unwrap(_tmp_278)
-            return _tmp_278
+        if _tmp_276 := self._tmp_276():
+            _tmp_276 = Codon.unwrap(_tmp_276)
+            return _tmp_276
         self._reset(mark)
-        _tmp_278 = None
+        _tmp_276 = None
         if kwargs := self.kwargs():
             kwargs = Codon.unwrap(kwargs)
             return kwargs
@@ -10332,11 +10387,11 @@ class CodonParser(Parser):
         kwargs = None
         return None
 
-    def _loop0_163(self) -> List:
-        # _loop0_163: ',' (starred_expression !'=')
+    def _loop0_161(self) -> List:
+        # _loop0_161: ',' (starred_expression !'=')
         mark = self._mark()
         children = []
-        while (self.expect_literal(",")) and (elem_ := self._tmp_279()):
+        while (self.expect_literal(",")) and (elem_ := self._tmp_277()):
             elem = Codon.unwrap(elem_)
             children.append(elem)
             mark = self._mark()
@@ -10344,10 +10399,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_162(self) -> Optional:
-        # _gather_162: (starred_expression !'=') _loop0_163
+    def _gather_160(self) -> Optional:
+        # _gather_160: (starred_expression !'=') _loop0_161
         mark = self._mark()
-        if (elem := self._tmp_279()) is not None and (seq := self._loop0_163()) is not None:
+        if (elem := self._tmp_277()) is not None and (seq := self._loop0_161()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -10356,8 +10411,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _tmp_164(self) -> Optional:
-        # _tmp_164: args | expression for_if_clauses
+    def _tmp_162(self) -> Optional:
+        # _tmp_162: args | expression for_if_clauses
         mark = self._mark()
         if self.args():
             return True
@@ -10367,8 +10422,8 @@ class CodonParser(Parser):
         self._reset(mark)
         return None
 
-    def _tmp_165(self) -> Optional:
-        # _tmp_165: args ','
+    def _tmp_163(self) -> Optional:
+        # _tmp_163: args ','
         mark = self._mark()
         if (ar := self.args()) and (self.expect_literal(",")):
             ar = Codon.unwrap(ar)
@@ -10377,8 +10432,8 @@ class CodonParser(Parser):
         ar = None
         return None
 
-    def _tmp_166(self) -> Optional:
-        # _tmp_166: ',' | ')'
+    def _tmp_164(self) -> Optional:
+        # _tmp_164: ',' | ')'
         mark = self._mark()
         if literal := self.expect_literal(","):
             literal = Codon.unwrap(literal)
@@ -10392,8 +10447,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_167(self) -> Optional:
-        # _tmp_167: 'True' | 'False' | 'None'
+    def _tmp_165(self) -> Optional:
+        # _tmp_165: 'True' | 'False' | 'None'
         mark = self._mark()
         if literal := self.expect_literal("True"):
             literal = Codon.unwrap(literal)
@@ -10412,8 +10467,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_168(self) -> Optional:
-        # _tmp_168: NAME '='
+    def _tmp_166(self) -> Optional:
+        # _tmp_166: NAME '='
         mark = self._mark()
         if (name := self.name()) and (literal := self.expect_literal("=")):
             name = Codon.unwrap(name)
@@ -10424,8 +10479,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_169(self) -> Optional:
-        # _tmp_169: NAME STRING | SOFT_KEYWORD
+    def _tmp_167(self) -> Optional:
+        # _tmp_167: NAME STRING | SOFT_KEYWORD
         mark = self._mark()
         if (n := self.name()) and (self.string()):
             n = Codon.unwrap(n)
@@ -10439,8 +10494,8 @@ class CodonParser(Parser):
         soft_keyword = None
         return None
 
-    def _tmp_170(self) -> Optional:
-        # _tmp_170: 'else' | ':'
+    def _tmp_168(self) -> Optional:
+        # _tmp_168: 'else' | ':'
         mark = self._mark()
         if literal := self.expect_literal("else"):
             literal = Codon.unwrap(literal)
@@ -10454,13 +10509,39 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_171(self) -> Optional:
-        # _tmp_171: FSTRING_MIDDLE | fstring_replacement_field
+    def _tmp_169(self) -> Optional:
+        # _tmp_169: FSTRING_MIDDLE | fstring_replacement_field
         mark = self._mark()
         if self.fstring_middle():
             return True
         self._reset(mark)
         if self.fstring_replacement_field():
+            return True
+        self._reset(mark)
+        return None
+
+    def _tmp_170(self) -> Optional:
+        # _tmp_170: '=' | ':='
+        mark = self._mark()
+        if literal := self.expect_literal("="):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal(":="):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
+    def _tmp_171(self) -> Optional:
+        # _tmp_171: (list | tuple | genexp) | ('True' | 'None' | 'False')
+        mark = self._mark()
+        if self._tmp_278():
+            return True
+        self._reset(mark)
+        if self._tmp_279():
             return True
         self._reset(mark)
         return None
@@ -10480,34 +10561,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_173(self) -> Optional:
-        # _tmp_173: (list | tuple | genexp) | ('True' | 'None' | 'False')
-        mark = self._mark()
-        if self._tmp_280():
-            return True
-        self._reset(mark)
-        if self._tmp_281():
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_174(self) -> Optional:
-        # _tmp_174: '=' | ':='
-        mark = self._mark()
-        if literal := self.expect_literal("="):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal(":="):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _loop0_175(self) -> List:
-        # _loop0_175: star_named_expressions
+    def _loop0_173(self) -> List:
+        # _loop0_173: star_named_expressions
         mark = self._mark()
         children = []
         while star_named_expressions_ := self.star_named_expressions():
@@ -10518,32 +10573,32 @@ class CodonParser(Parser):
         star_named_expressions = None
         return children
 
-    def _loop0_176(self) -> List:
-        # _loop0_176: (star_targets '=')
+    def _loop0_174(self) -> List:
+        # _loop0_174: (star_targets '=')
         mark = self._mark()
         children = []
-        while _tmp_282_ := self._tmp_282():
-            _tmp_282 = Codon.unwrap(_tmp_282_)
-            children.append(_tmp_282)
+        while _tmp_280_ := self._tmp_280():
+            _tmp_280 = Codon.unwrap(_tmp_280_)
+            children.append(_tmp_280)
             mark = self._mark()
         self._reset(mark)
-        _tmp_282 = None
+        _tmp_280 = None
         return children
 
-    def _loop0_177(self) -> List:
-        # _loop0_177: (star_targets '=')
+    def _loop0_175(self) -> List:
+        # _loop0_175: (star_targets '=')
         mark = self._mark()
         children = []
-        while _tmp_283_ := self._tmp_283():
-            _tmp_283 = Codon.unwrap(_tmp_283_)
-            children.append(_tmp_283)
+        while _tmp_281_ := self._tmp_281():
+            _tmp_281 = Codon.unwrap(_tmp_281_)
+            children.append(_tmp_281)
             mark = self._mark()
         self._reset(mark)
-        _tmp_283 = None
+        _tmp_281 = None
         return children
 
-    def _tmp_178(self) -> Optional:
-        # _tmp_178: yield_expr | star_expressions
+    def _tmp_176(self) -> Optional:
+        # _tmp_176: yield_expr | star_expressions
         mark = self._mark()
         if yield_expr := self.yield_expr():
             yield_expr = Codon.unwrap(yield_expr)
@@ -10557,8 +10612,8 @@ class CodonParser(Parser):
         star_expressions = None
         return None
 
-    def _tmp_179(self) -> Optional:
-        # _tmp_179: '[' | '(' | '{'
+    def _tmp_177(self) -> Optional:
+        # _tmp_177: '[' | '(' | '{'
         mark = self._mark()
         if literal := self.expect_literal("["):
             literal = Codon.unwrap(literal)
@@ -10577,38 +10632,38 @@ class CodonParser(Parser):
         literal = None
         return None
 
+    def _tmp_178(self) -> Optional:
+        # _tmp_178: '[' | '{'
+        mark = self._mark()
+        if literal := self.expect_literal("["):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("{"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
+    def _tmp_179(self) -> Optional:
+        # _tmp_179: '[' | '{'
+        mark = self._mark()
+        if literal := self.expect_literal("["):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("{"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
     def _tmp_180(self) -> Optional:
-        # _tmp_180: '[' | '{'
-        mark = self._mark()
-        if literal := self.expect_literal("["):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("{"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _tmp_181(self) -> Optional:
-        # _tmp_181: '[' | '{'
-        mark = self._mark()
-        if literal := self.expect_literal("["):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("{"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _tmp_182(self) -> Optional:
-        # _tmp_182: slash_no_default | slash_with_default
+        # _tmp_180: slash_no_default | slash_with_default
         mark = self._mark()
         if slash_no_default := self.slash_no_default():
             slash_no_default = Codon.unwrap(slash_no_default)
@@ -10622,8 +10677,8 @@ class CodonParser(Parser):
         slash_with_default = None
         return None
 
-    def _loop0_183(self) -> List:
-        # _loop0_183: param_maybe_default
+    def _loop0_181(self) -> List:
+        # _loop0_181: param_maybe_default
         mark = self._mark()
         children = []
         while param_maybe_default_ := self.param_maybe_default():
@@ -10634,8 +10689,8 @@ class CodonParser(Parser):
         param_maybe_default = None
         return children
 
-    def _loop0_184(self) -> List:
-        # _loop0_184: param_no_default
+    def _loop0_182(self) -> List:
+        # _loop0_182: param_no_default
         mark = self._mark()
         children = []
         while param_no_default_ := self.param_no_default():
@@ -10646,8 +10701,8 @@ class CodonParser(Parser):
         param_no_default = None
         return children
 
-    def _loop0_185(self) -> List:
-        # _loop0_185: param_no_default
+    def _loop0_183(self) -> List:
+        # _loop0_183: param_no_default
         mark = self._mark()
         children = []
         while param_no_default_ := self.param_no_default():
@@ -10658,8 +10713,8 @@ class CodonParser(Parser):
         param_no_default = None
         return children
 
-    def _loop1_186(self) -> List:
-        # _loop1_186: param_no_default
+    def _loop1_184(self) -> List:
+        # _loop1_184: param_no_default
         mark = self._mark()
         children = []
         while param_no_default_ := self.param_no_default():
@@ -10670,8 +10725,8 @@ class CodonParser(Parser):
         param_no_default = None
         return children
 
-    def _tmp_187(self) -> Optional:
-        # _tmp_187: slash_no_default | slash_with_default
+    def _tmp_185(self) -> Optional:
+        # _tmp_185: slash_no_default | slash_with_default
         mark = self._mark()
         if slash_no_default := self.slash_no_default():
             slash_no_default = Codon.unwrap(slash_no_default)
@@ -10683,6 +10738,29 @@ class CodonParser(Parser):
             return slash_with_default
         self._reset(mark)
         slash_with_default = None
+        return None
+
+    def _loop0_186(self) -> List:
+        # _loop0_186: param_maybe_default
+        mark = self._mark()
+        children = []
+        while param_maybe_default_ := self.param_maybe_default():
+            param_maybe_default = Codon.unwrap(param_maybe_default_)
+            children.append(param_maybe_default)
+            mark = self._mark()
+        self._reset(mark)
+        param_maybe_default = None
+        return children
+
+    def _tmp_187(self) -> Optional:
+        # _tmp_187: ',' | param_no_default
+        mark = self._mark()
+        if self.expect_literal(","):
+            return True
+        self._reset(mark)
+        if self.param_no_default():
+            return True
+        self._reset(mark)
         return None
 
     def _loop0_188(self) -> List:
@@ -10697,19 +10775,8 @@ class CodonParser(Parser):
         param_maybe_default = None
         return children
 
-    def _tmp_189(self) -> Optional:
-        # _tmp_189: ',' | param_no_default
-        mark = self._mark()
-        if self.expect_literal(","):
-            return True
-        self._reset(mark)
-        if self.param_no_default():
-            return True
-        self._reset(mark)
-        return None
-
-    def _loop0_190(self) -> List:
-        # _loop0_190: param_maybe_default
+    def _loop1_189(self) -> List:
+        # _loop1_189: param_maybe_default
         mark = self._mark()
         children = []
         while param_maybe_default_ := self.param_maybe_default():
@@ -10720,20 +10787,8 @@ class CodonParser(Parser):
         param_maybe_default = None
         return children
 
-    def _loop1_191(self) -> List:
-        # _loop1_191: param_maybe_default
-        mark = self._mark()
-        children = []
-        while param_maybe_default_ := self.param_maybe_default():
-            param_maybe_default = Codon.unwrap(param_maybe_default_)
-            children.append(param_maybe_default)
-            mark = self._mark()
-        self._reset(mark)
-        param_maybe_default = None
-        return children
-
-    def _tmp_192(self) -> Optional:
-        # _tmp_192: ')' | ','
+    def _tmp_190(self) -> Optional:
+        # _tmp_190: ')' | ','
         mark = self._mark()
         if literal := self.expect_literal(")"):
             literal = Codon.unwrap(literal)
@@ -10747,20 +10802,43 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_193(self) -> Optional:
-        # _tmp_193: ')' | (',' (')' | '**'))
+    def _tmp_191(self) -> Optional:
+        # _tmp_191: ')' | (',' (')' | '**'))
         mark = self._mark()
         if literal := self.expect_literal(")"):
             literal = Codon.unwrap(literal)
             return literal
         self._reset(mark)
         literal = None
-        if _tmp_284 := self._tmp_284():
-            _tmp_284 = Codon.unwrap(_tmp_284)
-            return _tmp_284
+        if _tmp_282 := self._tmp_282():
+            _tmp_282 = Codon.unwrap(_tmp_282)
+            return _tmp_282
         self._reset(mark)
-        _tmp_284 = None
+        _tmp_282 = None
         return None
+
+    def _tmp_192(self) -> Optional:
+        # _tmp_192: param_no_default | ','
+        mark = self._mark()
+        if self.param_no_default():
+            return True
+        self._reset(mark)
+        if self.expect_literal(","):
+            return True
+        self._reset(mark)
+        return None
+
+    def _loop0_193(self) -> List:
+        # _loop0_193: param_maybe_default
+        mark = self._mark()
+        children = []
+        while param_maybe_default_ := self.param_maybe_default():
+            param_maybe_default = Codon.unwrap(param_maybe_default_)
+            children.append(param_maybe_default)
+            mark = self._mark()
+        self._reset(mark)
+        param_maybe_default = None
+        return children
 
     def _tmp_194(self) -> Optional:
         # _tmp_194: param_no_default | ','
@@ -10773,31 +10851,8 @@ class CodonParser(Parser):
         self._reset(mark)
         return None
 
-    def _loop0_195(self) -> List:
-        # _loop0_195: param_maybe_default
-        mark = self._mark()
-        children = []
-        while param_maybe_default_ := self.param_maybe_default():
-            param_maybe_default = Codon.unwrap(param_maybe_default_)
-            children.append(param_maybe_default)
-            mark = self._mark()
-        self._reset(mark)
-        param_maybe_default = None
-        return children
-
-    def _tmp_196(self) -> Optional:
-        # _tmp_196: param_no_default | ','
-        mark = self._mark()
-        if self.param_no_default():
-            return True
-        self._reset(mark)
-        if self.expect_literal(","):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_197(self) -> Optional:
-        # _tmp_197: '*' | '**' | '/'
+    def _tmp_195(self) -> Optional:
+        # _tmp_195: '*' | '**' | '/'
         mark = self._mark()
         if literal := self.expect_literal("*"):
             literal = Codon.unwrap(literal)
@@ -10816,8 +10871,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _loop1_198(self) -> List:
-        # _loop1_198: param_with_default
+    def _loop1_196(self) -> List:
+        # _loop1_196: param_with_default
         mark = self._mark()
         children = []
         while param_with_default_ := self.param_with_default():
@@ -10828,8 +10883,8 @@ class CodonParser(Parser):
         param_with_default = None
         return children
 
-    def _tmp_199(self) -> Optional:
-        # _tmp_199: lambda_slash_no_default | lambda_slash_with_default
+    def _tmp_197(self) -> Optional:
+        # _tmp_197: lambda_slash_no_default | lambda_slash_with_default
         mark = self._mark()
         if lambda_slash_no_default := self.lambda_slash_no_default():
             lambda_slash_no_default = Codon.unwrap(lambda_slash_no_default)
@@ -10843,8 +10898,8 @@ class CodonParser(Parser):
         lambda_slash_with_default = None
         return None
 
-    def _loop0_200(self) -> List:
-        # _loop0_200: lambda_param_maybe_default
+    def _loop0_198(self) -> List:
+        # _loop0_198: lambda_param_maybe_default
         mark = self._mark()
         children = []
         while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
@@ -10855,8 +10910,20 @@ class CodonParser(Parser):
         lambda_param_maybe_default = None
         return children
 
-    def _loop0_201(self) -> List:
-        # _loop0_201: lambda_param_no_default
+    def _loop0_199(self) -> List:
+        # _loop0_199: lambda_param_no_default
+        mark = self._mark()
+        children = []
+        while lambda_param_no_default_ := self.lambda_param_no_default():
+            lambda_param_no_default = Codon.unwrap(lambda_param_no_default_)
+            children.append(lambda_param_no_default)
+            mark = self._mark()
+        self._reset(mark)
+        lambda_param_no_default = None
+        return children
+
+    def _loop0_200(self) -> List:
+        # _loop0_200: lambda_param_no_default
         mark = self._mark()
         children = []
         while lambda_param_no_default_ := self.lambda_param_no_default():
@@ -10868,19 +10935,7 @@ class CodonParser(Parser):
         return children
 
     def _loop0_202(self) -> List:
-        # _loop0_202: lambda_param_no_default
-        mark = self._mark()
-        children = []
-        while lambda_param_no_default_ := self.lambda_param_no_default():
-            lambda_param_no_default = Codon.unwrap(lambda_param_no_default_)
-            children.append(lambda_param_no_default)
-            mark = self._mark()
-        self._reset(mark)
-        lambda_param_no_default = None
-        return children
-
-    def _loop0_204(self) -> List:
-        # _loop0_204: ',' lambda_param
+        # _loop0_202: ',' lambda_param
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.lambda_param()):
@@ -10891,10 +10946,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_203(self) -> Optional:
-        # _gather_203: lambda_param _loop0_204
+    def _gather_201(self) -> Optional:
+        # _gather_201: lambda_param _loop0_202
         mark = self._mark()
-        if (elem := self.lambda_param()) is not None and (seq := self._loop0_204()) is not None:
+        if (elem := self.lambda_param()) is not None and (seq := self._loop0_202()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -10903,8 +10958,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _tmp_205(self) -> Optional:
-        # _tmp_205: lambda_slash_no_default | lambda_slash_with_default
+    def _tmp_203(self) -> Optional:
+        # _tmp_203: lambda_slash_no_default | lambda_slash_with_default
         mark = self._mark()
         if lambda_slash_no_default := self.lambda_slash_no_default():
             lambda_slash_no_default = Codon.unwrap(lambda_slash_no_default)
@@ -10916,6 +10971,29 @@ class CodonParser(Parser):
             return lambda_slash_with_default
         self._reset(mark)
         lambda_slash_with_default = None
+        return None
+
+    def _loop0_204(self) -> List:
+        # _loop0_204: lambda_param_maybe_default
+        mark = self._mark()
+        children = []
+        while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
+            lambda_param_maybe_default = Codon.unwrap(lambda_param_maybe_default_)
+            children.append(lambda_param_maybe_default)
+            mark = self._mark()
+        self._reset(mark)
+        lambda_param_maybe_default = None
+        return children
+
+    def _tmp_205(self) -> Optional:
+        # _tmp_205: ',' | lambda_param_no_default
+        mark = self._mark()
+        if self.expect_literal(","):
+            return True
+        self._reset(mark)
+        if self.lambda_param_no_default():
+            return True
+        self._reset(mark)
         return None
 
     def _loop0_206(self) -> List:
@@ -10930,19 +11008,8 @@ class CodonParser(Parser):
         lambda_param_maybe_default = None
         return children
 
-    def _tmp_207(self) -> Optional:
-        # _tmp_207: ',' | lambda_param_no_default
-        mark = self._mark()
-        if self.expect_literal(","):
-            return True
-        self._reset(mark)
-        if self.lambda_param_no_default():
-            return True
-        self._reset(mark)
-        return None
-
-    def _loop0_208(self) -> List:
-        # _loop0_208: lambda_param_maybe_default
+    def _loop1_207(self) -> List:
+        # _loop1_207: lambda_param_maybe_default
         mark = self._mark()
         children = []
         while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
@@ -10953,20 +11020,8 @@ class CodonParser(Parser):
         lambda_param_maybe_default = None
         return children
 
-    def _loop1_209(self) -> List:
-        # _loop1_209: lambda_param_maybe_default
-        mark = self._mark()
-        children = []
-        while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
-            lambda_param_maybe_default = Codon.unwrap(lambda_param_maybe_default_)
-            children.append(lambda_param_maybe_default)
-            mark = self._mark()
-        self._reset(mark)
-        lambda_param_maybe_default = None
-        return children
-
-    def _loop1_210(self) -> List:
-        # _loop1_210: lambda_param_with_default
+    def _loop1_208(self) -> List:
+        # _loop1_208: lambda_param_with_default
         mark = self._mark()
         children = []
         while lambda_param_with_default_ := self.lambda_param_with_default():
@@ -10977,20 +11032,43 @@ class CodonParser(Parser):
         lambda_param_with_default = None
         return children
 
-    def _tmp_211(self) -> Optional:
-        # _tmp_211: ':' | ',' (':' | '**')
+    def _tmp_209(self) -> Optional:
+        # _tmp_209: ':' | ',' (':' | '**')
         mark = self._mark()
         if literal := self.expect_literal(":"):
             literal = Codon.unwrap(literal)
             return literal
         self._reset(mark)
         literal = None
-        if (p := self.expect_literal(",")) and (self._tmp_285()):
+        if (p := self.expect_literal(",")) and (self._tmp_283()):
             p = Codon.unwrap(p)
             return p
         self._reset(mark)
         p = None
         return None
+
+    def _tmp_210(self) -> Optional:
+        # _tmp_210: lambda_param_no_default | ','
+        mark = self._mark()
+        if self.lambda_param_no_default():
+            return True
+        self._reset(mark)
+        if self.expect_literal(","):
+            return True
+        self._reset(mark)
+        return None
+
+    def _loop0_211(self) -> List:
+        # _loop0_211: lambda_param_maybe_default
+        mark = self._mark()
+        children = []
+        while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
+            lambda_param_maybe_default = Codon.unwrap(lambda_param_maybe_default_)
+            children.append(lambda_param_maybe_default)
+            mark = self._mark()
+        self._reset(mark)
+        lambda_param_maybe_default = None
+        return children
 
     def _tmp_212(self) -> Optional:
         # _tmp_212: lambda_param_no_default | ','
@@ -11003,31 +11081,8 @@ class CodonParser(Parser):
         self._reset(mark)
         return None
 
-    def _loop0_213(self) -> List:
-        # _loop0_213: lambda_param_maybe_default
-        mark = self._mark()
-        children = []
-        while lambda_param_maybe_default_ := self.lambda_param_maybe_default():
-            lambda_param_maybe_default = Codon.unwrap(lambda_param_maybe_default_)
-            children.append(lambda_param_maybe_default)
-            mark = self._mark()
-        self._reset(mark)
-        lambda_param_maybe_default = None
-        return children
-
-    def _tmp_214(self) -> Optional:
-        # _tmp_214: lambda_param_no_default | ','
-        mark = self._mark()
-        if self.lambda_param_no_default():
-            return True
-        self._reset(mark)
-        if self.expect_literal(","):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_215(self) -> Optional:
-        # _tmp_215: '*' | '**' | '/'
+    def _tmp_213(self) -> Optional:
+        # _tmp_213: '*' | '**' | '/'
         mark = self._mark()
         if literal := self.expect_literal("*"):
             literal = Codon.unwrap(literal)
@@ -11046,8 +11101,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_216(self) -> Optional:
-        # _tmp_216: ',' | ')' | ':'
+    def _tmp_214(self) -> Optional:
+        # _tmp_214: ',' | ')' | ':'
         mark = self._mark()
         if literal := self.expect_literal(","):
             literal = Codon.unwrap(literal)
@@ -11066,8 +11121,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _loop0_218(self) -> List:
-        # _loop0_218: ',' dotted_name
+    def _loop0_216(self) -> List:
+        # _loop0_216: ',' dotted_name
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.dotted_name()):
@@ -11078,10 +11133,34 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_217(self) -> Optional:
-        # _gather_217: dotted_name _loop0_218
+    def _gather_215(self) -> Optional:
+        # _gather_215: dotted_name _loop0_216
         mark = self._mark()
-        if (elem := self.dotted_name()) is not None and (seq := self._loop0_218()) is not None:
+        if (elem := self.dotted_name()) is not None and (seq := self._loop0_216()) is not None:
+            elem = Codon.unwrap(elem)
+            seq = Codon.unwrap(seq)
+            return [elem] + seq
+        self._reset(mark)
+        elem = None
+        seq = None
+        return None
+
+    def _loop0_218(self) -> List:
+        # _loop0_218: ',' (expression ['as' star_target])
+        mark = self._mark()
+        children = []
+        while (self.expect_literal(",")) and (elem_ := self._tmp_284()):
+            elem = Codon.unwrap(elem_)
+            children.append(elem)
+            mark = self._mark()
+        self._reset(mark)
+        elem = None
+        return children
+
+    def _gather_217(self) -> Optional:
+        # _gather_217: (expression ['as' star_target]) _loop0_218
+        mark = self._mark()
+        if (elem := self._tmp_284()) is not None and (seq := self._loop0_218()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -11091,7 +11170,31 @@ class CodonParser(Parser):
         return None
 
     def _loop0_220(self) -> List:
-        # _loop0_220: ',' (expression ['as' star_target])
+        # _loop0_220: ',' (expressions ['as' star_target])
+        mark = self._mark()
+        children = []
+        while (self.expect_literal(",")) and (elem_ := self._tmp_285()):
+            elem = Codon.unwrap(elem_)
+            children.append(elem)
+            mark = self._mark()
+        self._reset(mark)
+        elem = None
+        return children
+
+    def _gather_219(self) -> Optional:
+        # _gather_219: (expressions ['as' star_target]) _loop0_220
+        mark = self._mark()
+        if (elem := self._tmp_285()) is not None and (seq := self._loop0_220()) is not None:
+            elem = Codon.unwrap(elem)
+            seq = Codon.unwrap(seq)
+            return [elem] + seq
+        self._reset(mark)
+        elem = None
+        seq = None
+        return None
+
+    def _loop0_222(self) -> List:
+        # _loop0_222: ',' (expression ['as' star_target])
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self._tmp_286()):
@@ -11102,10 +11205,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_219(self) -> Optional:
-        # _gather_219: (expression ['as' star_target]) _loop0_220
+    def _gather_221(self) -> Optional:
+        # _gather_221: (expression ['as' star_target]) _loop0_222
         mark = self._mark()
-        if (elem := self._tmp_286()) is not None and (seq := self._loop0_220()) is not None:
+        if (elem := self._tmp_286()) is not None and (seq := self._loop0_222()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -11114,8 +11217,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_222(self) -> List:
-        # _loop0_222: ',' (expressions ['as' star_target])
+    def _loop0_224(self) -> List:
+        # _loop0_224: ',' (expressions ['as' star_target])
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self._tmp_287()):
@@ -11126,34 +11229,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_221(self) -> Optional:
-        # _gather_221: (expressions ['as' star_target]) _loop0_222
-        mark = self._mark()
-        if (elem := self._tmp_287()) is not None and (seq := self._loop0_222()) is not None:
-            elem = Codon.unwrap(elem)
-            seq = Codon.unwrap(seq)
-            return [elem] + seq
-        self._reset(mark)
-        elem = None
-        seq = None
-        return None
-
-    def _loop0_224(self) -> List:
-        # _loop0_224: ',' (expression ['as' star_target])
-        mark = self._mark()
-        children = []
-        while (self.expect_literal(",")) and (elem_ := self._tmp_288()):
-            elem = Codon.unwrap(elem_)
-            children.append(elem)
-            mark = self._mark()
-        self._reset(mark)
-        elem = None
-        return children
-
     def _gather_223(self) -> Optional:
-        # _gather_223: (expression ['as' star_target]) _loop0_224
+        # _gather_223: (expressions ['as' star_target]) _loop0_224
         mark = self._mark()
-        if (elem := self._tmp_288()) is not None and (seq := self._loop0_224()) is not None:
+        if (elem := self._tmp_287()) is not None and (seq := self._loop0_224()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -11162,32 +11241,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _loop0_226(self) -> List:
-        # _loop0_226: ',' (expressions ['as' star_target])
-        mark = self._mark()
-        children = []
-        while (self.expect_literal(",")) and (elem_ := self._tmp_289()):
-            elem = Codon.unwrap(elem_)
-            children.append(elem)
-            mark = self._mark()
-        self._reset(mark)
-        elem = None
-        return children
-
-    def _gather_225(self) -> Optional:
-        # _gather_225: (expressions ['as' star_target]) _loop0_226
-        mark = self._mark()
-        if (elem := self._tmp_289()) is not None and (seq := self._loop0_226()) is not None:
-            elem = Codon.unwrap(elem)
-            seq = Codon.unwrap(seq)
-            return [elem] + seq
-        self._reset(mark)
-        elem = None
-        seq = None
-        return None
-
-    def _tmp_227(self) -> Optional:
-        # _tmp_227: 'except' | 'finally'
+    def _tmp_225(self) -> Optional:
+        # _tmp_225: 'except' | 'finally'
         mark = self._mark()
         if literal := self.expect_literal("except"):
             literal = Codon.unwrap(literal)
@@ -11201,8 +11256,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _loop0_228(self) -> List:
-        # _loop0_228: block
+    def _loop0_226(self) -> List:
+        # _loop0_226: block
         mark = self._mark()
         children = []
         while block_ := self.block():
@@ -11213,8 +11268,8 @@ class CodonParser(Parser):
         block = None
         return children
 
-    def _loop1_229(self) -> List:
-        # _loop1_229: except_block
+    def _loop1_227(self) -> List:
+        # _loop1_227: except_block
         mark = self._mark()
         children = []
         while except_block_ := self.except_block():
@@ -11225,13 +11280,37 @@ class CodonParser(Parser):
         except_block = None
         return children
 
-    def _tmp_230(self) -> Optional:
-        # _tmp_230: 'as' NAME
+    def _tmp_228(self) -> Optional:
+        # _tmp_228: 'as' NAME
         mark = self._mark()
         if (self.expect_literal("as")) and (self.name()):
             return True
         self._reset(mark)
         return None
+
+    def _loop1_229(self) -> List:
+        # _loop1_229: except_star_block
+        mark = self._mark()
+        children = []
+        while except_star_block_ := self.except_star_block():
+            except_star_block = Codon.unwrap(except_star_block_)
+            children.append(except_star_block)
+            mark = self._mark()
+        self._reset(mark)
+        except_star_block = None
+        return children
+
+    def _loop0_230(self) -> List:
+        # _loop0_230: block
+        mark = self._mark()
+        children = []
+        while block_ := self.block():
+            block = Codon.unwrap(block_)
+            children.append(block)
+            mark = self._mark()
+        self._reset(mark)
+        block = None
+        return children
 
     def _loop1_231(self) -> List:
         # _loop1_231: except_star_block
@@ -11245,58 +11324,34 @@ class CodonParser(Parser):
         except_star_block = None
         return children
 
-    def _loop0_232(self) -> List:
-        # _loop0_232: block
+    def _tmp_232(self) -> Optional:
+        # _tmp_232: expression ['as' NAME]
         mark = self._mark()
-        children = []
-        while block_ := self.block():
-            block = Codon.unwrap(block_)
-            children.append(block)
-            mark = self._mark()
-        self._reset(mark)
-        block = None
-        return children
-
-    def _loop1_233(self) -> List:
-        # _loop1_233: except_star_block
-        mark = self._mark()
-        children = []
-        while except_star_block_ := self.except_star_block():
-            except_star_block = Codon.unwrap(except_star_block_)
-            children.append(except_star_block)
-            mark = self._mark()
-        self._reset(mark)
-        except_star_block = None
-        return children
-
-    def _tmp_234(self) -> Optional:
-        # _tmp_234: expression ['as' NAME]
-        mark = self._mark()
-        if (e := self.expression()) and (self._tmp_290(),):
+        if (e := self.expression()) and (self._tmp_288(),):
             e = Codon.unwrap(e)
             return e
         self._reset(mark)
         e = None
         return None
 
+    def _tmp_233(self) -> Optional:
+        # _tmp_233: 'as' NAME
+        mark = self._mark()
+        if (self.expect_literal("as")) and (self.name()):
+            return True
+        self._reset(mark)
+        return None
+
+    def _tmp_234(self) -> Optional:
+        # _tmp_234: 'as' NAME
+        mark = self._mark()
+        if (self.expect_literal("as")) and (self.name()):
+            return True
+        self._reset(mark)
+        return None
+
     def _tmp_235(self) -> Optional:
-        # _tmp_235: 'as' NAME
-        mark = self._mark()
-        if (self.expect_literal("as")) and (self.name()):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_236(self) -> Optional:
-        # _tmp_236: 'as' NAME
-        mark = self._mark()
-        if (self.expect_literal("as")) and (self.name()):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_237(self) -> Optional:
-        # _tmp_237: NEWLINE | ':'
+        # _tmp_235: NEWLINE | ':'
         mark = self._mark()
         if _newline := self.expect_type(tokenize.Tokens.NEWLINE):
             _newline = Codon.unwrap(_newline)
@@ -11310,56 +11365,56 @@ class CodonParser(Parser):
         literal = None
         return None
 
+    def _tmp_236(self) -> Optional:
+        # _tmp_236: 'as' NAME
+        mark = self._mark()
+        if (self.expect_literal("as")) and (self.name()):
+            return True
+        self._reset(mark)
+        return None
+
+    def _tmp_237(self) -> Optional:
+        # _tmp_237: 'as' NAME
+        mark = self._mark()
+        if (self.expect_literal("as")) and (self.name()):
+            return True
+        self._reset(mark)
+        return None
+
     def _tmp_238(self) -> Optional:
-        # _tmp_238: 'as' NAME
-        mark = self._mark()
-        if (self.expect_literal("as")) and (self.name()):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_239(self) -> Optional:
-        # _tmp_239: 'as' NAME
-        mark = self._mark()
-        if (self.expect_literal("as")) and (self.name()):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_240(self) -> Optional:
-        # _tmp_240: positional_patterns ','
+        # _tmp_238: positional_patterns ','
         mark = self._mark()
         if (self.positional_patterns()) and (self.expect_literal(",")):
             return True
         self._reset(mark)
         return None
 
-    def _tmp_241(self) -> Optional:
-        # _tmp_241: '->' expression
+    def _tmp_239(self) -> Optional:
+        # _tmp_239: '->' expression
         mark = self._mark()
         if (self.expect_literal("->")) and (self.expression()):
             return True
         self._reset(mark)
         return None
 
-    def _tmp_242(self) -> Optional:
-        # _tmp_242: '(' arguments? ')'
+    def _tmp_240(self) -> Optional:
+        # _tmp_240: '(' arguments? ')'
         mark = self._mark()
         if (self.expect_literal("(")) and (self.arguments(),) and (self.expect_literal(")")):
             return True
         self._reset(mark)
         return None
 
-    def _tmp_243(self) -> Optional:
-        # _tmp_243: '(' arguments? ')'
+    def _tmp_241(self) -> Optional:
+        # _tmp_241: '(' arguments? ')'
         mark = self._mark()
         if (self.expect_literal("(")) and (self.arguments(),) and (self.expect_literal(")")):
             return True
         self._reset(mark)
         return None
 
-    def _loop0_245(self) -> List:
-        # _loop0_245: ',' double_starred_kvpair
+    def _loop0_243(self) -> List:
+        # _loop0_243: ',' double_starred_kvpair
         mark = self._mark()
         children = []
         while (self.expect_literal(",")) and (elem_ := self.double_starred_kvpair()):
@@ -11370,11 +11425,11 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_244(self) -> Optional:
-        # _gather_244: double_starred_kvpair _loop0_245
+    def _gather_242(self) -> Optional:
+        # _gather_242: double_starred_kvpair _loop0_243
         mark = self._mark()
         if (elem := self.double_starred_kvpair()) is not None and (
-            seq := self._loop0_245()
+            seq := self._loop0_243()
         ) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
@@ -11384,38 +11439,38 @@ class CodonParser(Parser):
         seq = None
         return None
 
+    def _tmp_244(self) -> Optional:
+        # _tmp_244: '}' | ','
+        mark = self._mark()
+        if literal := self.expect_literal("}"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal(","):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
+    def _tmp_245(self) -> Optional:
+        # _tmp_245: '}' | ','
+        mark = self._mark()
+        if literal := self.expect_literal("}"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal(","):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
     def _tmp_246(self) -> Optional:
-        # _tmp_246: '}' | ','
-        mark = self._mark()
-        if literal := self.expect_literal("}"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal(","):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _tmp_247(self) -> Optional:
-        # _tmp_247: '}' | ','
-        mark = self._mark()
-        if literal := self.expect_literal("}"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal(","):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _tmp_248(self) -> Optional:
-        # _tmp_248: yield_expr | star_expressions
+        # _tmp_246: yield_expr | star_expressions
         mark = self._mark()
         if yield_expr := self.yield_expr():
             yield_expr = Codon.unwrap(yield_expr)
@@ -11427,6 +11482,46 @@ class CodonParser(Parser):
             return star_expressions
         self._reset(mark)
         star_expressions = None
+        return None
+
+    def _tmp_247(self) -> Optional:
+        # _tmp_247: yield_expr | star_expressions
+        mark = self._mark()
+        if yield_expr := self.yield_expr():
+            yield_expr = Codon.unwrap(yield_expr)
+            return yield_expr
+        self._reset(mark)
+        yield_expr = None
+        if star_expressions := self.star_expressions():
+            star_expressions = Codon.unwrap(star_expressions)
+            return star_expressions
+        self._reset(mark)
+        star_expressions = None
+        return None
+
+    def _tmp_248(self) -> Optional:
+        # _tmp_248: '=' | '!' | ':' | '}'
+        mark = self._mark()
+        if literal := self.expect_literal("="):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("!"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal(":"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("}"):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
         return None
 
     def _tmp_249(self) -> Optional:
@@ -11445,13 +11540,8 @@ class CodonParser(Parser):
         return None
 
     def _tmp_250(self) -> Optional:
-        # _tmp_250: '=' | '!' | ':' | '}'
+        # _tmp_250: '!' | ':' | '}'
         mark = self._mark()
-        if literal := self.expect_literal("="):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
         if literal := self.expect_literal("!"):
             literal = Codon.unwrap(literal)
             return literal
@@ -11485,57 +11575,22 @@ class CodonParser(Parser):
         return None
 
     def _tmp_252(self) -> Optional:
-        # _tmp_252: '!' | ':' | '}'
+        # _tmp_252: yield_expr | star_expressions
         mark = self._mark()
-        if literal := self.expect_literal("!"):
-            literal = Codon.unwrap(literal)
-            return literal
+        if yield_expr := self.yield_expr():
+            yield_expr = Codon.unwrap(yield_expr)
+            return yield_expr
         self._reset(mark)
-        literal = None
-        if literal := self.expect_literal(":"):
-            literal = Codon.unwrap(literal)
-            return literal
+        yield_expr = None
+        if star_expressions := self.star_expressions():
+            star_expressions = Codon.unwrap(star_expressions)
+            return star_expressions
         self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("}"):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
+        star_expressions = None
         return None
 
     def _tmp_253(self) -> Optional:
-        # _tmp_253: yield_expr | star_expressions
-        mark = self._mark()
-        if yield_expr := self.yield_expr():
-            yield_expr = Codon.unwrap(yield_expr)
-            return yield_expr
-        self._reset(mark)
-        yield_expr = None
-        if star_expressions := self.star_expressions():
-            star_expressions = Codon.unwrap(star_expressions)
-            return star_expressions
-        self._reset(mark)
-        star_expressions = None
-        return None
-
-    def _tmp_254(self) -> Optional:
-        # _tmp_254: yield_expr | star_expressions
-        mark = self._mark()
-        if yield_expr := self.yield_expr():
-            yield_expr = Codon.unwrap(yield_expr)
-            return yield_expr
-        self._reset(mark)
-        yield_expr = None
-        if star_expressions := self.star_expressions():
-            star_expressions = Codon.unwrap(star_expressions)
-            return star_expressions
-        self._reset(mark)
-        star_expressions = None
-        return None
-
-    def _tmp_255(self) -> Optional:
-        # _tmp_255: '!' NAME
+        # _tmp_253: '!' NAME
         mark = self._mark()
         if (literal := self.expect_literal("!")) and (name := self.name()):
             literal = Codon.unwrap(literal)
@@ -11546,8 +11601,8 @@ class CodonParser(Parser):
         name = None
         return None
 
-    def _tmp_256(self) -> Optional:
-        # _tmp_256: ':' | '}'
+    def _tmp_254(self) -> Optional:
+        # _tmp_254: ':' | '}'
         mark = self._mark()
         if literal := self.expect_literal(":"):
             literal = Codon.unwrap(literal)
@@ -11561,8 +11616,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_257(self) -> Optional:
-        # _tmp_257: yield_expr | star_expressions
+    def _tmp_255(self) -> Optional:
+        # _tmp_255: yield_expr | star_expressions
         mark = self._mark()
         if yield_expr := self.yield_expr():
             yield_expr = Codon.unwrap(yield_expr)
@@ -11576,8 +11631,8 @@ class CodonParser(Parser):
         star_expressions = None
         return None
 
-    def _tmp_258(self) -> Optional:
-        # _tmp_258: '!' NAME
+    def _tmp_256(self) -> Optional:
+        # _tmp_256: '!' NAME
         mark = self._mark()
         if (literal := self.expect_literal("!")) and (name := self.name()):
             literal = Codon.unwrap(literal)
@@ -11588,8 +11643,8 @@ class CodonParser(Parser):
         name = None
         return None
 
-    def _loop0_259(self) -> List:
-        # _loop0_259: fstring_format_char
+    def _loop0_257(self) -> List:
+        # _loop0_257: fstring_format_char
         mark = self._mark()
         children = []
         while fstring_format_char_ := self.fstring_format_char():
@@ -11600,8 +11655,8 @@ class CodonParser(Parser):
         fstring_format_char = None
         return children
 
-    def _tmp_260(self) -> Optional:
-        # _tmp_260: yield_expr | star_expressions
+    def _tmp_258(self) -> Optional:
+        # _tmp_258: yield_expr | star_expressions
         mark = self._mark()
         if yield_expr := self.yield_expr():
             yield_expr = Codon.unwrap(yield_expr)
@@ -11615,8 +11670,8 @@ class CodonParser(Parser):
         star_expressions = None
         return None
 
-    def _tmp_261(self) -> Optional:
-        # _tmp_261: '!' NAME
+    def _tmp_259(self) -> Optional:
+        # _tmp_259: '!' NAME
         mark = self._mark()
         if (literal := self.expect_literal("!")) and (name := self.name()):
             literal = Codon.unwrap(literal)
@@ -11627,8 +11682,8 @@ class CodonParser(Parser):
         name = None
         return None
 
-    def _tmp_262(self) -> Optional:
-        # _tmp_262: ':' | '}'
+    def _tmp_260(self) -> Optional:
+        # _tmp_260: ':' | '}'
         mark = self._mark()
         if literal := self.expect_literal(":"):
             literal = Codon.unwrap(literal)
@@ -11642,8 +11697,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_263(self) -> Optional:
-        # _tmp_263: star_targets '='
+    def _tmp_261(self) -> Optional:
+        # _tmp_261: star_targets '='
         mark = self._mark()
         if (z := self.star_targets()) and (self.expect_literal("=")):
             z = Codon.unwrap(z)
@@ -11652,38 +11707,38 @@ class CodonParser(Parser):
         z = None
         return None
 
+    def _tmp_262(self) -> Optional:
+        # _tmp_262: '.' | '...'
+        mark = self._mark()
+        if literal := self.expect_literal("."):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("..."):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
+    def _tmp_263(self) -> Optional:
+        # _tmp_263: '.' | '...'
+        mark = self._mark()
+        if literal := self.expect_literal("."):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        if literal := self.expect_literal("..."):
+            literal = Codon.unwrap(literal)
+            return literal
+        self._reset(mark)
+        literal = None
+        return None
+
     def _tmp_264(self) -> Optional:
-        # _tmp_264: '.' | '...'
-        mark = self._mark()
-        if literal := self.expect_literal("."):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("..."):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _tmp_265(self) -> Optional:
-        # _tmp_265: '.' | '...'
-        mark = self._mark()
-        if literal := self.expect_literal("."):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        if literal := self.expect_literal("..."):
-            literal = Codon.unwrap(literal)
-            return literal
-        self._reset(mark)
-        literal = None
-        return None
-
-    def _tmp_266(self) -> Optional:
-        # _tmp_266: "llvm" | "python"
+        # _tmp_264: "llvm" | "python"
         mark = self._mark()
         if literal := self.expect_literal("llvm"):
             literal = Codon.unwrap(literal)
@@ -11697,8 +11752,8 @@ class CodonParser(Parser):
         literal = None
         return None
 
-    def _tmp_267(self) -> Optional:
-        # _tmp_267: 'not' 'break'
+    def _tmp_265(self) -> Optional:
+        # _tmp_265: 'not' 'break'
         mark = self._mark()
         if (literal := self.expect_literal("not")) and (literal_1 := self.expect_literal("break")):
             literal = Codon.unwrap(literal)
@@ -11709,8 +11764,8 @@ class CodonParser(Parser):
         literal_1 = None
         return None
 
-    def _tmp_268(self) -> Optional:
-        # _tmp_268: ',' expression
+    def _tmp_266(self) -> Optional:
+        # _tmp_266: ',' expression
         mark = self._mark()
         if (self.expect_literal(",")) and (c := self.expression()):
             c = Codon.unwrap(c)
@@ -11719,8 +11774,8 @@ class CodonParser(Parser):
         c = None
         return None
 
-    def _tmp_269(self) -> Optional:
-        # _tmp_269: ',' star_expression
+    def _tmp_267(self) -> Optional:
+        # _tmp_267: ',' star_expression
         mark = self._mark()
         if (self.expect_literal(",")) and (c := self.star_expression()):
             c = Codon.unwrap(c)
@@ -11729,8 +11784,8 @@ class CodonParser(Parser):
         c = None
         return None
 
-    def _tmp_270(self) -> Optional:
-        # _tmp_270: pipe_operator disjunction
+    def _tmp_268(self) -> Optional:
+        # _tmp_268: pipe_operator disjunction
         mark = self._mark()
         if (p := self.pipe_operator()) and (d := self.disjunction()):
             p = Codon.unwrap(p)
@@ -11741,8 +11796,8 @@ class CodonParser(Parser):
         d = None
         return None
 
-    def _tmp_271(self) -> Optional:
-        # _tmp_271: 'or' conjunction
+    def _tmp_269(self) -> Optional:
+        # _tmp_269: 'or' conjunction
         mark = self._mark()
         if (self.expect_literal("or")) and (c := self.conjunction()):
             c = Codon.unwrap(c)
@@ -11751,8 +11806,8 @@ class CodonParser(Parser):
         c = None
         return None
 
-    def _tmp_272(self) -> Optional:
-        # _tmp_272: 'and' inversion
+    def _tmp_270(self) -> Optional:
+        # _tmp_270: 'and' inversion
         mark = self._mark()
         if (self.expect_literal("and")) and (c := self.inversion()):
             c = Codon.unwrap(c)
@@ -11761,8 +11816,8 @@ class CodonParser(Parser):
         c = None
         return None
 
-    def _tmp_273(self) -> Optional:
-        # _tmp_273: slice | starred_expression
+    def _tmp_271(self) -> Optional:
+        # _tmp_271: slice | starred_expression
         mark = self._mark()
         if slice := self.slice():
             slice = Codon.unwrap(slice)
@@ -11776,56 +11831,56 @@ class CodonParser(Parser):
         starred_expression = None
         return None
 
-    def _tmp_274(self) -> Optional:
-        # _tmp_274: 'if' disjunction
+    def _tmp_272(self) -> Optional:
+        # _tmp_272: 'if' disjunction
         mark = self._mark()
         if (self.expect_literal("if")) and (z := self.disjunction()):
             z = Codon.unwrap(z)
             return z
         self._reset(mark)
         z = None
+        return None
+
+    def _tmp_273(self) -> Optional:
+        # _tmp_273: 'if' disjunction
+        mark = self._mark()
+        if (self.expect_literal("if")) and (z := self.disjunction()):
+            z = Codon.unwrap(z)
+            return z
+        self._reset(mark)
+        z = None
+        return None
+
+    def _tmp_274(self) -> Optional:
+        # _tmp_274: ',' star_target
+        mark = self._mark()
+        if (self.expect_literal(",")) and (c := self.star_target()):
+            c = Codon.unwrap(c)
+            return c
+        self._reset(mark)
+        c = None
         return None
 
     def _tmp_275(self) -> Optional:
-        # _tmp_275: 'if' disjunction
+        # _tmp_275: ',' star_target
         mark = self._mark()
-        if (self.expect_literal("if")) and (z := self.disjunction()):
-            z = Codon.unwrap(z)
-            return z
+        if (self.expect_literal(",")) and (c := self.star_target()):
+            c = Codon.unwrap(c)
+            return c
         self._reset(mark)
-        z = None
+        c = None
         return None
 
     def _tmp_276(self) -> Optional:
-        # _tmp_276: ',' star_target
+        # _tmp_276: ','.(starred_expression | (assignment_expression | expression !':=') !'=')+ ',' kwargs
         mark = self._mark()
-        if (self.expect_literal(",")) and (c := self.star_target()):
-            c = Codon.unwrap(c)
-            return c
-        self._reset(mark)
-        c = None
-        return None
-
-    def _tmp_277(self) -> Optional:
-        # _tmp_277: ',' star_target
-        mark = self._mark()
-        if (self.expect_literal(",")) and (c := self.star_target()):
-            c = Codon.unwrap(c)
-            return c
-        self._reset(mark)
-        c = None
-        return None
-
-    def _tmp_278(self) -> Optional:
-        # _tmp_278: ','.(starred_expression | (assignment_expression | expression !':=') !'=')+ ',' kwargs
-        mark = self._mark()
-        if (self._gather_291()) and (self.expect_literal(",")) and (self.kwargs()):
+        if (self._gather_289()) and (self.expect_literal(",")) and (self.kwargs()):
             return True
         self._reset(mark)
         return None
 
-    def _tmp_279(self) -> Optional:
-        # _tmp_279: starred_expression !'='
+    def _tmp_277(self) -> Optional:
+        # _tmp_277: starred_expression !'='
         mark = self._mark()
         if (starred_expression := self.starred_expression()) and (
             self.negative_lookahead(self.expect_literal, "=")
@@ -11836,8 +11891,8 @@ class CodonParser(Parser):
         starred_expression = None
         return None
 
-    def _tmp_280(self) -> Optional:
-        # _tmp_280: list | tuple | genexp
+    def _tmp_278(self) -> Optional:
+        # _tmp_278: list | tuple | genexp
         mark = self._mark()
         if list := self.list():
             list = Codon.unwrap(list)
@@ -11856,8 +11911,8 @@ class CodonParser(Parser):
         genexp = None
         return None
 
-    def _tmp_281(self) -> Optional:
-        # _tmp_281: 'True' | 'None' | 'False'
+    def _tmp_279(self) -> Optional:
+        # _tmp_279: 'True' | 'None' | 'False'
         mark = self._mark()
         if literal := self.expect_literal("True"):
             literal = Codon.unwrap(literal)
@@ -11876,34 +11931,34 @@ class CodonParser(Parser):
         literal = None
         return None
 
+    def _tmp_280(self) -> Optional:
+        # _tmp_280: star_targets '='
+        mark = self._mark()
+        if (self.star_targets()) and (self.expect_literal("=")):
+            return True
+        self._reset(mark)
+        return None
+
+    def _tmp_281(self) -> Optional:
+        # _tmp_281: star_targets '='
+        mark = self._mark()
+        if (self.star_targets()) and (self.expect_literal("=")):
+            return True
+        self._reset(mark)
+        return None
+
     def _tmp_282(self) -> Optional:
-        # _tmp_282: star_targets '='
+        # _tmp_282: ',' (')' | '**')
         mark = self._mark()
-        if (self.star_targets()) and (self.expect_literal("=")):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_283(self) -> Optional:
-        # _tmp_283: star_targets '='
-        mark = self._mark()
-        if (self.star_targets()) and (self.expect_literal("=")):
-            return True
-        self._reset(mark)
-        return None
-
-    def _tmp_284(self) -> Optional:
-        # _tmp_284: ',' (')' | '**')
-        mark = self._mark()
-        if (c := self.expect_literal(",")) and (self._tmp_293()):
+        if (c := self.expect_literal(",")) and (self._tmp_291()):
             c = Codon.unwrap(c)
             return c
         self._reset(mark)
         c = None
         return None
 
-    def _tmp_285(self) -> Optional:
-        # _tmp_285: ':' | '**'
+    def _tmp_283(self) -> Optional:
+        # _tmp_283: ':' | '**'
         mark = self._mark()
         if literal := self.expect_literal(":"):
             literal = Codon.unwrap(literal)
@@ -11915,6 +11970,28 @@ class CodonParser(Parser):
             return literal
         self._reset(mark)
         literal = None
+        return None
+
+    def _tmp_284(self) -> Optional:
+        # _tmp_284: expression ['as' star_target]
+        mark = self._mark()
+        if (expression := self.expression()) and (opt := self._tmp_292(),):
+            expression = Codon.unwrap(expression)
+            return [expression, opt]
+        self._reset(mark)
+        expression = None
+        opt = None
+        return None
+
+    def _tmp_285(self) -> Optional:
+        # _tmp_285: expressions ['as' star_target]
+        mark = self._mark()
+        if (expressions := self.expressions()) and (opt := self._tmp_293(),):
+            expressions = Codon.unwrap(expressions)
+            return [expressions, opt]
+        self._reset(mark)
+        expressions = None
+        opt = None
         return None
 
     def _tmp_286(self) -> Optional:
@@ -11940,40 +12017,18 @@ class CodonParser(Parser):
         return None
 
     def _tmp_288(self) -> Optional:
-        # _tmp_288: expression ['as' star_target]
-        mark = self._mark()
-        if (expression := self.expression()) and (opt := self._tmp_296(),):
-            expression = Codon.unwrap(expression)
-            return [expression, opt]
-        self._reset(mark)
-        expression = None
-        opt = None
-        return None
-
-    def _tmp_289(self) -> Optional:
-        # _tmp_289: expressions ['as' star_target]
-        mark = self._mark()
-        if (expressions := self.expressions()) and (opt := self._tmp_297(),):
-            expressions = Codon.unwrap(expressions)
-            return [expressions, opt]
-        self._reset(mark)
-        expressions = None
-        opt = None
-        return None
-
-    def _tmp_290(self) -> Optional:
-        # _tmp_290: 'as' NAME
+        # _tmp_288: 'as' NAME
         mark = self._mark()
         if (self.expect_literal("as")) and (self.name()):
             return True
         self._reset(mark)
         return None
 
-    def _loop0_292(self) -> List:
-        # _loop0_292: ',' (starred_expression | (assignment_expression | expression !':=') !'=')
+    def _loop0_290(self) -> List:
+        # _loop0_290: ',' (starred_expression | (assignment_expression | expression !':=') !'=')
         mark = self._mark()
         children = []
-        while (self.expect_literal(",")) and (elem_ := self._tmp_298()):
+        while (self.expect_literal(",")) and (elem_ := self._tmp_296()):
             elem = Codon.unwrap(elem_)
             children.append(elem)
             mark = self._mark()
@@ -11981,10 +12036,10 @@ class CodonParser(Parser):
         elem = None
         return children
 
-    def _gather_291(self) -> Optional:
-        # _gather_291: (starred_expression | (assignment_expression | expression !':=') !'=') _loop0_292
+    def _gather_289(self) -> Optional:
+        # _gather_289: (starred_expression | (assignment_expression | expression !':=') !'=') _loop0_290
         mark = self._mark()
-        if (elem := self._tmp_298()) is not None and (seq := self._loop0_292()) is not None:
+        if (elem := self._tmp_296()) is not None and (seq := self._loop0_290()) is not None:
             elem = Codon.unwrap(elem)
             seq = Codon.unwrap(seq)
             return [elem] + seq
@@ -11993,8 +12048,8 @@ class CodonParser(Parser):
         seq = None
         return None
 
-    def _tmp_293(self) -> Optional:
-        # _tmp_293: ')' | '**'
+    def _tmp_291(self) -> Optional:
+        # _tmp_291: ')' | '**'
         mark = self._mark()
         if literal := self.expect_literal(")"):
             literal = Codon.unwrap(literal)
@@ -12006,6 +12061,26 @@ class CodonParser(Parser):
             return literal
         self._reset(mark)
         literal = None
+        return None
+
+    def _tmp_292(self) -> Optional:
+        # _tmp_292: 'as' star_target
+        mark = self._mark()
+        if (self.expect_literal("as")) and (s := self.star_target()):
+            s = Codon.unwrap(s)
+            return s
+        self._reset(mark)
+        s = None
+        return None
+
+    def _tmp_293(self) -> Optional:
+        # _tmp_293: 'as' star_target
+        mark = self._mark()
+        if (self.expect_literal("as")) and (s := self.star_target()):
+            s = Codon.unwrap(s)
+            return s
+        self._reset(mark)
+        s = None
         return None
 
     def _tmp_294(self) -> Optional:
@@ -12029,42 +12104,22 @@ class CodonParser(Parser):
         return None
 
     def _tmp_296(self) -> Optional:
-        # _tmp_296: 'as' star_target
-        mark = self._mark()
-        if (self.expect_literal("as")) and (s := self.star_target()):
-            s = Codon.unwrap(s)
-            return s
-        self._reset(mark)
-        s = None
-        return None
-
-    def _tmp_297(self) -> Optional:
-        # _tmp_297: 'as' star_target
-        mark = self._mark()
-        if (self.expect_literal("as")) and (s := self.star_target()):
-            s = Codon.unwrap(s)
-            return s
-        self._reset(mark)
-        s = None
-        return None
-
-    def _tmp_298(self) -> Optional:
-        # _tmp_298: starred_expression | (assignment_expression | expression !':=') !'='
+        # _tmp_296: starred_expression | (assignment_expression | expression !':=') !'='
         mark = self._mark()
         if starred_expression := self.starred_expression():
             starred_expression = Codon.unwrap(starred_expression)
             return starred_expression
         self._reset(mark)
         starred_expression = None
-        if (_tmp_299 := self._tmp_299()) and (self.negative_lookahead(self.expect_literal, "=")):
-            _tmp_299 = Codon.unwrap(_tmp_299)
-            return _tmp_299
+        if (_tmp_297 := self._tmp_297()) and (self.negative_lookahead(self.expect_literal, "=")):
+            _tmp_297 = Codon.unwrap(_tmp_297)
+            return _tmp_297
         self._reset(mark)
-        _tmp_299 = None
+        _tmp_297 = None
         return None
 
-    def _tmp_299(self) -> Optional:
-        # _tmp_299: assignment_expression | expression !':='
+    def _tmp_297(self) -> Optional:
+        # _tmp_297: assignment_expression | expression !':='
         mark = self._mark()
         if assignment_expression := self.assignment_expression():
             assignment_expression = Codon.unwrap(assignment_expression)

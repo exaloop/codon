@@ -79,7 +79,7 @@ class Attr(Enum):
 class Node:
     """Base class for parser AST nodes."""
 
-    @dataclass(init=False)
+    @dataclass(init=False, eq=True)
     class SrcInfo:
         file: str
         line: int
@@ -743,6 +743,15 @@ class GeneratorExpr(Expr):
         SetGenerator = 2
         TupleGenerator = 3
         DictGenerator = 4
+
+    @dataclass
+    class _Comprehension(Expr):
+        """Parser-only carrier used until a GeneratorExpr loop nest is built."""
+
+        target: Expr
+        iter: Expr
+        ifs: list[Expr]
+        is_async: bool = False
 
     kind: GeneratorExpr.Kind = Kind.Generator
     loops: ForStmt

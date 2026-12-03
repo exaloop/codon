@@ -848,32 +848,42 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   runtimeInfo.niceName = t->prettyString();
   runtimeInfo.baseName = t->name;
   runtimeInfo.mro.push_back(handle);
+
+  auto *info = &runtimeInfo;
+  if (cast<ir::RefType>(handle)) {
+    // A base class can reference this type through its fields
+    // Create stubs before realizing bases
+    handle->setRuntimeInfo(std::move(runtimeInfo));
+    info = handle->getRuntimeInfo();
+    realization->ir = handle;
+  }
   for (const auto &base : realization->bases) {
     auto baseType = realize(base.get())->getClass();
-    runtimeInfo.mro.push_back(makeIRType(baseType));
+    info->mro.push_back(makeIRType(baseType));
   }
-  for (auto *base : runtimeInfo.mro) {
+  for (auto *base : info->mro) {
     auto baseName = base->getAstType()->getClass()->name;
     if (baseName == StdlibTypes::BaseException)
-      runtimeInfo.exceptionBase = base;
+      info->exceptionBase = base;
     if (baseName == getMangledClass("std.internal.types.error", "SystemExit"))
-      runtimeInfo.systemExitBase = base;
+      info->systemExitBase = base;
   }
   if (!t->is(StdlibTypes::UnrealizedType)) {
     if (t->is(StdlibTypes::Int)) { // special case for Int[N] to avoid recursion
-      runtimeInfo.parameters.push_back(handle);
+      info->parameters.push_back(handle);
     } else {
       for (const auto &generic : t->generics) {
         auto *parameter = generic.getType();
         if (auto *literal = parameter->getStatic())
           parameter = literal->getNonStaticType();
-        runtimeInfo.parameters.push_back(makeIRType(parameter->getClass()));
+        info->parameters.push_back(makeIRType(parameter->getClass()));
       }
     }
   }
-  handle->setRuntimeInfo(std::move(runtimeInfo));
+  if (info == &runtimeInfo)
+    handle->setRuntimeInfo(std::move(runtimeInfo));
 
-  return cls->realizations[realizedName]->ir = handle;
+  return realization->ir = handle;
 }
 
 /// Make IR node for a realized function.

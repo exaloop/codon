@@ -8,7 +8,7 @@ def parse(
     file: str | None = None,
     code: str | None = None,
     verbose=False,
-    rule: str = "start",
+    rule: Literal[str] = "start",
     line_offset=0,
 ) -> ast.Node:
     assert file is not None or code is not None, "bad arguments"

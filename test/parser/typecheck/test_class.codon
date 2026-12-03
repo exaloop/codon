@@ -137,6 +137,14 @@ class Node2:
         self.children = []
 print Node2(3).data #: 3
 
+class Parent:
+    children: List[Child]
+
+class Child(Parent):
+    pass
+
+print Child.__name__ #: Child
+
 #%% forward_class_annotations,barebones
 class First:
     item: Later
