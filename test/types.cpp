@@ -486,6 +486,18 @@ def make() -> int:
   }
 }
 
+TEST(PythonExtensionTest, ReportsIncompleteParameterType) {
+  auto options = codon::Options::getDefault("build/codon_test");
+  options->pyext = true;
+  codon::Compiler compiler(*options);
+  auto error = compiler.parseCode("extension_types.codon",
+                                  "def names(rows: list[dict]):\n  return len(rows)\n");
+  ASSERT_TRUE(bool(error));
+  EXPECT_NE(llvm::toString(std::move(error))
+                .find("Python extension parameter 'rows' needs a concrete type"),
+            std::string::npos);
+}
+
 TEST(FieldInitializationTest, ReusesSharedHelperSummaries) {
   // Each level has two edges to the same helper, but the graph has only 25 helpers.
   // Without completed summaries, analysis repeats exponentially despite having no

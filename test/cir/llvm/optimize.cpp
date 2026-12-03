@@ -581,7 +581,8 @@ def heap_frames(value: V):
   unsigned returns = 0;
   for (auto &block : *frames) {
     if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator())) {
-      auto bits = llvm::computeKnownBits(ret->getReturnValue(), module->getDataLayout());
+      auto bits =
+          llvm::computeKnownBits(ret->getReturnValue(), module->getDataLayout());
       EXPECT_GE(bits.countMinTrailingZeros(), 6u);
       ++returns;
     }

@@ -45,28 +45,18 @@ R_OK: Literal[int] = 4
 W_OK: Literal[int] = 2
 X_OK: Literal[int] = 1
 
-O_RDONLY: Literal[int] = 0
-O_WRONLY: Literal[int] = 1
-O_RDWR: Literal[int] = 2
+O_RDONLY: Literal[int] = static._fcntl("O_RDONLY")
+O_WRONLY: Literal[int] = static._fcntl("O_WRONLY")
+O_RDWR: Literal[int] = static._fcntl("O_RDWR")
+O_APPEND: Literal[int] = static._fcntl("O_APPEND")
+O_CREAT: Literal[int] = static._fcntl("O_CREAT")
+O_EXCL: Literal[int] = static._fcntl("O_EXCL")
+O_TRUNC: Literal[int] = static._fcntl("O_TRUNC")
 if static.platform() == "win32":
-    O_APPEND: Literal[int] = 0x8
-    O_CREAT: Literal[int] = 0x100
-    O_EXCL: Literal[int] = 0x400
-    O_TRUNC: Literal[int] = 0x200
-    O_BINARY: Literal[int] = 0x8000
-    O_NOINHERIT: Literal[int] = 0x80
-elif static.platform() == "darwin":
-    O_APPEND: Literal[int] = 0x8
-    O_CREAT: Literal[int] = 0x200
-    O_EXCL: Literal[int] = 0x800
-    O_TRUNC: Literal[int] = 0x400
-    O_CLOEXEC: Literal[int] = 0x1000000
+    O_BINARY: Literal[int] = static._fcntl("O_BINARY")
+    O_NOINHERIT: Literal[int] = static._fcntl("O_NOINHERIT")
 else:
-    O_APPEND: Literal[int] = 0x400
-    O_CREAT: Literal[int] = 0x40
-    O_EXCL: Literal[int] = 0x80
-    O_TRUNC: Literal[int] = 0x200
-    O_CLOEXEC: Literal[int] = 0x80000
+    O_CLOEXEC: Literal[int] = static._fcntl("O_CLOEXEC")
 
 def fspath(path):
     if isinstance(path, (str, bytes)):
@@ -648,16 +638,17 @@ def chmod(path: str, mode: int, *, follow_symlinks: bool = True):
         if not follow_symlinks:
             raise NotImplementedError("chmod without following symlinks is not supported on Windows")
         return _win32.chmod(path, mode)
-    if not follow_symlinks:
-        from C import fchmodat(i32, cobj, u32, i32) -> i32
-        directory = -2 if static.platform() == "darwin" else -100
-        flags = 0x20 if static.platform() == "darwin" else 0x100
-        if fchmodat(i32(directory), _cstring(path), u32(mode), i32(flags)) != i32(0):
+    else:
+        if not follow_symlinks:
+            from C import fchmodat(i32, cobj, u32, i32) -> i32
+            directory = static._fcntl("AT_FDCWD")
+            flags = static._fcntl("AT_SYMLINK_NOFOLLOW")
+            if fchmodat(i32(directory), _cstring(path), u32(mode), i32(flags)) != i32(0):
+                _error("chmod", path)
+            return
+        from C import chmod(cobj, u32) -> i32
+        if chmod(_cstring(path), u32(mode)) != i32(0):
             _error("chmod", path)
-        return
-    from C import chmod(cobj, u32) -> i32
-    if chmod(_cstring(path), u32(mode)) != i32(0):
-        _error("chmod", path)
 
 def getpid() -> int:
     if static.platform() == "win32":

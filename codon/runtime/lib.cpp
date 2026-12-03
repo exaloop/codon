@@ -414,6 +414,8 @@ extern char **environ;
 SEQ_FUNC char **seq_env() { return environ; }
 #endif
 
+SEQ_FUNC int32_t seq_errno() { return errno; }
+
 #ifndef _WIN32
 SEQ_FUNC int32_t seq_os_open(const char *path, int32_t flags, uint32_t mode) {
   return open(path, flags | O_CLOEXEC, static_cast<mode_t>(mode));

@@ -98,18 +98,8 @@ class NameError(Exception):
         self.python_type = self.__class__._pytype
 
 def _errno() -> int:
-    import internal.static as static
-    if static.platform() == "darwin":
-        from C import __error() -> Ptr[i32]
-        return int(__error()[0])
-    elif static.platform() == "win32":
-        from C import _get_errno(Ptr[i32]) -> i32
-        code = i32(0)
-        _get_errno(__ptr__(code))
-        return int(code)
-    else:
-        from C import __errno_location() -> Ptr[i32]
-        return int(__errno_location()[0])
+    from C import seq_errno() -> i32
+    return int(seq_errno())
 
 class OSError(Exception):
     _pytype: ClassVar[cobj] = cobj()

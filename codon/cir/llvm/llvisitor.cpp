@@ -889,13 +889,15 @@ void LLVMVisitor::writeToPythonExtension(const PyModule &pymod,
   auto *zero32 = B->getInt32(0);
   auto *zero8 = B->getInt8(0);
   auto *null = llvm::Constant::getNullValue(ptr);
-  auto *pyTypeType = new llvm::GlobalVariable(*M, ptr, /*isConstant=*/false,
-                                              llvm::GlobalValue::ExternalLinkage,
-                                              /*Initializer=*/nullptr, "PyType_Type");
   const bool importPythonData =
       llvm::Triple(M->getTargetTriple()).isWindowsMSVCEnvironment();
-  if (importPythonData)
-    pyTypeType->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
+  auto pythonData = [&](llvm::StringRef name) {
+    auto *var = llvm::cast<llvm::GlobalVariable>(M->getOrInsertGlobal(name, ptr));
+    if (importPythonData)
+      var->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
+    return var;
+  };
+  auto *pyTypeType = pythonData("PyType_Type");
 
   auto allocUncollectable = llvm::cast<llvm::Function>(
       makeAllocFunc(/*atomic=*/false, /*uncollectable=*/true).getCallee());
@@ -1293,6 +1295,34 @@ void LLVMVisitor::writeToPythonExtension(const PyModule &pymod,
       M->getOrInsertFunction("PyInit_" + pymod.name, ptr).getCallee());
   auto *block = llvm::BasicBlock::Create(*context, "entry", pyModuleInit);
   B->SetInsertPoint(block);
+
+  // Check the interpreter's actual PyObject header before using any generated
+  // layout or executing module code, even when a free-threaded build enables its GIL.
+  auto *size =
+      B->CreateCall(M->getOrInsertFunction("PyObject_GetAttrString", ptr, ptr, ptr),
+                    {pythonData("PyBaseObject_Type"), pyString("__basicsize__")});
+  auto *checkABI = llvm::BasicBlock::Create(*context, "check.abi", pyModuleInit);
+  auto *badABI = llvm::BasicBlock::Create(*context, "incompatible.abi", pyModuleInit);
+  auto *init = llvm::BasicBlock::Create(*context, "init", pyModuleInit);
+  auto *error = llvm::BasicBlock::Create(*context, "error", pyModuleInit);
+  B->CreateCondBr(B->CreateIsNull(size), error, checkABI);
+  B->SetInsertPoint(checkABI);
+  auto *headerSize =
+      B->CreateCall(M->getOrInsertFunction("PyLong_AsSsize_t", i64, ptr), size);
+  B->CreateCall(pyDecRef, size);
+  B->CreateCondBr(
+      B->CreateICmpEQ(headerSize, llvm::ConstantExpr::getSizeOf(pyObjectType)), init,
+      badABI);
+  B->SetInsertPoint(badABI);
+  B->CreateCall(
+      M->getOrInsertFunction("PyErr_SetString", B->getVoidTy(), ptr, ptr),
+      {B->CreateLoad(ptr, pythonData("PyExc_ImportError")),
+       pyString("Codon extensions require the standard CPython object layout; "
+                "free-threaded CPython is not supported")});
+  B->CreateBr(error);
+  B->SetInsertPoint(error);
+  B->CreateRet(null);
+  B->SetInsertPoint(init);
 
   if (auto *main = M->getFunction("main")) {
     main->setName(MAIN_UNCLASH);
@@ -2608,8 +2638,8 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
         align, B->getInt64(getHeapAlignment(M->getDataLayout()).value()));
     auto *padding = B->CreateSelect(overAligned, B->CreateSub(align, B->getInt64(1)),
                                     B->getInt64(0));
-    auto *raw = B->CreateCall(makeAllocFunc(/*atomic=*/false),
-                              B->CreateAdd(size, padding));
+    auto *raw =
+        B->CreateCall(makeAllocFunc(/*atomic=*/false), B->CreateAdd(size, padding));
     // The GC traces interior pointers; frames are not explicitly freed.
     auto *indexType = M->getDataLayout().getIndexType(raw->getType());
     auto *offset = B->CreateZExtOrTrunc(padding, indexType);
@@ -4034,7 +4064,8 @@ void LLVMVisitor::visit(const ExtractInstr *x) {
     auto *type = getLLVMType(x->getType());
     const auto &layout = M->getDataLayout();
     value = B->CreateAlignedLoad(
-        type, address, std::min(layout.getABITypeAlign(type), getHeapAlignment(layout)));
+        type, address,
+        std::min(layout.getABITypeAlign(type), getHeapAlignment(layout)));
     return;
   }
   value = B->CreateExtractValue(value, index);
@@ -4056,9 +4087,9 @@ void LLVMVisitor::visit(const InsertInstr *x) {
   auto *address =
       getFieldAddress(lhs, refType, x->getField(), exact ? exact->type : nullptr);
   const auto &layout = M->getDataLayout();
-  B->CreateAlignedStore(rhs, address,
-                        std::min(layout.getABITypeAlign(rhs->getType()),
-                                 getHeapAlignment(layout)));
+  B->CreateAlignedStore(
+      rhs, address,
+      std::min(layout.getABITypeAlign(rhs->getType()), getHeapAlignment(layout)));
   value = lhs;
 }
 

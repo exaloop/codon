@@ -435,7 +435,7 @@ public:
   Expr *transformStaticPrintFn(CallExpr *) const;
   Expr *transformHasRttiFn(const CallExpr *);
   Expr *transformStaticFnCanCall(CallExpr *);
-  Expr *transformStaticFnArgHasType(CallExpr *);
+  Expr *transformStaticFnArgHasType(CallExpr *, bool pythonExport = false);
   Expr *transformStaticFnArgGetType(CallExpr *);
   Expr *transformStaticFnArgs(CallExpr *);
   Expr *transformStaticFnArgKind(CallExpr *);
@@ -448,6 +448,7 @@ public:
   Expr *transformStaticFormat(CallExpr *);
   Expr *transformStaticIntToStr(CallExpr *);
   Expr *transformStaticPlatform(CallExpr *);
+  Expr *transformStaticFcntl(CallExpr *);
   Expr *transformStaticContains(CallExpr *);
   SuiteStmt *generateFunctionCallInternalAST(types::FuncType *);
   SuiteStmt *generateUnionNewAST(const types::FuncType *);

@@ -1922,6 +1922,10 @@ class _PyWrap:
             map=lambda f, a: f(*a).__to_py__()
         )
 
+    @__generated__
+    def _has_arg_type(F, i: Literal[int]) -> Literal[bool]:
+        pass
+
     def _args_from_py(fn, args):
         @llvm
         def err(fail: Ptr[bool], T: type = NoneType) -> T:
@@ -1929,7 +1933,7 @@ class _PyWrap:
             ret {=T} zeroinitializer
 
         def get_arg(F, p, k, fail: Ptr[bool], i: Literal[int]):
-            if static.function.has_type(F, i):
+            if _PyWrap._has_arg_type(F, i):
                 return static.function.get_type(F, i).__from_py__(p[i]) if p[i] != cobj() else (
                     static.function.get_default(F, i) if static.function.has_default(F, i)
                     else err(fail, static.function.get_type(F, i))
