@@ -370,6 +370,44 @@ TEST(IntrinsicCodegenTest, TypeQueriesAreConstantsBeforeOptimization) {
       testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
+TEST(LLVMOptimizationTest, FoldsSpecialFloatStringLiterals) {
+  auto compiler = compileAndOptimize(R"(
+@export
+def literal_inf() -> float:
+    return float("+Infinity")
+@export
+def literal_nan() -> float:
+    return float("-NaN")
+@export
+def dynamic_float(s: str) -> float:
+    return float(s)
+)");
+  auto *module = compiler->getLLVMVisitor()->getModule();
+  for (auto name : {"literal_inf", "literal_nan"}) {
+    auto *function = module->getFunction(name);
+    ASSERT_NE(function, nullptr);
+    auto *ret =
+        llvm::dyn_cast<llvm::ReturnInst>(function->getEntryBlock().getTerminator());
+    ASSERT_NE(ret, nullptr);
+    auto *constant = llvm::dyn_cast<llvm::ConstantFP>(ret->getReturnValue());
+    ASSERT_NE(constant, nullptr) << name;
+    if (llvm::StringRef(name) == "literal_inf")
+      EXPECT_TRUE(constant->isInfinity() && !constant->isNegative());
+    else
+      EXPECT_TRUE(constant->isNaN() && constant->isNegative());
+    EXPECT_EQ(function->getEntryBlock().size(), 1u) << name;
+  }
+
+  auto *dynamic = module->getFunction("dynamic_float");
+  auto *parser = module->getFunction("seq_float_from_str");
+  ASSERT_NE(dynamic, nullptr);
+  ASSERT_NE(parser, nullptr);
+  EXPECT_TRUE(llvm::any_of(llvm::instructions(dynamic), [&](llvm::Instruction &inst) {
+    auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    return call && call->getCalledFunction() == parser;
+  }));
+}
+
 TEST(SIMDCodegenTest, PreservesUnalignedVectorMemoryAccess) {
   ASSERT_EXIT(
       {

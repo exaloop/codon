@@ -63,6 +63,23 @@ TEST(ASTFormattingTest, FloatValues) {
   }
 }
 
+TEST(NumpyTypeTest, RejectsStaticallyInvalidNestedArrays) {
+  for (const auto &[expr, diagnostic] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"np.array((1, None), dtype=int)", "None is not a numeric array element"},
+           {"np.array(((1,), 2))", "array dimensions mismatch"},
+           {"np.shape((np.ones(2), np.ones((1, 2))))", "array dimensions mismatch"},
+           {"np.array(((1,), (2, 3)))", "array dimensions mismatch"}}) {
+    auto options = codon::Options::getDefault("build/codon_test");
+    codon::Compiler compiler(*options);
+    auto error =
+        compiler.parseCode("invalid_array.codon", "import numpy as np\n" + expr + "\n");
+    ASSERT_TRUE(bool(error)) << expr;
+    EXPECT_NE(llvm::toString(std::move(error)).find(diagnostic), std::string::npos)
+        << expr;
+  }
+}
+
 TEST(TypeCoreTest, NewFunctionRealizationIsIncomplete) {
   auto realization =
       std::make_shared<codon::ast::Cache::Function::FunctionRealization>();

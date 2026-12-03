@@ -36,7 +36,15 @@ def _divmod(a: F, b: F, F: type) -> Tuple[F, F]:
 
         return (floordiv, mod)
     else:
-        return (a.cdiv(b).__trunc__(), a.cmod(b))
+        mod = a.cmod(b)
+        div = a.cdiv(b)
+        q = div.__trunc__()
+        if q and mod and q == div and q.__abs__() < F(_inf()):
+            # Division may have rounded up to an integer. Use a fused residual:
+            # forming a - mod directly can round away the entire remainder.
+            residual = (-q)._fma(b, a)
+            q += (residual - mod).cdiv(b)._round()
+        return (q, mod)
 
 @extend
 class float:

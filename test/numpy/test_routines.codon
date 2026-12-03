@@ -111,6 +111,39 @@ def test_nested_array_construction():
     assert (np.array([values], dtype=float) == np.arange(6, dtype=float)).all()
 
 test_nested_array_construction()
+
+@test
+def test_nullable_array_construction():
+    xs: List[Optional[int]] = [3, None]
+    for arr in (np.array(xs), np.array(xs, dtype=Optional[int])):
+        assert arr.dtype is Optional[int] and arr.shape == (2,)
+        assert arr[0] == 3 and arr[1] is None
+    assert np.array([xs], dtype=Optional[int])[0, 1] is None
+    assert np.array((None,), dtype=Optional[int])[0] is None
+    floats = np.array(xs, dtype=Optional[float])
+    assert floats[0] == 3. and floats[1] is None
+    assert np.array(xs[:1], dtype=float)[0] == 3.
+    for missing in (xs, [None]):
+        try:
+            np.array(missing, dtype=float)
+            assert False
+        except TypeError:
+            pass
+
+test_nullable_array_construction()
+
+@test
+def test_wide_array_cast():
+    u = UInt[256](1) << 100
+    a = np.array([u, u + (u >> 24) + UInt[256](1)])
+    assert np.array([a], dtype=float)[0, 0] == 2. ** 100
+    assert float(np.array([a[::-1]], dtype=float32)[0, 0]) == 2. ** 100 + 2. ** 77
+    b = np.array([Int[256](-65519), Int[256](-65520)])
+    halves = b.astype(float16)
+    assert float(halves[0]) == -65504. and float(halves[1]) == -inf
+
+test_wide_array_cast()
+
 test_array([1, 2, 3], np.array([1. + 0.j, 2. + 0.j, 3. + 0.j]), dtype=complex)
 test_array([1, 2, 3], np.array([[1, 2, 3]]), ndmin=2)
 
