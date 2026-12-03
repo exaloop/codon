@@ -1195,9 +1195,15 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
 
   typExpr = transformType(typExpr);
   auto targetType = extractType(typExpr);
+  auto targetClass = targetType->getClass();
+  // A class value can be known before the class's RTTI layout is available
+  const auto &incomplete = ctx->cache->incompleteClasses;
+  if (!targetClass || incomplete.contains(targetClass->name.str()) ||
+      incomplete.contains(typ->name.str()))
+    return nullptr;
 
   // Check type match
-  if (targetType->getClass()->name == typ->name) {
+  if (targetClass->name == typ->name) {
     types::Type::Unification us;
     auto s = typ->unify(targetType, &us);
     us.undo();
@@ -1212,8 +1218,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
                     expr->begin()->getExpr(), (*expr)[1].getExpr()));
   }
 
-  if (getClass(targetType->getClass())->hasRTTI() &&
-      getClass(typ->getClass())->hasRTTI()) {
+  if (getClass(targetClass)->hasRTTI() && getClass(typ->getClass())->hasRTTI()) {
     // Check RTTI super types
     for (auto &tx : getMRO(typ->getClass())) {
       types::Type::Unification us;
@@ -1226,7 +1231,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
     // Check whether the target can be a subtype of the value's static type. Besides
     // rejecting unrelated classes, this specializes target generics through its base
     // type (e.g. Future[int] against Task[R] binds R to int).
-    for (auto &tx : getMRO(targetType->getClass())) {
+    for (auto &tx : getMRO(targetClass)) {
       types::Type::Unification us;
       if (tx->unify(typ, &us) >= 0) {
         return transform(N<CallExpr>(

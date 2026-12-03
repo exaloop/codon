@@ -611,11 +611,11 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
     for (size_t i = 0; i < expr->size(); i++) {
       (*expr)[i] = transformType((*expr)[i]);
       auto t = instantiateType((*expr)[i]->getSrcInfo(), extractType((*expr)[i]));
-      if ((*expr)[i]->getType()->getStaticKind() !=
-          generics[i].getType()->getStaticKind()) {
+      const auto kind = generics[i].getType()->getStaticKind();
+      if ((*expr)[i]->getType()->getStaticKind() != kind) {
         if (cast<NoneExpr>((*expr)[i])) // `None` -> `NoneType`
           (*expr)[i] = transformType((*expr)[i]);
-        if (!isTypeExpr((*expr)[i]))
+        if (kind || !isTypeExpr((*expr)[i]))
           E(Error::EXPECTED_TYPE, (*expr)[i], "type");
       }
       unify(t.get(), generics[i].getType());
