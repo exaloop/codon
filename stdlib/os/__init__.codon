@@ -45,18 +45,18 @@ R_OK: Literal[int] = 4
 W_OK: Literal[int] = 2
 X_OK: Literal[int] = 1
 
-O_RDONLY: Literal[int] = static._fcntl("O_RDONLY")
-O_WRONLY: Literal[int] = static._fcntl("O_WRONLY")
-O_RDWR: Literal[int] = static._fcntl("O_RDWR")
-O_APPEND: Literal[int] = static._fcntl("O_APPEND")
-O_CREAT: Literal[int] = static._fcntl("O_CREAT")
-O_EXCL: Literal[int] = static._fcntl("O_EXCL")
-O_TRUNC: Literal[int] = static._fcntl("O_TRUNC")
+O_RDONLY: Literal[int] = static._host_int("O_RDONLY")
+O_WRONLY: Literal[int] = static._host_int("O_WRONLY")
+O_RDWR: Literal[int] = static._host_int("O_RDWR")
+O_APPEND: Literal[int] = static._host_int("O_APPEND")
+O_CREAT: Literal[int] = static._host_int("O_CREAT")
+O_EXCL: Literal[int] = static._host_int("O_EXCL")
+O_TRUNC: Literal[int] = static._host_int("O_TRUNC")
 if static.platform() == "win32":
-    O_BINARY: Literal[int] = static._fcntl("O_BINARY")
-    O_NOINHERIT: Literal[int] = static._fcntl("O_NOINHERIT")
+    O_BINARY: Literal[int] = static._host_int("O_BINARY")
+    O_NOINHERIT: Literal[int] = static._host_int("O_NOINHERIT")
 else:
-    O_CLOEXEC: Literal[int] = static._fcntl("O_CLOEXEC")
+    O_CLOEXEC: Literal[int] = static._host_int("O_CLOEXEC")
 
 def fspath(path):
     if isinstance(path, (str, bytes)):
@@ -641,8 +641,8 @@ def chmod(path: str, mode: int, *, follow_symlinks: bool = True):
     else:
         if not follow_symlinks:
             from C import fchmodat(i32, cobj, u32, i32) -> i32
-            directory = static._fcntl("AT_FDCWD")
-            flags = static._fcntl("AT_SYMLINK_NOFOLLOW")
+            directory = static._host_int("AT_FDCWD")
+            flags = static._host_int("AT_SYMLINK_NOFOLLOW")
             if fchmodat(i32(directory), _cstring(path), u32(mode), i32(flags)) != i32(0):
                 _error("chmod", path)
             return

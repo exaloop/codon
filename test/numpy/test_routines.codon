@@ -130,6 +130,20 @@ def test_nullable_array_construction():
         except TypeError:
             pass
 
+    def check_missing_row(row, D: type):
+        try:
+            np.array([row], dtype=D)
+            assert False
+        except TypeError as e:
+            assert str(e) == "None is not a numeric array element"
+
+    row = np.array(xs)
+    for r in (xs, row, row[::-1]):
+        check_missing_row(r, bool)
+        check_missing_row(r, float)
+    assert np.array([row], dtype=Optional[float])[0, 1] is None
+    assert np.array([row[:1]], dtype=float)[0, 0] == 3.
+
 test_nullable_array_construction()
 
 @test

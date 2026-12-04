@@ -29,6 +29,12 @@ with open(sys.argv[1], encoding="utf-8") as f:
 assert {"Codon Parse File", "Codon LLVM"} <= spans, spans
 PY
 
+if "$codon" build --pyext --global-ctor=yes --module=hello -o "$arg/test_pyext_ctor.o" - \
+    <<< 'print("hello")' 2> "$arg/pyext_ctor_stderr"; then
+  exit 2
+fi
+grep -q -- '--global-ctor=yes is incompatible with --pyext' "$arg/pyext_ctor_stderr" || exit 2
+
 # The short release pipeline must still lower generators and use release semantics.
 quick_result=$("$codon" run -release-quick - <<'EOF'
 def squares(n: int):

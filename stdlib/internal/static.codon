@@ -10,7 +10,7 @@ def len(obj):
 def platform() -> Literal[str]:
     pass
 
-def _fcntl(name: Literal[str]) -> Literal[int]:
+def _host_int(name: Literal[str]) -> Literal[int]:
     pass
 
 @__generated__

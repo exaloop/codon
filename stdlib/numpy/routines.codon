@@ -49,8 +49,22 @@ def _extract_shape(t):
         return ()
 
 def _flatten(t, shape, D: type):
-    def helper(t, p, start: int, D: type):
+    def cast_element(x, D: type, tuple_item: Literal[bool] = False) -> D:
         none_error: Literal[str] = "None is not a numeric array element"
+        if type(x) is NoneType and not isinstance(D, Optional):
+            if tuple_item:
+                compile_error(none_error)
+            else:
+                # Lists and arrays of NoneType can be empty.
+                raise TypeError(none_error)
+        elif isinstance(x, Optional) and not isinstance(D, Optional):
+            if x is None:
+                raise TypeError(none_error)
+            return util.cast(unwrap(x), D)
+        else:
+            return util.cast(x, D)
+
+    def helper(t, p, start: int, D: type):
         for s in t:
             if isinstance(s, ndarray):
                 cc, fc = s._contig
@@ -60,20 +74,12 @@ def _flatten(t, shape, D: type):
                     start += s.size
                 else:
                     for idx in util.multirange(s.shape):
-                        p[start] = util.cast(s._ptr(idx)[0], D)
+                        p[start] = cast_element(s._ptr(idx)[0], D)
                         start += 1
             elif isinstance(s, List) or isinstance(s, Tuple):
                 start = helper(s, p, start, D)
-            elif type(s) is NoneType and not isinstance(D, Optional):
-                if isinstance(t, Tuple):
-                    compile_error(none_error)
-                else:
-                    # [] and [None] have the same type; only the latter is invalid.
-                    raise TypeError(none_error)
             else:
-                if isinstance(s, Optional) and not isinstance(D, Optional) and s is None:
-                    raise TypeError(none_error)
-                p[start] = util.cast(s, D)
+                p[start] = cast_element(s, D, isinstance(t, Tuple))
                 start += 1
         return start
 

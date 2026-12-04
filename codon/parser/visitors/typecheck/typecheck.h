@@ -448,7 +448,7 @@ public:
   Expr *transformStaticFormat(CallExpr *);
   Expr *transformStaticIntToStr(CallExpr *);
   Expr *transformStaticPlatform(CallExpr *);
-  Expr *transformStaticFcntl(CallExpr *);
+  Expr *transformStaticHostInt(CallExpr *);
   Expr *transformStaticContains(CallExpr *);
   SuiteStmt *generateFunctionCallInternalAST(types::FuncType *);
   SuiteStmt *generateUnionNewAST(const types::FuncType *);
