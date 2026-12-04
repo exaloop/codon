@@ -3044,7 +3044,7 @@ class str:
     def __copy__(self) -> str:
         return self
 
-    def __deepcopy__(self) -> str:
+    def __deepcopy__(self, memo=None) -> str:
         return self
 
     def __ptrcopy__(self) -> str:

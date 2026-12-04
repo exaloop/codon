@@ -7,5 +7,29 @@ class Error(Exception):
 def copy(x):
 	return x.__copy__()
 
-def deepcopy(x):
-	return x.__deepcopy__()
+def deepcopy(x, memo: Optional[Dict[int, Ptr[byte]]] = None):
+    def _deepcopy(x, memo):
+        if hasattr(x, "__deepcopy__", memo):
+            return x.__deepcopy__(memo)
+        else:
+            return x.__deepcopy__()
+
+    seen = Dict[int, Ptr[byte]]() if memo is None else unwrap(memo)
+    if isinstance(x, ByRef):
+        key = id(x)
+        if key in seen:
+            R = type(_deepcopy(x, seen))
+            if isinstance(R, ByRef):
+                return type._force_cast(seen[key], R)
+            return Ptr[R](seen[key])[0]
+        result = _deepcopy(x, seen)
+        if result is not x:
+            if isinstance(result, ByRef):
+                seen[key] = result.__raw__().as_byte()
+            else:
+                # A legacy hook can return a value rather than another reference.
+                data = Ptr[type(result)](1)
+                data[0] = result
+                seen[key] = data.as_byte()
+        return result
+    return _deepcopy(x, seen)

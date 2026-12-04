@@ -1,11 +1,30 @@
 import os
 from dataclasses import dataclass
+from typing import cast
 
 from ..ast import nodes as ast
-from ..bridge import CODON, Any, Codon, Generator, Literal, Optional, SyntaxError, inline, static
+from ..bridge import (
+    CODON,
+    Any,
+    Codon,
+    Generator,
+    Literal,
+    Optional,
+    SyntaxError,
+    class_name,
+    inline,
+    static,
+)
 from . import tokenize
 
 Mark = int
+ImportAlias = Tuple[str, str | None, List[ast.Param], ast.Expr | None, bool]
+StarArgs = Tuple[
+    ast.Param | None,
+    List[Tuple[ast.Param, ast.Expr | None]],
+    ast.Param | None,
+    List[Tuple[ast.Param, ast.Expr | None]],
+]
 
 # Static flag for verbosity to avoid unnecessary branching in hotspots.
 ENABLE_VERBOSE: Literal[bool] = False
@@ -95,9 +114,16 @@ def unescape(string, utf8=True):
                 if i + count + 2 > len(string):
                     raise ValueError("truncated Unicode escape")
                 digits = string[i + 2 : i + count + 2]
-                if any(c not in b"0123456789abcdefABCDEF" for c in digits):
+                if any(
+                    not (
+                        ord("0") <= c <= ord("9")
+                        or ord("a") <= c <= ord("f")
+                        or ord("A") <= c <= ord("F")
+                    )
+                    for c in digits
+                ):
                     raise ValueError("invalid Unicode escape")
-                code = int(digits, 16)
+                code = int(digits.decode("ascii"), 16)
                 if code > 0x10FFFF:
                     raise ValueError("Unicode escape out of range")
                 result.extend(chr(code).encode("utf-8", errors="surrogatepass"))
@@ -599,7 +625,10 @@ class BaseParser:
 
     def make_syntax_error(self, message: str, filename: str = "<unknown>"):
         tok = self._tokenizer.diagnose()
-        return CodonSyntaxError(message, (filename, tok.start[0], 1 + tok.start[1], tok.line))
+        return CodonSyntaxError(
+            message,
+            (filename, tok.start[0], 1 + tok.start[1], tok.line, tok.end[0], 1 + tok.end[1]),
+        )
 
 
 def simple_parser_main(parser_class, argv):
@@ -680,17 +709,16 @@ def simple_parser_main(parser_class, argv):
         ## print_memstats()
 
 
-class CodonIndentationError(Exception):
-    def __init__(self, message: str = ""):
-        super().__init__(message)
-
-
 class CodonSyntaxError(SyntaxError):
     location: tuple[str, int, int, str, int, int]
 
     def __init__(self, message: str = "", location=("", 0, 0, "", 0, 0)):
         super().__init__(message)
         self.location = location
+
+
+class CodonIndentationError(CodonSyntaxError):
+    pass
 
 
 def parse_file(
@@ -791,23 +819,21 @@ class Parser(BaseParser):
         """Get a descriptive name for an expression."""
         # See https://github.com/python/cpython/blob/master/Parser/pegen.c#L161
         assert node is not None
-        node_t = type(node)
-        if node_t is ast.EllipsisExpr:
+        expr = Codon.unwrap(node)
+        if isinstance(expr, ast.EllipsisExpr):
             return "ellipsis"
-        elif node_t is ast.NoneExpr:
+        elif isinstance(expr, ast.NoneExpr):
             return str(None)
-        elif node_t is ast.BoolExpr:
-            return str(node.value)
-        elif node_t is ast.IntExpr or node_t is ast.FloatExpr or node_t is ast.StringExpr:
+        elif isinstance(expr, ast.BoolExpr):
+            return str(cast(ast.BoolExpr, expr).value)
+        elif isinstance(expr, (ast.IntExpr, ast.FloatExpr, ast.StringExpr)):
             return "literal"
 
+        name = class_name(expr)
         try:
-            return EXPR_NAME_MAPPING[node_t.__name__]
+            return EXPR_NAME_MAPPING[name]
         except KeyError:
-            raise ValueError(
-                f"unexpected expression in assignment {type(node).__name__} "
-                f"(line {node.info.line})."
-            )
+            raise ValueError(f"unexpected expression in assignment {name} (line {expr.info.line}).")
 
     def get_invalid_target(self, target: int, node: Optional[ast.Expr]) -> Optional[ast.Expr]:
         """Get the meaningful invalid target for different assignment type."""
@@ -820,20 +846,22 @@ class Parser(BaseParser):
         # that is a container (like Sets or Dicts) is directly invalid and
         # we do not need to visit it recursively.
         if isinstance(node, (ast.ListExpr, ast.TupleExpr)):
-            for e in node.items:
+            for e in cast(ast.TupleExpr, node).items:
                 if (inv := self.get_invalid_target(target, e)) is not None:
                     return inv
         elif isinstance(node, ast.StarExpr):
             if target == Target.DEL_TARGETS:
                 return node
-            return self.get_invalid_target(target, node.expr)
+            return self.get_invalid_target(target, cast(ast.StarExpr, node).expr)
         elif isinstance(node, (ast.BinaryExpr, ast.ChainBinaryExpr)):
             # This is needed, because the `a in b` in `for a in b` gets parsed
             # as a comparison, and so we need to search the left side of the comparison
             # for invalid targets.
             if target == Target.FOR_TARGETS:
-                if isinstance(node, ast.BinaryExpr) and node.op == "in":
-                    return self.get_invalid_target(target, node.lexpr)
+                if isinstance(node, ast.BinaryExpr):
+                    binary = cast(ast.BinaryExpr, node)
+                    if binary.op == "in":
+                        return self.get_invalid_target(target, binary.lexpr)
                 return None
             return node
         elif isinstance(node, (ast.IdExpr, ast.IndexExpr, ast.DotExpr)):
@@ -845,21 +873,22 @@ class Parser(BaseParser):
         """Codon targets use ordinary Expr nodes and have no load/store context."""
         return node
 
-    def suite(self, statements=None, **locations):
-        if isinstance(statements, ast.SuiteStmt):
-            return statements
+    def suite(self, statements=None, **locations) -> ast.SuiteStmt:
         if statements is None:
-            suite = ast.SuiteStmt(**locations)
+            return ast.SuiteStmt(**locations)
+        items = Codon.unwrap(statements)
+        if isinstance(items, ast.SuiteStmt):
+            return items
         else:
-            suite = ast.SuiteStmt(*statements, **locations)
+            suite = ast.SuiteStmt(**locations)
+            suite.items = [cast(ast.Stmt, Codon.unwrap(stmt)) for stmt in items if stmt]
             suite.flatten()
-        return suite
+            return suite
 
     def call_arg(self, name, value, **locations):
         return ast.CallExpr.Arg(name=name, value=value, **locations)
 
-    def print_parenthesized(self, print_token, left, arguments, **locations):
-        positional, keywords = arguments or ([], [])
+    def print_parenthesized(self, print_token, left, arguments, **locations) -> ast.Stmt:
         # TODO: fix this, make print () switch to normal print
         if print_token.end == left.start:
             return ast.ExprStmt(
@@ -871,14 +900,12 @@ class Parser(BaseParser):
                         end_lineno=print_token.end[0],
                         end_col_offset=print_token.end[1],
                     ),
-                    positional,
-                    keywords,
+                    arguments,
                     **locations,
                 ),
                 **locations,
             )
-        items = [item.value if isinstance(item, ast.CallExpr.Arg) else item for item in positional]
-        items.extend(item.value for item in keywords)
+        items = [item.value for item in arguments or []]
         value = ast.TupleExpr(items=items, **locations) if len(items) != 1 else items[0]
         return ast.PrintStmt(items=[value], **locations)
 
@@ -886,12 +913,10 @@ class Parser(BaseParser):
         key, value = token.string.removeprefix("##").strip().removeprefix("codon:").split("=", 1)
         return ast.DirectiveStmt(key=key.strip(), value=value.strip(), **locations)
 
-    def call(self, expr, positional=None, keywords=None, partial=False, **locations):
-        items = [
-            value if isinstance(value, ast.CallExpr.Arg) else self.call_arg("", value, **locations)
-            for value in (positional or [])
-        ]
-        items.extend(keywords or [])
+    def call(
+        self, expr, arguments: List[ast.CallExpr.Arg] | None = None, partial=False, **locations
+    ):
+        items: List[ast.CallExpr.Arg] = [] if arguments is None else list(Codon.unwrap(arguments))
         if partial:
             items.append(
                 self.call_arg(
@@ -918,7 +943,7 @@ class Parser(BaseParser):
             expr = ast.BinaryExpr(lexpr=expr, op=op, rexpr=rhs, **locations)
         return expr
 
-    def make_number(self, value, suffix="", **locations):
+    def make_number(self, value, suffix="", **locations) -> ast.Expr:
         if value.lower().endswith("j"):
             value = value[:-1]
             suffix = "j" + suffix
@@ -928,16 +953,19 @@ class Parser(BaseParser):
             return ast.FloatExpr(value, suffix=suffix, **locations)
         return ast.IntExpr(value, suffix=suffix, **locations)
 
-    def dict_expr(self, pairs, **locations):
-        items = []
+    def dict_pair(self, key: ast.Expr | None, value: ast.Expr) -> Tuple[ast.Expr | None, ast.Expr]:
+        return key, value
+
+    def dict_expr(self, pairs: List[Tuple[ast.Expr | None, ast.Expr]], **locations):
+        items: list[ast.Expr] = []
         for key, value in pairs:
             if key is None:
                 items.append(ast.KeywordStarExpr(expr=value, **locations))
             else:
-                items.append(ast.TupleExpr(items=[key, value], **locations))
+                items.append(ast.TupleExpr(items=[Codon.unwrap(key), value], **locations))
         return ast.DictExpr(items=items, **locations)
 
-    def make_comparison(self, first, pairs, **locations):
+    def make_comparison(self, first, pairs, **locations) -> ast.Expr:
         if len(pairs) == 1:
             op, rhs = pairs[0]
             return ast.BinaryExpr(lexpr=first, op=op, rexpr=rhs, **locations)
@@ -982,12 +1010,23 @@ class Parser(BaseParser):
             **locations,
         )
 
-    def dotted_expr(self, value, **locations):
+    def dotted_expr(self, value, **locations) -> ast.Expr:
         parts = value.split(".")
-        expr = ast.IdExpr(value=parts[0], **locations)
+        expr: ast.Expr = ast.IdExpr(value=parts[0], **locations)
         for part in parts[1:]:
             expr = ast.DotExpr(expr=expr, member=part, **locations)
         return expr
+
+    def import_alias(
+        self,
+        name: str,
+        as_name: str | None = None,
+        params: List[ast.Param] | None = None,
+        ret: ast.Expr | None = None,
+        is_function: bool = True,
+    ) -> ImportAlias:
+        items: List[ast.Param] = [] if params is None else Codon.unwrap(params)
+        return name, as_name, items, ret, is_function
 
     def imports(self, aliases, **locations):
         return self.suite(
@@ -1006,7 +1045,11 @@ class Parser(BaseParser):
         return self.suite(
             [
                 ast.ImportStmt(
-                    from_expr=self.dotted_expr(module, **locations) if module else None,
+                    from_expr=(
+                        self.dotted_expr(Codon.unwrap(module), **locations)
+                        if module is not None
+                        else None
+                    ),
                     what=self.dotted_expr(name, **locations),
                     args=params,
                     ret=ret,
@@ -1021,25 +1064,26 @@ class Parser(BaseParser):
         )
 
     def make_class(self, name, generics, arguments, suite, **locations):
-        positional, keywords = arguments or ([], [])
-        bases = list(positional)
-        for arg in keywords:
+        bases: List[ast.Expr] = []
+        for arg in arguments or []:
             assert not arg.name, "class got invalid base"
             bases.append(arg.value)
-        params = []
+        params: List[ast.Param] = []
         body = []
         for statement in suite.items:
-            if isinstance(statement, ast.AssignStmt) and isinstance(statement.lhs, ast.IdExpr):
-                params.append(
-                    ast.Param(
-                        name=statement.lhs.value,
-                        type=statement.type_expr,
-                        default=statement.rhs,
-                        **locations,
+            if isinstance(statement, ast.AssignStmt):
+                field = cast(ast.AssignStmt, statement)
+                if isinstance(field.lhs, ast.IdExpr):
+                    params.append(
+                        ast.Param(
+                            name=cast(ast.IdExpr, field.lhs).value,
+                            type=field.type_expr,
+                            default=field.rhs,
+                            **locations,
+                        )
                     )
-                )
-            else:
-                body.append(statement)
+                    continue
+            body.append(statement)
         params.extend(generics)
         return ast.ClassStmt(
             name=name,
@@ -1049,11 +1093,17 @@ class Parser(BaseParser):
             **locations,
         )
 
+    def with_item(self, expr: ast.Expr, target: ast.Expr | None = None):
+        return expr, target
+
     def make_with_stmt(self, items, suite, async_=False, **locations):
         # C++ WithStmt stores simple IdExpr targets as names and uses an empty
         # string for every other target (codon/parser/ast/stmt.cpp:791).
         values = [item[0] for item in items]
-        names = [item[1].value if isinstance(item[1], ast.IdExpr) else "" for item in items]
+        names = [
+            cast(ast.IdExpr, item[1]).value if isinstance(item[1], ast.IdExpr) else ""
+            for item in items
+        ]
         return ast.WithStmt(
             items=values,
             vars=names,
@@ -1064,12 +1114,16 @@ class Parser(BaseParser):
 
     def generator(self, kind, expr, comprehensions, key=None, **locations):
         tail = ast.ExprStmt(
-            expr=(ast.TupleExpr(items=[key, expr], **locations) if key is not None else expr),
+            expr=(
+                cast(ast.Expr, ast.TupleExpr(items=[Codon.unwrap(key), expr], **locations))
+                if key is not None
+                else expr
+            ),
             **locations,
         )
-        current = tail
+        current: ast.Stmt = tail
         for comp in reversed(comprehensions):
-            nested = current
+            nested: ast.Stmt = current
             for condition in reversed(comp.ifs):
                 nested = ast.IfStmt(
                     cond=condition,
@@ -1083,7 +1137,7 @@ class Parser(BaseParser):
                 async_=comp.is_async,
                 **locations,
             )
-        return ast.GeneratorExpr(kind=kind, loops=current, **locations)
+        return ast.GeneratorExpr(kind=kind, loops=cast(ast.ForStmt, current), **locations)
 
     def ensure_real(self, number):
         return number
@@ -1114,28 +1168,30 @@ class Parser(BaseParser):
 
     def make_fstring_field(self, left, expr, debug, conversion, spec, **locations):
         """Construct a field from parsed expressions and literal format-spec parts."""
-        parts = [
-            part.string if isinstance(part, tokenize.TokenInfo) else part for part in spec or []
-        ]
+        parts = spec or []
         text = self.debug_field_text(left, debug) if debug else ""
-        if text and not conversion and not any(parts):
+        if text and not conversion and not any(p.value or p.expr is not None for p in parts):
             conversion = "r"
-        if all(isinstance(part, str) for part in parts):
-            format = ast.StringExpr.FormatSpec(conversion=conversion or "", spec="".join(parts))
+        if all(p.expr is None for p in parts):
+            format_spec = ast.StringExpr.FormatSpec(
+                conversion=conversion or "", spec="".join(p.value for p in parts)
+            )
         else:
             # Match Codon's dynamic-format AST without reparsing expressions in scoping.
-            format = "{" + ("!" + conversion if conversion else "") + ":"
+            format_text = "{" + ("!" + conversion if conversion else "") + ":"
             args = [expr]
             for part in parts:
-                if isinstance(part, str):
-                    format += part
+                if part.expr is None:
+                    format_text += part.value
                 else:
-                    args.append(part.expr)
-                    format += "{" + ("!" + part.format.conversion if part.format.conversion else "")
-                    format += (":" + part.format.spec if part.format.spec else "") + "}"
-            expr = ast.CallExpr(ast.DotExpr(ast.StringExpr(format + "}"), "format"), args)
-            format = ast.StringExpr.FormatSpec()
-        return ast.StringExpr.String(text, prefix="#f", expr=expr, format=format, **locations)
+                    args.append(Codon.unwrap(part.expr))
+                    format_text += "{" + (
+                        "!" + part.format.conversion if part.format.conversion else ""
+                    )
+                    format_text += (":" + part.format.spec if part.format.spec else "") + "}"
+            expr = ast.CallExpr(ast.DotExpr(ast.StringExpr(format_text + "}"), "format"), args)
+            format_spec = ast.StringExpr.FormatSpec()
+        return ast.StringExpr.String(text, prefix="#f", expr=expr, format=format_spec, **locations)
 
     def fstring_source(self, start, end):
         """CPython's debug-field metadata excludes comments, but keeps whitespace."""
@@ -1224,17 +1280,31 @@ class Parser(BaseParser):
     def get_comparators(self, pairs):
         return [comp for _, comp in pairs]
 
-    def make_function(self, name, params, generics, def_token=None, **locations):
-        if def_token:
+    def make_function(
+        self, name, params, generics, def_token=None, lineno=0, col_offset=0, **locations
+    ):
+        if def_token is not None:
             # C++ grammar.peg:function_def_async wraps function_def without
             # changing its source location: diagnostics point at def, not async.
-            # TODO: remove, not needed really after match
-            locations["lineno"], locations["col_offset"] = def_token.start
-        fn = ast.FunctionStmt(name, items=params, **locations)
+            lineno, col_offset = Codon.unwrap(def_token).start
+        fn = ast.FunctionStmt(name, items=params, lineno=lineno, col_offset=col_offset, **locations)
         fn.validate()
-        for generic in generics:
-            fn.add_param(generic)
+        if generics is not None:
+            for generic in Codon.unwrap(generics):
+                fn.add_param(generic)
         return fn
+
+    def param_arg(self, param: ast.Param, default: ast.Expr | None = None):
+        return param, default
+
+    def star_args(
+        self,
+        vararg: ast.Param | None,
+        keyword_only: List[Tuple[ast.Param, ast.Expr | None]],
+        kwarg: ast.Param | None,
+        generics: List[Tuple[ast.Param, ast.Expr | None]],
+    ) -> StarArgs:
+        return vararg, keyword_only, kwarg, generics
 
     def make_arguments(
         self,
@@ -1263,18 +1333,20 @@ class Parser(BaseParser):
                 param.default = default
                 params.append(param)
         if after_star is not None:
-            vararg, keyword_only, kwarg, generics = after_star
+            vararg, keyword_only, kwarg, generics = Codon.unwrap(after_star)
             if vararg is not None:
-                vararg.name = "*" + vararg.name
-                params.append(vararg)
+                param = Codon.unwrap(vararg)
+                param.name = "*" + param.name
+                params.append(param)
             elif keyword_only:
                 params.append(ast.Param(name="*", **locations))
             for param, default in keyword_only:
                 param.default = default
                 params.append(param)
             if kwarg is not None:
-                kwarg.name = "**" + kwarg.name
-                params.append(kwarg)
+                param = Codon.unwrap(kwarg)
+                param.name = "**" + param.name
+                params.append(param)
             for param, default in generics:
                 param.default = default
                 param.status = ast.Param.Status.Generic

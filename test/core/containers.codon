@@ -821,6 +821,36 @@ def test_dict():
     d5.clear()
     d5['4'] = 'four'
     assert repr(d5) == "{'4': 'four'}"
+
+    class CopyNode:
+        children: List[CopyNode]
+
+        def __init__(self):
+            self.children = []
+
+        def __deepcopy__(self, memo) -> CopyNode:
+            clone = CopyNode()
+            memo[id(self)] = clone.__raw__()
+            clone.children = deepcopy(self.children, memo)
+            return clone
+
+    original = CopyNode()
+    original.children.append(original)
+    mapping = {"left": original, "right": original}
+    memo = {}
+    cloned = deepcopy(mapping, memo)
+    assert cloned["left"] is not original
+    assert cloned["left"] is cloned["right"]
+    assert cloned["left"].children[0] is cloned["left"]
+    assert deepcopy(original, memo) is cloned["left"]
+
+    from collections import deque
+    queue = deque[CopyNode]()
+    queue.append(original)
+    queue.append(original)
+    queue_copy = queue.__deepcopy__()
+    assert queue_copy[0] is queue_copy[1]
+    assert queue_copy[0] is not original
 test_dict()
 
 @test

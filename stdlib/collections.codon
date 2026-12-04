@@ -123,8 +123,17 @@ class deque:
                 return True
         return False
 
-    def __deepcopy__(self) -> deque[T]:
-        return deque(i.__deepcopy__() for i in self)
+    def __deepcopy__(self, memo=None) -> deque[T]:
+        from copy import deepcopy
+
+        if memo is None:
+            return deepcopy(self)
+        seen = unwrap(memo)
+        result = deque[T]()
+        seen[id(self)] = result.__raw__()
+        for item in self:
+            result.append(deepcopy(item, seen))
+        return result
 
     def __copy__(self, /) -> deque[T]:
         return deque[T](self)
@@ -257,8 +266,10 @@ class Counter:
     def copy(self):
         return self.__copy__()
 
-    def __deepcopy__(self):
-        return Counter[T](self._dict.__deepcopy__())
+    def __deepcopy__(self, memo=None):
+        from copy import deepcopy
+
+        return Counter[T](_dict=deepcopy(self._dict, memo))
 
     def fromkeys(ks: Generator[K], v: V, K: type, V: type):
         return OrderedDict.fromkeys(ks, v)
@@ -593,11 +604,12 @@ class defaultdict:
     def __copy__(self, /):
         return self.copy()
 
-    def __deepcopy__(self):
-        d = defaultdict[K,V,S](self.default_factory)
-        for k,v in self.items():
-            d[k.__deepcopy__()] = v.__deepcopy__()
-        return d
+    def __deepcopy__(self, memo=None):
+        from copy import deepcopy
+
+        return defaultdict[K, V, S](
+            _dict=deepcopy(self._dict, memo), default_factory=self.default_factory
+        )
 
     def __eq__(self, other: defaultdict[K, V, F], /, F: type) -> bool:
         if self.__len__() != other.__len__():

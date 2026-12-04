@@ -80,7 +80,7 @@ class Int:
     def __copy__(self) -> Int[N]:
         return self
 
-    def __deepcopy__(self) -> Int[N]:
+    def __deepcopy__(self, memo=None) -> Int[N]:
         return self
 
     def __hash__(self, /) -> int:
@@ -527,7 +527,7 @@ class UInt:
     def __copy__(self) -> UInt[N]:
         return self
 
-    def __deepcopy__(self) -> UInt[N]:
+    def __deepcopy__(self, memo=None) -> UInt[N]:
         return self
 
     def __hash__(self) -> int:

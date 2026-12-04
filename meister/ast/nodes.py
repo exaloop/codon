@@ -6,7 +6,7 @@ from enum import Enum
 from sys import intern
 from typing import TYPE_CHECKING, Any, cast
 
-from ..bridge import CODON, Codon, Iterator
+from ..bridge import CODON, Codon, Iterator, class_name, static
 from . import types
 
 if TYPE_CHECKING:
@@ -98,6 +98,12 @@ class Node:
             self.end_line = end_line
             self.end_col = end_col
 
+        def __repr__(self):
+            return (
+                f"Node.SrcInfo(file={self.file!r}, line={self.line}, col={self.col}, "
+                f"end_line={self.end_line}, end_col={self.end_col})"
+            )
+
     class Attribute:
         pass
 
@@ -118,11 +124,15 @@ class Node:
         ctx=None,
     ):
         source_file = ""
-        if ctx is not None and info is None:
+        location: Node.SrcInfo | None = None
+        if info is not None:
+            source = Codon.unwrap(info)
+            location = source.info if isinstance(source, Node) else source
+        elif ctx is not None:
             source_info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
             source_file = source_info.file
             if not (lineno or end_lineno):
-                info = source_info
+                location = source_info
         self.info = (
             Node.SrcInfo(
                 source_file,
@@ -131,8 +141,8 @@ class Node:
                 end_lineno,
                 end_col_offset + 1 if end_lineno else end_col_offset,
             )
-            if info is None
-            else (info.info if isinstance(info, Node) else info)
+            if location is None
+            else Codon.unwrap(location)
         )
         self.attributes = {} if attributes is None else attributes
         self.cache = cache
@@ -176,39 +186,68 @@ class Node:
     def erase(self, key: Attr):
         self.attributes.pop(key, None)
 
-    _CODON_CLEAN = ".clean"
+    _CODON_CLEAN = 1
 
     def __deepcopy__(self, memo):
-        cls = self.__class__
-        result = cls.__new__(cls)
-        memo[id(self)] = result
-        clean = Node._CODON_CLEAN in memo
-        for key, value in self.__dict__.items():
-            if isinstance(self, Expr) and key in ("type", "expected_type"):
-                setattr(result, key, None if clean else value)
-            elif isinstance(self, StringExpr) and key == "strings" and clean:
-                del memo[Node._CODON_CLEAN]
-                try:
+        if CODON:
+            # TODO...
+            pass
+            # cls = self.__class__
+            # result = cls.__new__(cls)
+            # memo[id(self)] = result
+            # clean = Node._CODON_CLEAN in memo
+            # for key, value in self.__dict__.items():
+            #     if isinstance(self, Expr) and key in ("type", "expected_type"):
+            #         setattr(result, key, None if clean else value)
+            #     elif isinstance(self, StringExpr) and key == "strings" and clean:
+            #         del memo[Node._CODON_CLEAN]
+            #         try:
+            #             setattr(result, key, copy.deepcopy(value, memo))
+            #         finally:
+            #             memo[Node._CODON_CLEAN] = Ptr[byte]()
+            #     elif key == "done":
+            #         setattr(result, key, False if clean else value)
+            #     elif key in ("cache", "orig"):
+            #         setattr(result, key, value)
+            #     elif isinstance(self, FunctionStmt) and key in (
+            #         "call_layout",
+            #         "non_inferrable_generics",
+            #     ):
+            #         setattr(result, key, None)
+            #     else:
+            #         setattr(result, key, copy.deepcopy(value, memo))
+            # return result
+        else:
+            cls = self.__class__
+            result = cls.__new__(cls)
+            memo[id(self)] = result
+            clean = Node._CODON_CLEAN in memo
+            for key, value in self.__dict__.items():
+                if isinstance(self, Expr) and key in ("type", "expected_type"):
+                    setattr(result, key, None if clean else value)
+                elif isinstance(self, StringExpr) and key == "strings" and clean:
+                    del memo[Node._CODON_CLEAN]
+                    try:
+                        setattr(result, key, copy.deepcopy(value, memo))
+                    finally:
+                        memo[Node._CODON_CLEAN] = Ptr[byte]()
+                elif key == "done":
+                    setattr(result, key, False if clean else value)
+                elif key in ("cache", "orig"):
+                    setattr(result, key, value)
+                elif isinstance(self, FunctionStmt) and key in (
+                    "call_layout",
+                    "non_inferrable_generics",
+                ):
+                    setattr(result, key, None)
+                else:
                     setattr(result, key, copy.deepcopy(value, memo))
-                finally:
-                    memo[Node._CODON_CLEAN] = True
-            elif key == "done":
-                setattr(result, key, False if clean else value)
-            elif key in ("cache", "orig"):
-                setattr(result, key, value)
-            elif isinstance(self, FunctionStmt) and key in (
-                "call_layout",
-                "non_inferrable_generics",
-            ):
-                setattr(result, key, None)
-            else:
-                setattr(result, key, copy.deepcopy(value, memo))
-        return result
+            return result
 
     def clone(self, clean: bool = False):
-        memo = {}
+        memo: Dict[int, Ptr[byte]] = {}
         if clean:
-            memo[Node._CODON_CLEAN] = True
+            memo[Node._CODON_CLEAN] = Ptr[byte]()
         return copy.deepcopy(self, memo)
 
     # These nodes should ALWAYS be true;
@@ -218,6 +257,9 @@ class Node:
 
     def __str__(self) -> str:
         return dump(self, annotate_fields=False)
+
+    def __repr__(self):
+        return str(self)
 
     def accept(self, visitor):
         if hasattr(visitor, "visit_Node"):
@@ -230,13 +272,18 @@ class NodeError(Exception):
 
     def __init__(self, info, msg):
         super().__init__(msg)
-        if isinstance(info, Node) or (
-            hasattr(info, "info") and isinstance(info.info, Node.SrcInfo)
-        ):
-            self.info = info.info
-        elif info:
-            assert isinstance(info, Node.SrcInfo), f"{info} {type(info)} is not SrcInfo"
-            self.info = info
+        self.info = None
+        if info is None:
+            return
+        source = Codon.unwrap(info)
+        if isinstance(source, Node):
+            self.info = cast(Node, source).info
+        elif isinstance(source, Node.SrcInfo):
+            self.info = cast(Node.SrcInfo, source)
+        elif hasattr(source, "info") and isinstance(source.info, Node.SrcInfo):
+            self.info = source.info
+        elif source:
+            assert False, f"{source} {type(source)} is not SrcInfo"
 
 
 class ItemIterator:
@@ -945,9 +992,9 @@ class PipeExpr(Expr, ItemIterator):
         self.in_types = [] if in_types is None else in_types
         for item in self.items:
             if isinstance(item.expr, CallExpr):
-                for arg in item.expr:
+                for arg in cast(CallExpr, item.expr).items:
                     if isinstance(arg.value, EllipsisExpr):
-                        arg.value.mode = EllipsisExpr.Kind.Pipe
+                        cast(EllipsisExpr, arg.value).mode = EllipsisExpr.Kind.Pipe
 
 
 @dataclass(init=False)
@@ -1309,7 +1356,9 @@ class SuiteStmt(Stmt, ItemIterator):
 
     def __init__(self, *items: Stmt | None, **kwargs):
         super().__init__(**kwargs)
-        self.items = [i for i in items if i]
+        self.items = []
+        if static.len(items) > 0:
+            self.items = [cast(Stmt, Codon.unwrap(i)) for i in items if i]
 
     def first_in_block(self) -> Stmt | None:
         return None if not self.items else self.items[0].first_in_block()
@@ -1387,10 +1436,9 @@ class ExprStmt(Stmt):
             return visitor.visit_ExprStmt(self)
         return visitor.generic_visit(self)
 
+    expr: Expr | None
 
-    expr: Expr
-
-    def __init__(self, expr: Expr, **kwargs):
+    def __init__(self, expr: Expr | None, **kwargs):
         super().__init__(**kwargs)
         self.expr = expr
 
@@ -1509,10 +1557,8 @@ class ReturnStmt(ExprStmt):
             return visitor.visit_ReturnStmt(self)
         return visitor.generic_visit(self)
 
-
-    def __init__(self, **kwargs):
-        kwargs.setdefault("expr", None)
-        super().__init__(**kwargs)
+    def __init__(self, *, expr: Expr | None = None, **kwargs):
+        super().__init__(expr=expr, **kwargs)
 
 
 @dataclass(init=False)
@@ -1527,10 +1573,8 @@ class YieldStmt(ExprStmt):
             return visitor.visit_YieldStmt(self)
         return visitor.generic_visit(self)
 
-
-    def __init__(self, **kwargs):
-        kwargs.setdefault("expr", None)
-        super().__init__(**kwargs)
+    def __init__(self, *, expr: Expr | None = None, **kwargs):
+        super().__init__(expr=expr, **kwargs)
 
 
 @dataclass(init=False)
@@ -1787,7 +1831,7 @@ class ImportStmt(Stmt):
             case _:
                 head = self.from_expr
                 while isinstance(head, DotExpr):
-                    head = head.expr
+                    head = cast(DotExpr, head).expr
                 if head and not isinstance(head, IdExpr):
                     raise NodeError(head, "expected identifier")
                 if self.what and not isinstance(self.what, IdExpr):
@@ -2262,7 +2306,7 @@ class ClassStmt(Stmt, ItemIterator):
         for arg in args:
             value = False
             if isinstance(arg.value, BoolExpr):
-                value = arg.value.value
+                value = cast(BoolExpr, arg.value).value
             else:
                 raise NodeError(arg, "class decorator arguments must be compile-time static values")
             groups = {
@@ -2469,9 +2513,9 @@ class CommentStmt(Stmt):
 def get_static_generic(expr: Expr | None):
     match expr:
         case IndexExpr(expr=IdExpr(value="Static" | "Literal"), index=IdExpr(value=v)):
-            return types.Literal.Behaviour.literal_from_string(v)
+            return types.Type.Behaviour.literal_from_string(v)
         case _:
-            return types.Literal.Behaviour.Runtime
+            return types.Type.Behaviour.Runtime
 
 
 def get_docstring(suite) -> str:

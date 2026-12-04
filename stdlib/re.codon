@@ -361,7 +361,7 @@ class Match[T]:
     def __copy__(self, /):
         return self
 
-    def __deepcopy__(self, /):
+    def __deepcopy__(self, memo=None):
         return self
 
     def __bool__(self):

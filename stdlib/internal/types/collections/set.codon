@@ -124,8 +124,17 @@ class Set:
             n, self._size, self._n_occupied, self._upper_bound, flags_copy, keys_copy
         )
 
-    def __deepcopy__(self) -> Set[K]:
-        return {s.__deepcopy__() for s in self}
+    def __deepcopy__(self, memo=None) -> Set[K]:
+        from copy import deepcopy
+
+        if memo is None:
+            return deepcopy(self)
+        seen = unwrap(memo)
+        result = Set[K]()
+        seen[id(self)] = result.__raw__()
+        for item in self:
+            result.add(deepcopy(item, seen))
+        return result
 
     def __repr__(self, /) -> str:
         n = self.__len__()

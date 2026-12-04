@@ -141,8 +141,7 @@ TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
       }
       if (sameBase && time && i->moduleName == getModule() && i->getTime() > time)
         continue;
-      // Forward class names are available to annotations, but do not shadow an
-      // existing value before their class statement is checked.
+      // Forward names are for annotations and should not shadow existing items
       if (!deferTypeRealization && !inBase && name != i->getName() && i->isType() &&
           cache->incompleteClasses.contains(i->getName())) {
         if (!forward)

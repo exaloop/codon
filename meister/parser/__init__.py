@@ -1,6 +1,7 @@
 from sys import intern
 
 from .. import ast
+from ..bridge import Codon, Literal
 from . import parser, pegen, tokenize
 
 
@@ -32,7 +33,7 @@ def parse(
             if filename and error.info and not error.info.file:
                 error.info.file = filename
             raise
-        assert tree
+        tree = Codon.unwrap(tree)
         if filename:  # Update filenames
             pending = [tree]
             while pending:

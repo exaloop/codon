@@ -190,7 +190,7 @@ class bytearray:
     def __copy__(self) -> bytearray:
         return bytearray(self)
 
-    def __deepcopy__(self) -> bytearray:
+    def __deepcopy__(self, memo=None) -> bytearray:
         return bytearray(self)
 
     def copy(self, /) -> bytearray:

@@ -1,5 +1,6 @@
 # PEG grammar for Codon
 # Generate: python -m pegen meister/parser/codon.gram -o meister/parser/parser.py
+# Initialize the Codon generator's dummy field with self._ = False in the output constructor.
 
 @class CodonParser
 
@@ -34,7 +35,7 @@ statement[List[ast.Stmt]]: a=compound_stmt { [a] } | a=simple_stmts { a }
 statement_newline[List[ast.Stmt]]:
     | a=compound_stmt NEWLINE { [a] }
     | simple_stmts
-    | NEWLINE { [ast.SuiteStmt(LOCATIONS)] }
+    | NEWLINE { [cast(ast.Stmt, ast.SuiteStmt(LOCATIONS))] }
     | ENDMARKER { None }
 
 simple_stmts[List[ast.Stmt]]:
@@ -135,7 +136,7 @@ nonlocal_stmt[ast.SuiteStmt]: 'nonlocal' a=','.NAME+ {
     self.globals(a, non_local=True, LOCATIONS)
 }
 
-print_stmt[ast.PrintStmt]:
+print_stmt[ast.Stmt]:
     | a="print" left='(' b=[arguments] ')' &(';' | NEWLINE) {
         self.print_parenthesized(a, left, b, LOCATIONS)
     }
@@ -176,35 +177,35 @@ import_from[ast.SuiteStmt]:
     | 'from' a=('.' | '...')+ 'import' b=import_from_targets {
         self.imports_from(None, b, self.extract_import_level(a), LOCATIONS)
     }
-import_from_targets[List[tuple]]:
+import_from_targets[List[ImportAlias]]:
     | '(' a=import_from_as_names [','] ')' { a }
     | import_from_as_names !','
-    | '*' { [("*", None, [], None, True)] }
+    | '*' { [self.import_alias("*")] }
     | invalid_import_from_targets
-import_from_as_names[List[tuple]]:
+import_from_as_names[List[ImportAlias]]:
     | a=','.import_from_as_name+ { a }
-import_from_as_name[Tuple]:
+import_from_as_name[ImportAlias]:
     | a=dotted_name '(' c=import_params* ')' '->' d=import_param b=['as' z=NAME { z.string }] {
-        (a, b, [ast.Param(type=p, LOCATIONS) for p in c], d, True)
+        self.import_alias(a, b, [ast.Param(type=p, LOCATIONS) for p in c], d)
     }
     | a=dotted_name '(' c=import_params* ')' b=['as' z=NAME { z.string }] {
-        (a, b, [ast.Param(type=p, LOCATIONS) for p in c], ast.IdExpr(value="NoneType", LOCATIONS), True)
+        self.import_alias(a, b, [ast.Param(type=p, LOCATIONS) for p in c], ast.IdExpr(value="NoneType", LOCATIONS))
     }
     | a=dotted_name ':' d=import_param b=['as' z=NAME { z.string }] {
-        (a, b, [], d, False)
+        self.import_alias(a, b, ret=d, is_function=False)
     }
     | a=dotted_name b=['as' z=NAME { z.string }] {
-        (a, b, [], None, True)
+        self.import_alias(a, b)
     }
 import_params[ast.Expr]:
     | a=import_param ',' { a }
     | a=import_param &')' { a }
 import_param[ast.Expr]: e=expression { e }
 
-dotted_as_names[List[tuple]]:
+dotted_as_names[List[ImportAlias]]:
     | a=','.dotted_as_name+ { a }
-dotted_as_name[Tuple]:
-    | a=dotted_name b=['as' z=NAME { z.string }] { (a, b, [], None, True) }
+dotted_as_name[ImportAlias]:
+    | a=dotted_name b=['as' z=NAME { z.string }] { self.import_alias(a, b) }
 dotted_name[str]:
     | a=dotted_name '.' b=NAME { a + "." + b.string }
     | a=NAME { a.string }
@@ -225,9 +226,7 @@ decorator[ast.Expr]:
     | a=('@' f=dec_maybe_call NEWLINE { f }) { a }
     | a=('@' f=named_expression NEWLINE { f }) { a }
 dec_maybe_call[ast.Expr]:
-    | dn=dec_primary '(' z=[arguments] ')' {
-        self.call(dn, z[0] if z else [], z[1] if z else [], LOCATIONS)
-    }
+    | dn=dec_primary '(' z=[arguments] ')' { self.call(dn, z, LOCATIONS) }
     | dec_primary
 dec_primary[ast.Expr]:
     | a=dec_primary '.' b=NAME { ast.DotExpr(expr=a, member=b.string, LOCATIONS) }
@@ -251,7 +250,7 @@ class_def_raw[ast.ClassStmt]:
 
 function_def[ast.FunctionStmt]:
     | (dp=decorator_not_extern*) '@' e=("llvm" | "python") NEWLINE (da=decorator*) f=function_def_extern {
-        self.set_decorators(f, (dp or []) + (da or []) + [ast.IdExpr(value=e.string, LOCATIONS)])
+        self.set_decorators(f, (dp or []) + (da or []) + [cast(ast.Expr, ast.IdExpr(value=e.string, LOCATIONS))])
     }
     | d=decorators f=function_def_raw { self.set_decorators(f, d) }
     | f=function_def_raw { f }
@@ -325,31 +324,28 @@ parameters[List[ast.Param]]:
 #
 
 slash_no_default[List[Tuple[ast.Param, ast.Expr | None]]]:
-    | a=param_no_default+ '/' ',' { [(p, None) for p in a] }
-    | a=param_no_default+ '/' &')' { [(p, None) for p in a] }
+    | a=param_no_default+ '/' ',' { [self.param_arg(p) for p in a] }
+    | a=param_no_default+ '/' &')' { [self.param_arg(p) for p in a] }
 slash_with_default[List[Tuple[ast.Param, ast.Expr | None]]]:
-    | a=param_no_default* b=param_with_default+ '/' ',' { ([(p, None) for p in a] if a else []) + b }
-    | a=param_no_default* b=param_with_default+ '/' &')' { ([(p, None) for p in a] if a else []) + b }
+    | a=param_no_default* b=param_with_default+ '/' ',' { [self.param_arg(p) for p in a] + b }
+    | a=param_no_default* b=param_with_default+ '/' &')' { [self.param_arg(p) for p in a] + b }
 
-star_etc[Tuple[ast.Param | None,
-               List[Tuple[ast.Param, ast.Expr | None]],
-               ast.Param | None,
-               List[Tuple[ast.Param, ast.Expr | None]]]]:
+star_etc[StarArgs]:
     | invalid_star_etc
     | '*' a=param_no_default b=param_maybe_default* c=[kwds] t=codon_type_param* {
-        (a, b, c, Codon.unwrap(t))
+        self.star_args(a, b, c, Codon.unwrap(t))
     }
     | '*' a=param_no_default_star_annotation b=param_maybe_default* c=[kwds] t=codon_type_param* {
-        (a, Codon.unwrap(b), c, Codon.unwrap(t))
+        self.star_args(a, Codon.unwrap(b), c, Codon.unwrap(t))
     }
     | '*' ',' b=param_maybe_default+ c=[kwds] t=codon_type_param* {
-        (None, b, c, Codon.unwrap(t))
+        self.star_args(None, b, c, Codon.unwrap(t))
     }
     | a=kwds t=codon_type_param* {
-        (None, [], a, Codon.unwrap(t))
+        self.star_args(None, [], a, Codon.unwrap(t))
     }
     | t=codon_type_param* {
-        (None, [], None, Codon.unwrap(t))
+        self.star_args(None, [], None, Codon.unwrap(t))
     }
 
 kwds[ast.Param]:
@@ -376,14 +372,14 @@ param_no_default_star_annotation[ast.Param]:
     | a=param_star_annotation ',' { a }
     | a=param_star_annotation &')' { a }
 param_with_default[Tuple[ast.Param, ast.Expr | None]]:
-    | a=param c=default ',' { (a, c) }
-    | a=param c=default &')' { (a, c) }
+    | a=param c=default ',' { self.param_arg(a, c) }
+    | a=param c=default &')' { self.param_arg(a, c) }
 param_maybe_default[Tuple[ast.Param, ast.Expr | None]]:
-    | a=param c=default? ',' { (a, c) }
-    | a=param c=default? &')' { (a, c) }
+    | a=param c=default? ',' { self.param_arg(a, c) }
+    | a=param c=default? &')' { self.param_arg(a, c) }
 codon_type_param[Tuple[ast.Param, ast.Expr | None]]:
-    | a=NAME ':' b=type_annotation c=default? ',' { (ast.Param(name=a.string, type=b, LOCATIONS), c) }
-    | a=NAME ':' b=type_annotation c=default? &')' { (ast.Param(name=a.string, type=b, LOCATIONS), c) }
+    | a=NAME ':' b=type_annotation c=default? ',' { self.param_arg(ast.Param(name=a.string, type=b, LOCATIONS), c) }
+    | a=NAME ':' b=type_annotation c=default? &')' { self.param_arg(ast.Param(name=a.string, type=b, LOCATIONS), c) }
 type_annotation[ast.Expr]:
     | a="Literal" '[' b=("int" | "str" | "bool") ']' {
         ast.IndexExpr(
@@ -414,7 +410,7 @@ if_stmt[ast.IfStmt]:
     | invalid_if_stmt
     | 'if' a=named_expression ':' b=block c=elif_stmt { ast.IfStmt(cond=a, if_suite=b, else_suite=self.suite(c, LOCATIONS), LOCATIONS) }
     | 'if' a=named_expression ':' b=block c=[else_block] { ast.IfStmt(cond=a, if_suite=b, else_suite=c, LOCATIONS) }
-elif_stmt[List[ast.Stmt]]:
+elif_stmt[List[ast.IfStmt]]:
     | invalid_elif_stmt
     | 'elif' a=named_expression ':' b=block c=elif_stmt { [ast.IfStmt(cond=a, if_suite=b, else_suite=self.suite(c, LOCATIONS), LOCATIONS)] }
     | 'elif' a=named_expression ':' b=block c=[else_block] { [ast.IfStmt(cond=a, if_suite=b, else_suite=c, LOCATIONS)] }
@@ -457,10 +453,10 @@ with_stmt[ast.WithStmt]:
     | 'async' 'with' a=','.with_item+ ':' b=block { self.make_with_stmt(a, b, async_=True, LOCATIONS) }
     | invalid_with_stmt
 
-with_item[tuple]:
-    | e=expression 'as' t=star_target &(',' | ')' | ':') { (e, t) }
+with_item[Tuple[ast.Expr, ast.Expr | None]]:
+    | e=expression 'as' t=star_target &(',' | ')' | ':') { self.with_item(e, t) }
     | invalid_with_item
-    | e=expression { (e, None) }
+    | e=expression { self.with_item(e) }
 
 # Try statement
 # -------------
@@ -632,19 +628,19 @@ star_pattern[ast.StarExpr] (memo):
 
 mapping_pattern[ast.DictExpr]:
     | '{' '}' { self.dict_expr([], LOCATIONS) }
-    | '{' rest=double_star_pattern ','? '}' { self.dict_expr([(None, ast.IdExpr(value=rest, LOCATIONS))], LOCATIONS) }
+    | '{' rest=double_star_pattern ','? '}' { self.dict_expr([self.dict_pair(None, ast.IdExpr(value=rest, LOCATIONS))], LOCATIONS) }
     | '{' items=items_pattern ',' rest=double_star_pattern ','? '}' {
-        self.dict_expr(items + [(None, ast.IdExpr(value=rest, LOCATIONS))], LOCATIONS)
+        self.dict_expr(items + [self.dict_pair(None, ast.IdExpr(value=rest, LOCATIONS))], LOCATIONS)
     }
     | '{' items=items_pattern ','? '}' {
         self.dict_expr(items, LOCATIONS)
     }
 
-items_pattern[List[Tuple[ast.Expr, ast.Expr]]]:
+items_pattern[List[Tuple[ast.Expr | None, ast.Expr]]]:
     | ','.key_value_pattern+
 
-key_value_pattern[Tuple[ast.Expr, ast.Expr]]:
-    | key=(literal_expr | attr) ':' pattern=pattern { (key, pattern) }
+key_value_pattern[Tuple[ast.Expr | None, ast.Expr]]:
+    | key=(literal_expr | attr) ':' pattern=pattern { self.dict_pair(key, pattern) }
 
 double_star_pattern[str]:
     | '**' target=pattern_capture_target { target }
@@ -652,13 +648,18 @@ double_star_pattern[str]:
 class_pattern[ast.CallExpr]:
     | cls=name_or_attr '(' ')' { self.call(cls, LOCATIONS) }
     | cls=name_or_attr '(' patterns=positional_patterns ','? ')' {
-        self.call(cls, patterns, LOCATIONS)
+        self.call(cls, [self.call_arg("", p, LOCATIONS) for p in patterns], LOCATIONS)
     }
     | cls=name_or_attr '(' keywords=keyword_patterns ','? ')' {
-        self.call(cls, [], [self.call_arg(k, p, LOCATIONS) for k, p in keywords], LOCATIONS)
+        self.call(cls, [self.call_arg(k, p, LOCATIONS) for k, p in keywords], LOCATIONS)
     }
     | cls=name_or_attr '(' patterns=positional_patterns ',' keywords=keyword_patterns ','? ')' {
-        self.call(cls, patterns, [self.call_arg(k, p, LOCATIONS) for k, p in keywords], LOCATIONS)
+        self.call(
+            cls,
+            [self.call_arg("", p, LOCATIONS) for p in patterns]
+            + [self.call_arg(k, p, LOCATIONS) for k, p in keywords],
+            LOCATIONS
+        )
     }
     | invalid_class_pattern
 
@@ -860,12 +861,12 @@ await_primary[ast.Expr] (memo):
 
 primary[ast.Expr]:
     | a=primary '.' b=NAME { ast.DotExpr(expr=a, member=b.string, LOCATIONS) }
-    | a=primary b=genexp { self.call(a, [b], LOCATIONS) }
+    | a=primary b=genexp { self.call(a, [self.call_arg("", b, LOCATIONS)], LOCATIONS) }
     | a=primary '(' b=[arguments_with_partial] '...' ')' {
-        self.call(a, b[0] if b else [], b[1] if b else [], partial=True, LOCATIONS)
+        self.call(a, b, partial=True, LOCATIONS)
     }
     | a=primary '(' b=[arguments] ')' {
-        self.call(a, b[0] if b else [], b[1] if b else [], LOCATIONS)
+        self.call(a, b, LOCATIONS)
     }
     | a=primary '[' b=slices ']' { ast.IndexExpr(expr=a, index=b, LOCATIONS) }
     | atom
@@ -909,7 +910,7 @@ group[ast.Expr]:
 lambdef[ast.LambdaExpr]:
     | 'lambda' a=[lambda_params] ':' b=expression { ast.LambdaExpr(items=a or self.make_arguments(LOCATIONS), expr=b, LOCATIONS) }
 
-lambda_params:
+lambda_params[List[ast.Param]]:
     | invalid_lambda_parameters
     | lambda_parameters
 
@@ -931,25 +932,22 @@ lambda_parameters[List[ast.Param]]:
     | a=lambda_star_etc { self.make_arguments(after_star=a, LOCATIONS) }
 
 lambda_slash_no_default[List[Tuple[ast.Param, ast.Expr | None]]]:
-    | a=lambda_param_no_default+ '/' ',' { [(p, None) for p in a] }
-    | a=lambda_param_no_default+ '/' &':' { [(p, None) for p in a] }
+    | a=lambda_param_no_default+ '/' ',' { [self.param_arg(p) for p in a] }
+    | a=lambda_param_no_default+ '/' &':' { [self.param_arg(p) for p in a] }
 
 lambda_slash_with_default[List[Tuple[ast.Param, ast.Expr | None]]]:
     | a=lambda_param_no_default* b=lambda_param_with_default+ '/' ',' {
-        ([(p, None) for p in a] if a else []) + b
+        [self.param_arg(p) for p in a] + b
     }
     | a=lambda_param_no_default* b=lambda_param_with_default+ '/' &':' {
-        ([(p, None) for p in a] if a else []) + b
+        [self.param_arg(p) for p in a] + b
     }
 
-lambda_star_etc[Tuple[ast.Param | None,
-                      List[Tuple[ast.Param, ast.Expr | None]],
-                      ast.Param | None,
-                      List[Tuple[ast.Param, ast.Expr | None]]]]:
+lambda_star_etc[StarArgs]:
     | invalid_lambda_star_etc
-    | '*' a=lambda_param_no_default b=lambda_param_maybe_default* c=[lambda_kwds] { (a, b, c, []) }
-    | '*' ',' b=lambda_param_maybe_default+ c=[lambda_kwds] { (None, b, c, []) }
-    | a=lambda_kwds { (None, [], a, []) }
+    | '*' a=lambda_param_no_default b=lambda_param_maybe_default* c=[lambda_kwds] { self.star_args(a, b, c, []) }
+    | '*' ',' b=lambda_param_maybe_default+ c=[lambda_kwds] { self.star_args(None, b, c, []) }
+    | a=lambda_kwds { self.star_args(None, [], a, []) }
 
 lambda_kwds[ast.Param]:
     | invalid_lambda_kwds
@@ -960,11 +958,11 @@ lambda_param_no_default[ast.Param]:
     | a=lambda_param &':' { a }
 
 lambda_param_with_default[Tuple[ast.Param, ast.Expr | None]]:
-    | a=lambda_param c=default ',' { (a, c) }
-    | a=lambda_param c=default &':' { (a, c) }
+    | a=lambda_param c=default ',' { self.param_arg(a, c) }
+    | a=lambda_param c=default &':' { self.param_arg(a, c) }
 lambda_param_maybe_default[Tuple[ast.Param, ast.Expr | None]]:
-    | a=lambda_param c=default? ',' { (a, c) }
-    | a=lambda_param c=default? &':' { (a, c) }
+    | a=lambda_param c=default? ',' { self.param_arg(a, c) }
+    | a=lambda_param c=default? &':' { self.param_arg(a, c) }
 lambda_param[ast.Param]: a=NAME { ast.Param(name=a.string, LOCATIONS) }
 
 # LITERALS
@@ -980,11 +978,10 @@ fstring_replacement_field[ast.StringExpr.String]:
     | invalid_replacement_field
 fstring_conversion[str]:
     | conv_token="!" conv=NAME { self.check_fstring_conversion(conv_token, conv) }
-fstring_full_format_spec[List]:
+fstring_full_format_spec[List[ast.StringExpr.String]]:
     | ':' spec=fstring_format_char* { spec }
-fstring_format_char:
-    | fstring_replacement_field
-    | FSTRING_MIDDLE
+fstring_format_char[ast.StringExpr.String]:
+    | fstring_mid
 fstring[ast.StringExpr]:
     | a=FSTRING_START b=fstring_mid* c=FSTRING_END { self.make_fstring(a, b, LOCATIONS) }
 
@@ -1018,11 +1015,11 @@ double_starred_kvpairs[List[Tuple[ast.Expr | None, ast.Expr]]]:
     | a=','.double_starred_kvpair+ [','] { a }
 
 double_starred_kvpair[Tuple[ast.Expr | None, ast.Expr]]:
-    | '**' a=bitwise_or { (None, a) }
+    | '**' a=bitwise_or { self.dict_pair(None, a) }
     | kvpair
 
 kvpair[Tuple[ast.Expr | None, ast.Expr]]:
-    | a=expression ':' b=expression { (a, b) }
+    | a=expression ':' b=expression { self.dict_pair(a, b) }
 
 # Comprehensions & Generators
 # ---------------------------
@@ -1060,26 +1057,25 @@ dictcomp[ast.GeneratorExpr]:
 # FUNCTION CALL ARGUMENTS
 # =======================
 
-arguments_with_partial[Tuple[List[ast.Expr], List[ast.CallExpr.Arg]]] (memo):
+arguments_with_partial[List[ast.CallExpr.Arg]] (memo):
     | a=args ',' &'...' { a }
     | invalid_arguments
 
-arguments[Tuple[List[ast.Expr], List[ast.CallExpr.Arg]]] (memo):
+arguments[List[ast.CallExpr.Arg]] (memo):
     | a=args [','] &')' { a }
     | invalid_arguments
 
-# TODO: fix after porting TC, use Pythonic version?...
-args[Tuple[List[ast.Expr], List[ast.CallExpr.Arg]]]:
-    | a=','.call_argument+ { (a, []) }
+args[List[ast.CallExpr.Arg]]:
+    | ','.call_argument+
 
-call_argument[object]:
+call_argument[ast.CallExpr.Arg]:
     | a=NAME '=' b=expression { self.call_arg(a.string, b, LOCATIONS) }
     | '**' a=expression { self.call_arg("", ast.KeywordStarExpr(expr=a, LOCATIONS), LOCATIONS) }
-    | starred_expression
-    | assignment_expression
-    | a=expression !':=' !'=' { a }
+    | a=starred_expression { self.call_arg("", a, LOCATIONS) }
+    | a=assignment_expression { self.call_arg("", a, LOCATIONS) }
+    | a=expression !':=' !'=' { self.call_arg("", a, LOCATIONS) }
 
-kwargs[List[object]]:
+kwargs[List[ast.CallExpr.Arg]]:
     | a=','.kwarg_or_starred+ ',' b=','.kwarg_or_double_starred+ { a + b }
     | ','.kwarg_or_starred+
     | ','.kwarg_or_double_starred+
@@ -1089,12 +1085,12 @@ starred_expression[ast.Expr]:
     | '*' a=expression { ast.StarExpr(expr=a, LOCATIONS) }
     | invalid_star
 
-kwarg_or_starred[object]:
+kwarg_or_starred[ast.CallExpr.Arg]:
     | invalid_kwarg
     | a=NAME '=' b=expression { self.call_arg(a.string, b, LOCATIONS) }
-    | a=starred_expression { a }
+    | a=starred_expression { self.call_arg("", a, LOCATIONS) }
 
-kwarg_or_double_starred[object]:
+kwarg_or_double_starred[ast.CallExpr.Arg]:
     | invalid_kwarg
     | a=NAME '=' b=expression { self.call_arg(a.string, b, LOCATIONS) }   # XXX Unreachable
     | '**' a=expression { self.call_arg("", ast.KeywordStarExpr(expr=a, LOCATIONS), LOCATIONS) }
@@ -1144,12 +1140,14 @@ single_subscript_attribute_target[ast.Expr]:
 t_primary[ast.Expr]:
     | a=t_primary '.' b=NAME &t_lookahead { ast.DotExpr(expr=a, member=b.string, LOCATIONS) }
     | a=t_primary '[' b=slices ']' &t_lookahead { ast.IndexExpr(expr=a, index=b, LOCATIONS) }
-    | a=t_primary b=genexp &t_lookahead { self.call(a, [b], LOCATIONS) }
+    | a=t_primary b=genexp &t_lookahead {
+        self.call(a, [self.call_arg("", b, LOCATIONS)], LOCATIONS)
+    }
     | a=t_primary '(' b=[arguments_with_partial] '...' ')' &t_lookahead {
-        self.call(a, b[0] if b else [], b[1] if b else [], partial=True, LOCATIONS)
+        self.call(a, b, partial=True, LOCATIONS)
     }
     | a=t_primary '(' b=[arguments] ')' &t_lookahead {
-        self.call(a, b[0] if b else [], b[1] if b else [], LOCATIONS)
+        self.call(a, b, LOCATIONS)
     }
     | a=atom &t_lookahead { a }
 
@@ -1206,10 +1204,10 @@ invalid_arguments[None]:
     | a=args b=for_if_clauses {
         self.raise_syntax_error_known_range(
             "Generator expression must be parenthesized",
-            a[0][-1],
+            a[-1].value,
             (b[-1].ifs[-1] if b[-1].ifs else b[-1].iter),
         )
-        if len(a[0]) > 1
+        if len(a) > 1
         else None
     }
     | args ',' a=expression b=for_if_clauses {
@@ -1222,7 +1220,7 @@ invalid_arguments[None]:
     | a=args ',' args {
         self.raise_syntax_error(
             "positional argument follows keyword argument unpacking"
-            if a[1][-1].arg is None else
+            if isinstance(a[-1].value, ast.KeywordStarExpr) else
             "positional argument follows keyword argument",
         )
     }
@@ -1264,7 +1262,7 @@ invalid_expression[None]:
     # Soft keywords need to also be ignored because they can be parsed as NAME NAME
     | !(n=NAME STRING { n } | SOFT_KEYWORD) a=pipe b=expression_without_invalid {
         self.raise_syntax_error_known_range("invalid syntax. Perhaps you forgot a comma?", a, b)
-        if not isinstance(a, ast.IdExpr) or a.value not in ("print", "exec")
+        if not isinstance(a, ast.IdExpr) or cast(ast.IdExpr, a).value not in ("print", "exec")
         else None
     }
     | a=disjunction 'if' b=disjunction !('else'|':') {
