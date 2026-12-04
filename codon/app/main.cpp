@@ -413,7 +413,7 @@ int buildMode(const std::vector<const char *> &args, const std::string &argv0) {
           clEnumValN(Assembly, "asm", "Generate assembly code"),
           clEnumValN(Executable, "exe", "Generate executable"),
           clEnumValN(Library, "lib", "Generate shared library"),
-          clEnumValN(PyExtension, "pyext", "Generate Python extension module"),
+          clEnumValN(PyExtension, "pyext", "Generate Python extension object file"),
           clEnumValN(CIR, "cir", "Generate Codon Intermediate Representation"),
           clEnumValN(Detect, "detect",
                      "Detect output type based on output file extension")),

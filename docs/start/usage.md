@@ -182,6 +182,17 @@ codon build -o hello.o -release program.py
 On Windows, `.obj` filenames are also recognized, for example
 `codon build -obj -release -o hello.obj program.py`.
 
+For a static archive, archive the **object**, not the output of `-lib`. For example:
+
+``` bash
+codon build -release -obj -global-ctor=yes -o kernel.o kernel.codon
+ar rcs libkernel.a kernel.o
+```
+
+Mark the C entry points with `@export` and link the consumer against the archive
+and `codonrt`. Here `-global-ctor=yes` runs the module's initialization when the
+object is linked into the program.
+
 ### Compile to assembly code
 
 The `-asm` flag can be used to generate assembly code:

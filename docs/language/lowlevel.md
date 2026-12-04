@@ -79,6 +79,10 @@ y = float128(-1.0)
 z = bfloat16(0.5)
 ```
 
+For `Int[N]` and `UInt[N]` wider than 128 bits, conversion to any of these
+floating-point types rounds directly to the nearest representable value,
+with ties rounded to even. Overflow yields infinity with the integer's sign.
+
 They all also support the usual arithmetic operators:
 
 ``` python

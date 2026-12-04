@@ -338,6 +338,44 @@ TEST_F(CIRCoreTest, PassManagerInvalidations) {
   ASSERT_EQ(3, DummyPass::runCounter);
 }
 
+TEST_F(CIRCoreTest, SideEffectsUseCompletedCalleeStatus) {
+  auto *signature = module->unsafeGetFuncType("test", module->getIntType(), {});
+  auto makeFunction = [&](const char *name) {
+    auto *f = module->Nr<BodiedFunc>(name);
+    f->realize(signature, {});
+    return f;
+  };
+  auto returning = [&](Value *value) {
+    return util::series(module->Nr<ReturnInstr>(value));
+  };
+  auto *leaf = makeFunction("leaf");
+  leaf->setBody(returning(module->getInt(1)));
+  auto *first = makeFunction("first");
+  first->setBody(returning(util::call(leaf, {})));
+  auto *second = makeFunction("second");
+  second->setBody(returning(util::call(leaf, {})));
+  auto *recursive = makeFunction("recursive");
+  recursive->setBody(returning(util::call(recursive, {})));
+  auto *opaque = module->Nr<ExternalFunc>("opaque");
+  opaque->realize(signature, {});
+  auto *effectful = makeFunction("effectful");
+  effectful->setBody(returning(util::call(opaque, {})));
+
+  auto *cold = util::call(first, {});
+  auto *warm = util::call(second, {});
+  auto *recurse = util::call(recursive, {});
+  auto *effect = util::call(effectful, {});
+  cast<BodiedFunc>(module->getMainFunc())
+      ->setBody(util::series(cold, warm, recurse, effect));
+
+  auto result = analyze::module::SideEffectAnalysis("").run(module.get());
+  auto *effects = static_cast<analyze::module::SideEffectResult *>(result.get());
+  EXPECT_FALSE(effects->hasSideEffect(cold));
+  EXPECT_FALSE(effects->hasSideEffect(warm));
+  EXPECT_TRUE(effects->hasSideEffect(recurse));
+  EXPECT_TRUE(effects->hasSideEffect(effect));
+}
+
 TEST_F(CIRCoreTest, CanonicalizationKeepsUnchangedCalls) {
   struct PureAnalysis : analyze::Analysis {
     std::string getKey() const override { return ANALYSIS_KEY; }

@@ -300,6 +300,10 @@ SEQ_FUNC void seq_init(int flags) {
     GC_set_finalize_on_demand(1);
     GC_INIT();
     GC_set_warn_proc(GC_ignore_warn_proc);
+    // Keep ordinary serial programs lazy, but honor an explicit marker count
+    // before the first OpenMP region (or even if there is none).
+    if (std::getenv("GC_MARKERS"))
+      GC_start_mark_threads();
     GC_set_finalizer_notifier(run_finalizers);
     __kmpc_set_gc_callbacks(GC_get_stack_base, (gc_setup_callback)GC_register_my_thread,
                             GC_add_roots, GC_remove_roots);
@@ -409,6 +413,8 @@ SEQ_FUNC char **seq_env() { return _environ; }
 extern char **environ;
 SEQ_FUNC char **seq_env() { return environ; }
 #endif
+
+SEQ_FUNC int32_t seq_errno() { return errno; }
 
 #ifndef _WIN32
 SEQ_FUNC int32_t seq_os_open(const char *path, int32_t flags, uint32_t mode) {

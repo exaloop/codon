@@ -1,5 +1,6 @@
 import os
 import sys
+import sysconfig
 import shutil
 
 from pathlib import Path
@@ -72,9 +73,10 @@ class BuildCodonExt(build_ext):
         libraries = ["codonrt"]
         if os.name == "nt":
             # LLVM objects do not contain MSVC's implicit CRT link directives.
+            abi = "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""
             libraries += ["libomp", "libopenblas", "msvcrt", "vcruntime", "ucrt",
                           "oldnames", "legacy_stdio_definitions",
-                          f"python{sys.version_info.major}{sys.version_info.minor}"]
+                          f"python{sys.version_info.major}{sys.version_info.minor}{abi}"]
         ext.runtime_library_dirs = [] if os.name == "nt" else library_dirs
         self.compiler.link_shared_object(
             [str(extension_path) + ".o"],

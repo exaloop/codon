@@ -902,7 +902,8 @@ else:
         assert op.mod(-10, 3) == -1
         assert op.mod(-1, 0.3) == -0.10000000000000003
         assert divmod(-10, 3) == (-3, -1)
-        assert divmod(-1, 0.3) == (-3.33333333333333333, -0.10000000000000003)
+        assert divmod(-1, 0.3) == (-3.0, -0.10000000000000003)
+        assert divmod(7.5, 2.0) == (3.0, 1.5)
 
         # with vars (evaluated in IR)
         a = -5
@@ -949,8 +950,22 @@ else:
         assert op.truediv(-5.6, 2.0) == -2.8
         assert op.mod(-10.0, 3) == -1.0
         assert op.mod(-1.0, 0.3) == -0.10000000000000003
-        assert divmod(-10.0, 3) == (-3.33333333333333333, -1.0)
-        assert divmod(-1.0, 0.3) == (-3.33333333333333333, -0.10000000000000003)
+        assert divmod(-10.0, 3) == (-3.0, -1.0)
+        assert divmod(-1.0, 0.3) == (-3.0, -0.10000000000000003)
+        # 1.0/0.1 rounds to 10.0, but fmod used a quotient of 9.
+        for a in (1., -1.):
+            for b in (0.1, -0.1):
+                q, r = divmod(a, b)
+                assert q == math.copysign(9., a / b)
+                assert r == math.fmod(a, b) and q * b + r == a
+        # Subtracting the remainder from this dividend would round it away.
+        assert divmod(9524332871037032., 1.3282944683443707)[0] == 7170347462869787.
+        q, r = divmod(-0., 2.)
+        assert math.copysign(1., q) == math.copysign(1., r) == -1.
+        q, r = divmod(1., -INF)
+        assert q == 0. and math.copysign(1., q) == -1. and r == 1.
+        q, r = divmod(1., -0.)
+        assert q == -INF and math.isnan(r)
 
         # with vars (evaluated in IR)
         a = -5.6

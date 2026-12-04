@@ -1,6 +1,8 @@
 // Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
 #include <fmt/args.h>
 #include <limits>
 #include <map>
@@ -1224,8 +1226,8 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
   return transform(N<BoolExpr>(false));
 }
 
-/// Transform staticlen method to a static integer expression. This method supports
-/// only static strings and tuple types.
+/// Return the length of a static string, the number of union members, or the
+/// number of fields in a record as a static integer.
 Expr *TypecheckVisitor::transformStaticLen(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::Int;
@@ -1530,7 +1532,7 @@ Expr *TypecheckVisitor::transformStaticFnCanCall(CallExpr *expr) {
   return transform(N<BoolExpr>(matchCallable(typ, callArgs) >= 0));
 }
 
-Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr) {
+Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr, bool pythonExport) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::Bool;
 
@@ -1540,8 +1542,19 @@ Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr) {
       expr->begin()->getExpr()->getType()->prettyString());
   auto idx = extractFuncGeneric(expr->getExpr()->getType())->getIntStatic();
   seqassert(idx, "expected a static integer");
-  return transform(N<BoolExpr>(idx->value >= 0 && idx->value < fn->size() &&
-                               (*fn)[idx->value]->canRealize()));
+  if (idx->value < 0 || idx->value >= fn->size())
+    return transform(N<BoolExpr>(false));
+  auto type = (*fn)[idx->value];
+  if (pythonExport && !type->canRealize() && type->getClass()) {
+    int64_t i = 0;
+    for (const auto &arg : *fn->ast)
+      if (!arg.isGeneric() && i++ == idx->value)
+        E(Error::CUSTOM, arg.getSrcInfo(),
+          "Python extension parameter '{}' needs a concrete type; specify all type "
+          "arguments or leave the parameter unannotated to accept a Python object",
+          getUnmangledName(arg.getNameWithStars().second));
+  }
+  return transform(N<BoolExpr>(type->canRealize()));
 }
 
 Expr *TypecheckVisitor::transformStaticFnArgGetType(CallExpr *expr) {
@@ -1870,8 +1883,7 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
   return nullptr;
 }
 
-/// Transform staticlen method to a static integer expression. This method supports
-/// only static strings and tuple types.
+/// Return the native platform used by the standard library.
 Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::String;
@@ -1883,6 +1895,8 @@ Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
       "linux"
 #elif defined(__APPLE__) && defined(__MACH__)
       "darwin"
+#elif defined(__FreeBSD__)
+      "freebsd"
 #elif defined(__unix__)
       "unix"
 #else
@@ -1892,6 +1906,63 @@ Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
   if (platform.empty())
     E(Error::CUSTOM, expr->getSrcInfo(), "unsupported platform");
   return transform(N<StringExpr>(platform));
+}
+
+/// Expose native fcntl and errno constants as integer literals.
+Expr *TypecheckVisitor::transformStaticHostInt(CallExpr *expr) {
+  if (auto u = expr->getType()->getUnbound())
+    u->staticKind = LiteralKind::Int;
+  auto name = getStrLiteral(extractFuncGeneric(expr->getExpr()->getType()));
+  static const std::map<std::string, int> constants = {
+#ifdef _WIN32
+      {"O_RDONLY", _O_RDONLY},
+      {"O_WRONLY", _O_WRONLY},
+      {"O_RDWR", _O_RDWR},
+      {"O_APPEND", _O_APPEND},
+      {"O_CREAT", _O_CREAT},
+      {"O_EXCL", _O_EXCL},
+      {"O_TRUNC", _O_TRUNC},
+      {"O_BINARY", _O_BINARY},
+      {"O_NOINHERIT", _O_NOINHERIT},
+#else
+      {"O_RDONLY", O_RDONLY},
+      {"O_WRONLY", O_WRONLY},
+      {"O_RDWR", O_RDWR},
+      {"O_APPEND", O_APPEND},
+      {"O_CREAT", O_CREAT},
+      {"O_EXCL", O_EXCL},
+      {"O_TRUNC", O_TRUNC},
+      {"O_CLOEXEC", O_CLOEXEC},
+      {"AT_FDCWD", AT_FDCWD},
+      {"AT_SYMLINK_NOFOLLOW", AT_SYMLINK_NOFOLLOW},
+      {"ESHUTDOWN", ESHUTDOWN},
+#endif
+      {"ENOENT", ENOENT},
+      {"EEXIST", EEXIST},
+      {"EPERM", EPERM},
+      {"EACCES", EACCES},
+      {"ENOTDIR", ENOTDIR},
+      {"EISDIR", EISDIR},
+      {"ESRCH", ESRCH},
+      {"EINTR", EINTR},
+      {"ECHILD", ECHILD},
+      {"EPIPE", EPIPE},
+      {"ECONNABORTED", ECONNABORTED},
+      {"ECONNREFUSED", ECONNREFUSED},
+      {"ECONNRESET", ECONNRESET},
+      {"ETIMEDOUT", ETIMEDOUT},
+      {"EAGAIN", EAGAIN},
+      {"EWOULDBLOCK", EWOULDBLOCK},
+      {"EALREADY", EALREADY},
+      {"EINPROGRESS", EINPROGRESS},
+#ifdef ENOTCAPABLE
+      {"ENOTCAPABLE", ENOTCAPABLE},
+#endif
+  };
+  if (auto it = constants.find(name); it != constants.end())
+    return transform(N<IntExpr>(it->second));
+  E(Error::CUSTOM, expr->getSrcInfo(), "no such host integer constant: {}", name);
+  return nullptr;
 }
 
 /// Transform static.contains method for literal strings.

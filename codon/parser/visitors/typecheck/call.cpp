@@ -1193,6 +1193,8 @@ std::pair<bool, Expr *> TypecheckVisitor::transformSpecialCall(CallExpr *expr) {
     return {true, transformStaticFnCanCall(expr)};
   } else if (isF(ei, "std.internal.static", "function", "has_type")) { // static
     return {true, transformStaticFnArgHasType(expr)};
+  } else if (isF(ei, "std.internal.python", "_PyWrap", "_has_arg_type")) {
+    return {true, transformStaticFnArgHasType(expr, /*pythonExport=*/true)};
   } else if (isF(ei, "std.internal.static", "function", "get_type")) {
     return {true, transformStaticFnArgGetType(expr)};
   } else if (isF(ei, "std.internal.static", "function", "args")) {
@@ -1217,6 +1219,8 @@ std::pair<bool, Expr *> TypecheckVisitor::transformSpecialCall(CallExpr *expr) {
     return {true, transformStaticIntToStr(expr)};
   } else if (isF(ei, "std.internal.static", "platform")) { // static
     return {true, transformStaticPlatform(expr)};
+  } else if (isF(ei, "std.internal.static", "_host_int")) {
+    return {true, transformStaticHostInt(expr)};
   } else if (isF(ei, "std.internal.static", "contains")) { // static
     return {true, transformStaticContains(expr)};
   } else {

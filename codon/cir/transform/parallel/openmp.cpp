@@ -1725,10 +1725,13 @@ void OpenMPPass::handle(ImperativeForFlow *v) {
     v->replaceAll(util::call(
         templateFunc, {v->getStart(), v->getEnd(), util::makeTuple(extraArgs, M)}));
   } else {
+    // The outline loads {chunk, start, stop, extras}. A flattened payload can
+    // place captures at different offsets when extras has leading padding.
+    auto *extras = util::makeTuple(extraArgs, M);
     std::vector<Type *> templateFuncArgs = {
         types.i32ptr, types.i32ptr,
-        M->getPointerType(M->getTupleType(
-            {types.i64, types.i64, types.i64, M->getTupleType(extraArgTypes)}))};
+        M->getPointerType(
+            M->getTupleType({types.i64, types.i64, types.i64, extras->getType()}))};
     auto *templateFunc =
         M->getOrRealizeFunc(templateFuncName, templateFuncArgs, {}, ompModule);
     seqassertn(templateFunc, "imperative loop outline template not found");
@@ -1745,10 +1748,7 @@ void OpenMPPass::handle(ImperativeForFlow *v) {
     auto *chunk = (sched->chunk && sched->chunk->getType()->is(types.i64))
                       ? sched->chunk
                       : M->getInt(1);
-    std::vector<Value *> forkExtraArgs = {chunk, v->getStart(), v->getEnd()};
-    for (auto *arg : extraArgs) {
-      forkExtraArgs.push_back(arg);
-    }
+    std::vector<Value *> forkExtraArgs = {chunk, v->getStart(), v->getEnd(), extras};
 
     // fork call
     auto forkData = createForkCall(M, types, rawTemplateFunc, forkExtraArgs, sched);

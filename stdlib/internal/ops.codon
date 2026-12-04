@@ -27,6 +27,60 @@ def _float_int_pow(a: F, b: I, F: type, I: type) -> F:
 
     return result
 
+def _int_to_float(x: I, F: type, fraction_bits: Literal[int],
+                  exponent_bits: Literal[int], I: type) -> F:
+    @pure
+    @llvm
+    def sitofp(x: I, F: type, I: type) -> F:
+        %y = sitofp {=I} %x to {=F}
+        ret {=F} %y
+
+    @pure
+    @llvm
+    def uitofp(x: I, F: type, I: type) -> F:
+        %y = uitofp {=I} %x to {=F}
+        ret {=F} %y
+
+    if I.N <= 128:
+        return sitofp(x, F) if isinstance(x, Int) else uitofp(x, F)
+
+    # LLVM targets need not support sitofp/uitofp above i128. Construct the
+    # destination bits directly, rounding only once (even for half and quad).
+    @pure
+    @llvm
+    def from_bits(x: U, F: type, U: type) -> F:
+        %y = bitcast {=U} %x to {=F}
+        ret {=F} %y
+
+    U = UInt[1 + exponent_bits + fraction_bits]
+    bias: Literal[int] = (1 << (exponent_bits - 1)) - 1
+    negative = isinstance(x, Int) and x < I(0)
+    magnitude = UInt[I.N](x)
+    if negative:
+        magnitude = -magnitude  # also represents the signed minimum exactly
+    exponent = magnitude.bit_length() - 1
+    if exponent < 0:
+        return from_bits(U(0), F)
+    if exponent > bias:
+        bits = U((1 << exponent_bits) - 1) << fraction_bits  # infinity
+    else:
+        shift = exponent - fraction_bits
+        if shift <= 0:
+            significand = U(magnitude) << -shift
+        else:
+            significand = U(magnitude >> shift)
+            half = UInt[I.N](1) << (shift - 1)
+            remainder = magnitude & ((half << 1) - UInt[I.N](1))
+            if remainder > half or (remainder == half and (significand & U(1))):
+                significand += U(1)
+
+        # Add the implicit leading bit back into the biased exponent. A
+        # rounding carry into the next exponent (including infinity) follows.
+        bits = (U(exponent + bias - 1) << fraction_bits) + significand
+    if negative:
+        bits |= U(1) << (exponent_bits + fraction_bits)
+    return from_bits(bits, F)
+
 @extend
 class Int:
 
@@ -168,17 +222,11 @@ class float:
     def __new__(what: bool, /) -> float:
         return 1.0 if what else 0.0
 
-    @pure
-    @llvm
     def __new__(what: Int[N], /, N: Literal[int]) -> float:
-        %0 = sitofp i{=N} %what to double
-        ret double %0
+        return what.__float__()
 
-    @pure
-    @llvm
     def __new__(what: UInt[N], /, N: Literal[int]) -> float:
-        %0 = uitofp i{=N} %what to double
-        ret double %0
+        return what.__float__()
 
     @pure
     @llvm
@@ -209,15 +257,19 @@ class float128:
 
     @pure
     @llvm
-    def __new__(what: Int[N], N: Literal[int]) -> float128:
-        %0 = sitofp i{=N} %what to fp128
+    def __new__(self: float) -> float128:
+        %0 = fpext double %self to fp128
         ret fp128 %0
 
-    @pure
-    @llvm
+    # Keep the existing binary64 coercion for ordinary signed inputs. For
+    # wide inputs the integer overload must win before that coercion loses bits.
+    def __new__(what: Int[N], N: Literal[int]) -> float128:
+        if N <= 128:
+            return superf(what)
+        return _int_to_float(what, float128, 112, 15)
+
     def __new__(what: UInt[N], N: Literal[int]) -> float128:
-        %0 = uitofp i{=N} %what to fp128
-        ret fp128 %0
+        return _int_to_float(what, float128, 112, 15)
 
     @pure
     @llvm
@@ -248,15 +300,17 @@ class float32:
 
     @pure
     @llvm
-    def __new__(what: Int[N], N: Literal[int]) -> float32:
-        %0 = sitofp i{=N} %what to float
+    def __new__(self: float) -> float32:
+        %0 = fptrunc double %self to float
         ret float %0
 
-    @pure
-    @llvm
+    def __new__(what: Int[N], N: Literal[int]) -> float32:
+        if N <= 128:
+            return superf(what)
+        return _int_to_float(what, float32, 23, 8)
+
     def __new__(what: UInt[N], N: Literal[int]) -> float32:
-        %0 = uitofp i{=N} %what to float
-        ret float %0
+        return _int_to_float(what, float32, 23, 8)
 
     @pure
     @llvm
@@ -287,15 +341,17 @@ class float16:
 
     @pure
     @llvm
-    def __new__(what: Int[N], N: Literal[int]) -> float16:
-        %0 = sitofp i{=N} %what to half
+    def __new__(self: float) -> float16:
+        %0 = fptrunc double %self to half
         ret half %0
 
-    @pure
-    @llvm
+    def __new__(what: Int[N], N: Literal[int]) -> float16:
+        if N <= 128:
+            return superf(what)
+        return _int_to_float(what, float16, 10, 5)
+
     def __new__(what: UInt[N], N: Literal[int]) -> float16:
-        %0 = uitofp i{=N} %what to half
-        ret half %0
+        return _int_to_float(what, float16, 10, 5)
 
     @pure
     @llvm
@@ -327,15 +383,17 @@ class bfloat16:
 
     @pure
     @llvm
-    def __new__(what: Int[N], N: Literal[int]) -> bfloat16:
-        %0 = sitofp i{=N} %what to bfloat
+    def __new__(self: float) -> bfloat16:
+        %0 = fptrunc double %self to bfloat
         ret bfloat %0
 
-    @pure
-    @llvm
+    def __new__(what: Int[N], N: Literal[int]) -> bfloat16:
+        if N <= 128:
+            return superf(what)
+        return _int_to_float(what, bfloat16, 7, 8)
+
     def __new__(what: UInt[N], N: Literal[int]) -> bfloat16:
-        %0 = uitofp i{=N} %what to bfloat
-        ret bfloat %0
+        return _int_to_float(what, bfloat16, 7, 8)
 
     @pure
     @llvm

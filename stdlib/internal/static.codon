@@ -10,6 +10,9 @@ def len(obj):
 def platform() -> Literal[str]:
     pass
 
+def _host_int(name: Literal[str]) -> Literal[int]:
+    pass
+
 @__generated__
 @no_argument_wrap
 def print(*args):

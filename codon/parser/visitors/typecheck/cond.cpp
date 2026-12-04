@@ -117,7 +117,17 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
                     getMangledMethod("", "RTTIType", "_isinstance")) ||
          startswith(ei->getType()->getFunc()->getFuncName(),
                     getMangledMethod("", "Any", "_isinstance")))) {
-      if (auto arg = cast<IdExpr>((*ci)[0])) {
+      // Argument reordering removes the type operand from the call and binds
+      // it to the callee's first generic, leaving only the object at runtime.
+      Expr *target = nullptr;
+      if (ci->size() == 1 && ci->hasAttribute(Attr::ExprOrderedCall)) {
+        auto *fn = ei->getType()->getFunc();
+        if (!fn->funcGenerics.empty() && fn->funcGenerics.front().type->canRealize())
+          target = N<IdExpr>(fn->funcGenerics.front().type->realizedName());
+      } else if (ci->size() == 2) {
+        target = (*ci)[1].getExpr();
+      }
+      if (auto arg = target ? cast<IdExpr>((*ci)[0]) : nullptr) {
         // isinstance(a, T) ->
         // { if (c := isinstance(a, T)): i = getinstance(a, T)) } ; c
         std::string tmpName =
@@ -146,7 +156,7 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
                               N<CallExpr>(N<IdExpr>(replace(
                                               ei->getType()->getFunc()->getFuncName(),
                                               "_isinstance", "_getinstance")),
-                                          (*ci)[0], (*ci)[1])),
+                                          (*ci)[0].getExpr(), target)),
                           stmt->getIf()),
                       stmt->getElse()));
         resultStmt = transform(s);

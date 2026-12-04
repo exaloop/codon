@@ -306,6 +306,18 @@ def test_filterfalse():
 def test_permutations():
     f = lambda x: x  # hack to get non-static argument
 
+    def clear_results(it):
+        seen = []
+        for item in it:
+            seen.append(item.copy())
+            item.clear()
+        return seen
+
+    for fn in (itertools.permutations, itertools.combinations,
+               itertools.combinations_with_replacement):
+        assert clear_results(fn(range(3), f(2))) == list(fn(range(3), f(2)))
+    assert clear_results(itertools.product(range(2), repeat=f(2))) == [[0, 0], [0, 1], [1, 0], [1, 1]]
+
     assert list(itertools.permutations(range(3), f(2))) == [
         [0, 1],
         [0, 2],

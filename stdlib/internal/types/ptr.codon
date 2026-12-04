@@ -58,6 +58,7 @@ class Ptr:
 
     @pure
     @derives
+    @llvm_heap_access
     @llvm
     def __getitem__(self, index: int) -> T:
         %0 = getelementptr {=T}, ptr %self, i64 %index
@@ -65,6 +66,7 @@ class Ptr:
         ret {=T} %1
 
     @self_captures
+    @llvm_heap_access
     @llvm
     def __setitem__(self, index: int, what: T) -> None:
         %0 = getelementptr {=T}, ptr %self, i64 %index

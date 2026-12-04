@@ -45,6 +45,8 @@ const std::string LLVM_NO_FREE_ATTR =
     ast::getMangledFunc("std.internal.attributes", "llvm_nofree");
 const std::string LLVM_C_CALL_ATTR =
     ast::getMangledFunc("std.internal.attributes", "llvm_c_call");
+const std::string LLVM_HEAP_ACCESS_ATTR =
+    ast::getMangledFunc("std.internal.attributes", "llvm_heap_access");
 
 const std::string MAIN_UNCLASH = ".main.unclash";
 const std::string MAIN_CTOR = ".main.ctor";
@@ -729,6 +731,12 @@ void LLVMVisitor::writeToExecutable(const std::string &filename,
     command.push_back(arg);
   }
 
+#if __APPLE__
+  // Generated NumPy code calls Accelerate directly, not through libcodonrt.
+  command.push_back("-framework");
+  command.push_back("Accelerate");
+#endif
+
   for (const auto &uflag : userFlags) {
     if (!uflag.empty())
       command.push_back(uflag.str());
@@ -881,13 +889,15 @@ void LLVMVisitor::writeToPythonExtension(const PyModule &pymod,
   auto *zero32 = B->getInt32(0);
   auto *zero8 = B->getInt8(0);
   auto *null = llvm::Constant::getNullValue(ptr);
-  auto *pyTypeType = new llvm::GlobalVariable(*M, ptr, /*isConstant=*/false,
-                                              llvm::GlobalValue::ExternalLinkage,
-                                              /*Initializer=*/nullptr, "PyType_Type");
   const bool importPythonData =
       llvm::Triple(M->getTargetTriple()).isWindowsMSVCEnvironment();
-  if (importPythonData)
-    pyTypeType->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
+  auto pythonData = [&](llvm::StringRef name) {
+    auto *var = llvm::cast<llvm::GlobalVariable>(M->getOrInsertGlobal(name, ptr));
+    if (importPythonData)
+      var->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
+    return var;
+  };
+  auto *pyTypeType = pythonData("PyType_Type");
 
   auto allocUncollectable = llvm::cast<llvm::Function>(
       makeAllocFunc(/*atomic=*/false, /*uncollectable=*/true).getCallee());
@@ -1285,6 +1295,34 @@ void LLVMVisitor::writeToPythonExtension(const PyModule &pymod,
       M->getOrInsertFunction("PyInit_" + pymod.name, ptr).getCallee());
   auto *block = llvm::BasicBlock::Create(*context, "entry", pyModuleInit);
   B->SetInsertPoint(block);
+
+  // Check the interpreter's actual PyObject header before using any generated
+  // layout or executing module code, even when a free-threaded build enables its GIL.
+  auto *size =
+      B->CreateCall(M->getOrInsertFunction("PyObject_GetAttrString", ptr, ptr, ptr),
+                    {pythonData("PyBaseObject_Type"), pyString("__basicsize__")});
+  auto *checkABI = llvm::BasicBlock::Create(*context, "check.abi", pyModuleInit);
+  auto *badABI = llvm::BasicBlock::Create(*context, "incompatible.abi", pyModuleInit);
+  auto *init = llvm::BasicBlock::Create(*context, "init", pyModuleInit);
+  auto *error = llvm::BasicBlock::Create(*context, "error", pyModuleInit);
+  B->CreateCondBr(B->CreateIsNull(size), error, checkABI);
+  B->SetInsertPoint(checkABI);
+  auto *headerSize =
+      B->CreateCall(M->getOrInsertFunction("PyLong_AsSsize_t", i64, ptr), size);
+  B->CreateCall(pyDecRef, size);
+  B->CreateCondBr(
+      B->CreateICmpEQ(headerSize, llvm::ConstantExpr::getSizeOf(pyObjectType)), init,
+      badABI);
+  B->SetInsertPoint(badABI);
+  B->CreateCall(
+      M->getOrInsertFunction("PyErr_SetString", B->getVoidTy(), ptr, ptr),
+      {B->CreateLoad(ptr, pythonData("PyExc_ImportError")),
+       pyString("Codon extensions require the standard CPython object layout; "
+                "free-threaded CPython is not supported")});
+  B->CreateBr(error);
+  B->SetInsertPoint(error);
+  B->CreateRet(null);
+  B->SetInsertPoint(init);
 
   if (auto *main = M->getFunction("main")) {
     main->setName(MAIN_UNCLASH);
@@ -2435,8 +2473,16 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
   // set up debug info
   // for now we just set all to func's source location
   auto *srcInfo = getSrcInfo(x);
+  const bool heapAccess = util::hasAttribute(x, LLVM_HEAP_ACCESS_ATTR);
+  auto heapAlign = getHeapAlignment(M->getDataLayout());
   for (auto &block : *func) {
     for (auto &inst : block) {
+      if (heapAccess) {
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst))
+          load->setAlignment(std::min(load->getAlign(), heapAlign));
+        else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+          store->setAlignment(std::min(store->getAlign(), heapAlign));
+      }
       if (!inst.getDebugLoc()) {
         inst.setDebugLoc(llvm::DebugLoc(llvm::DILocation::get(
             *context, srcInfo->line, srcInfo->col, func->getSubprogram())));
@@ -2555,6 +2601,8 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
         llvm::Intrinsic::getDeclaration(M.get(), llvm::Intrinsic::coro_begin);
     llvm::FunctionCallee coroSize = llvm::Intrinsic::getDeclaration(
         M.get(), llvm::Intrinsic::coro_size, {B->getInt64Ty()});
+    llvm::FunctionCallee coroAlign = llvm::Intrinsic::getDeclaration(
+        M.get(), llvm::Intrinsic::coro_align, {B->getInt64Ty()});
     llvm::FunctionCallee coroEnd =
         llvm::Intrinsic::getDeclaration(M.get(), llvm::Intrinsic::coro_end);
     llvm::FunctionCallee coroAlloc =
@@ -2582,8 +2630,22 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
     // coro alloc
     B->SetInsertPoint(allocBlock);
     auto *size = B->CreateCall(coroSize);
-    auto allocFunc = makeAllocFunc(/*atomic=*/false);
-    auto *alloc = B->CreateCall(allocFunc, size);
+    // Both the promise and spills across suspension can over-align a frame.
+    // coro.align folds to the actual frame requirement after splitting. For
+    // ordinary frames the padding and pointer adjustment fold away entirely.
+    auto *align = B->CreateCall(coroAlign);
+    auto *overAligned = B->CreateICmpUGT(
+        align, B->getInt64(getHeapAlignment(M->getDataLayout()).value()));
+    auto *padding = B->CreateSelect(overAligned, B->CreateSub(align, B->getInt64(1)),
+                                    B->getInt64(0));
+    auto *raw =
+        B->CreateCall(makeAllocFunc(/*atomic=*/false), B->CreateAdd(size, padding));
+    // The GC traces interior pointers; frames are not explicitly freed.
+    auto *indexType = M->getDataLayout().getIndexType(raw->getType());
+    auto *offset = B->CreateZExtOrTrunc(padding, indexType);
+    auto *alloc = B->CreateIntrinsic(
+        llvm::Intrinsic::ptrmask, {B->getPtrTy(), indexType},
+        {B->CreateGEP(B->getInt8Ty(), raw, offset), B->CreateNot(offset)});
     B->CreateBr(startBlock);
 
     // coro start
@@ -3999,7 +4061,11 @@ void LLVMVisitor::visit(const ExtractInstr *x) {
     auto *exact = x->getAttribute<ExactTypeAttribute>();
     auto *address =
         getFieldAddress(value, refType, x->getField(), exact ? exact->type : nullptr);
-    value = B->CreateLoad(getLLVMType(x->getType()), address);
+    auto *type = getLLVMType(x->getType());
+    const auto &layout = M->getDataLayout();
+    value = B->CreateAlignedLoad(
+        type, address,
+        std::min(layout.getABITypeAlign(type), getHeapAlignment(layout)));
     return;
   }
   value = B->CreateExtractValue(value, index);
@@ -4020,7 +4086,10 @@ void LLVMVisitor::visit(const InsertInstr *x) {
   auto *exact = x->getAttribute<ExactTypeAttribute>();
   auto *address =
       getFieldAddress(lhs, refType, x->getField(), exact ? exact->type : nullptr);
-  B->CreateStore(rhs, address);
+  const auto &layout = M->getDataLayout();
+  B->CreateAlignedStore(
+      rhs, address,
+      std::min(layout.getABITypeAlign(rhs->getType()), getHeapAlignment(layout)));
   value = lhs;
 }
 

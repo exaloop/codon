@@ -76,6 +76,22 @@ def test_native_exception_conversion():
 test_native_exception_conversion()
 
 @test
+def test_native_errno_subclasses():
+    import internal.static as static
+    from python import errno
+    from python import builtins
+    # Python can expose Winsock codes instead of C runtime errno values on Windows.
+    if static.platform() != "win32":
+        for name in ("EAGAIN", "EWOULDBLOCK", "EALREADY", "EINPROGRESS", "EDEADLK",
+                     "ECONNABORTED", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ESHUTDOWN"):
+            code = int(errno._getattr(name))
+            expected = builtins.OSError(code, "test")._getattr("__class__")._getattr("__name__")
+            assert OSError(code, "test").typename == str(expected), name
+    if static.platform() == "freebsd" and bool(builtins.hasattr(errno, "ENOTCAPABLE")):
+        assert isinstance(OSError(int(errno.ENOTCAPABLE), "test"), PermissionError)
+test_native_errno_subclasses()
+
+@test
 def test_pysetattr():
     from python import mymodule
     # Set an existing attribute and read it back through the pyobj boundary.
