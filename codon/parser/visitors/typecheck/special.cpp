@@ -12,6 +12,7 @@
 
 #include "codon/cir/attribute.h"
 #include "codon/cir/type.h"
+#include "codon/compiler/compiler.h"
 #include "codon/parser/ast.h"
 #include "codon/parser/common.h"
 #include "codon/parser/visitors/scoping/scoping.h"
@@ -23,23 +24,39 @@ namespace codon::ast {
 
 using namespace types;
 
-std::string TypecheckVisitor::vTableSignature(types::FuncType *ft) const {
-  seqassert(ft->canRealize(), "cannot realize {}", ft->debugString(2));
-  auto base = extractFuncArgType(ft)->getClass();
-  std::vector<std::string> gs;
-  for (const auto &a : *ft)
-    gs.emplace_back(a.getType()->realizedName());
-  auto f1 = join(gs, ",");
-  gs.clear();
-  for (auto &a : ft->funcGenerics)
-    if (!a.name.empty())
-      gs.push_back(a.type->realizedName());
-  auto f2 = join(gs, ",");
-  if (!f1.empty() && !f2.empty())
-    f1 = f1 + ";" + f2;
-  else if (f1.empty())
-    f1 = f2;
-  return fmt::format("{}.{}({})", base->name, getUnmangledName(ft->getFuncName()), f1);
+size_t TypecheckVisitor::registerVirtualCall(const std::shared_ptr<FuncType> &method,
+                                             ClassType *receiver) {
+  if (!receiver->canRealize() || receiver->isRecord() || !method->size() ||
+      !method->ast || !method->ast->hasAttribute(Attr::ParentClass) ||
+      method->ast->hasAttribute(Attr::StaticMethod) || isDispatch(method.get()))
+    return 0;
+  auto *self = extractFuncArgType(method.get())->getClass();
+  if (!self || self->isRecord())
+    return 0;
+  auto member = getUnmangledName(method->getFuncName());
+  if (member == "__init__" || member == "__new__" || member == "__raw__" ||
+      member == "__tuplesize__" || member == "__repr_default__")
+    return 0;
+  // A later class definition can give the receiver RTTI. Check the actual
+  // hierarchy when building tables rather than while resolving this call.
+  auto key =
+      fmt::format("$virtual.{}:{}", receiver->realizedName(), method->realizedName());
+  auto id = ctx->cache->thunkIds.try_emplace(key, ctx->cache->thunkIds.size() + 1)
+                .first->second;
+  ctx->cache->virtualCalls.try_emplace(
+      id, Cache::VirtualCall{method, std::static_pointer_cast<ClassType>(
+                                         receiver->shared_from_this())});
+  return id;
+}
+
+size_t TypecheckVisitor::getVirtualCallId(const CallExpr *expr) const {
+  auto *attr = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
+  if (!attr || attr->value <= 0)
+    return 0;
+  auto id = static_cast<size_t>(attr->value);
+  if (auto *call = in(ctx->cache->virtualCalls, id); call && !call->active)
+    return 0;
+  return id;
 }
 
 size_t TypecheckVisitor::valueMethodId(const std::string &method) {
@@ -71,6 +88,12 @@ void TypecheckVisitor::prepareVTables() {
   };
   auto adapt_target = [&](FuncType *signature, ClassType *receiver,
                           FuncType *target) -> std::shared_ptr<FuncType> {
+    // The thunk passes the original object, not a box or another conversion.
+    auto *self = extractFuncArgType(target);
+    if (!is_subtype(receiver, self))
+      E(Error::CUSTOM, target->ast, "function {}.{} cannot receive {} as {}",
+        getUnmangledName(receiver->name), getUnmangledName(target->getFuncName()),
+        receiver->prettyString(), self->prettyString());
     // return types are covariant (derived class can return an extended/derived type)
     if (!is_subtype(target->getRetType(), signature->getRetType()))
       E(Error::CUSTOM, signature->ast, "function {}.{} returns {}, expected {}",
@@ -180,13 +203,10 @@ void TypecheckVisitor::prepareVTables() {
     return arguments;
   };
   auto find_target = [&](ClassType *receiver, const std::string &member,
-                         const std::vector<CallArg> &arguments,
-                         bool requireOwn) -> FuncType * {
+                         const std::vector<CallArg> &arguments) -> FuncType * {
     auto methods =
         findMatchingMethods(receiver, findMethod(receiver, member), arguments);
     for (auto *method : methods) {
-      if (!requireOwn)
-        return method;
       auto *owner =
           method->ast->getAttribute<ir::StringValueAttribute>(Attr::ParentClass);
       if (owner && owner->value == receiver->name)
@@ -194,8 +214,12 @@ void TypecheckVisitor::prepareVTables() {
     }
     return nullptr;
   };
-  auto realize_target = [&](FuncType *target, const std::vector<CallArg> &arguments) {
-    auto *request = N<CallExpr>(N<IdExpr>(target->getFuncName()), arguments);
+  auto realize_target = [&](FuncType *target, const std::vector<CallArg> &arguments,
+                            TypePtr bound = nullptr) {
+    auto *callee = N<IdExpr>(target->getFuncName());
+    if (bound)
+      callee->setType(std::move(bound));
+    auto *request = N<CallExpr>(callee, arguments);
     request->setAttribute(Attr::Internal);
     auto *call = cast<CallExpr>(transform(request));
     auto *returnType = realize(call->getType());
@@ -222,44 +246,80 @@ void TypecheckVisitor::prepareVTables() {
           added |= prepare(realization.get());
     return added;
   };
-  auto realize_descendant_virtuals = [&](FuncType *method) {
-    auto *base = extractFuncArgType(method)->getClass();
-    seqassert(base, "not a valid base");
-    auto key = vTableSignature(method);
-    auto [entry, inserted] =
-        ctx->cache->thunkIds.emplace(key, ctx->cache->thunkIds.size() + 1);
-    auto id = entry->second;
+  auto realize_descendant_virtuals = [&](size_t id, Cache::VirtualCall &call) {
+    auto *base = call.receiver.get();
+    auto *cls = getClass(base);
+    if (!cls->hasRTTI())
+      return false;
+    auto *method = call.signature.get();
+    auto member = getUnmangledName(method->getFuncName());
+    auto self = extractFuncArgType(method)->realizedName();
+    if (self != base->realizedName()) {
+      // Only an upcast preserves the object whose RTTI the call must look up.
+      auto *realization = in(cls->realizations, base->realizedName());
+      if (!realization ||
+          std::ranges::none_of((*realization)->bases, [&](const auto &p) {
+            return p->realizedName() == self;
+          }))
+        return false;
+    }
+    auto compatible = [&](Cache::Class::ClassRealization *realization) {
+      return std::ranges::any_of(realization->bases, [&](const auto &parent) {
+        return parent->realizedName() == base->realizedName();
+      });
+    };
+    // AOT calls with only one possible receiver can stay direct. In JIT mode a
+    // later cell can introduce a new receiver for an already compiled call.
+    if (!call.active && !ctx->cache->compiler->getOptions()->jit) {
+      for (const auto &descendant : cls->descendants)
+        for (const auto &[_, realization] : getClass(descendant)->realizations)
+          if (realization->getType()->realizedName() != base->realizedName() &&
+              compatible(realization.get()))
+            call.active = true;
+      if (!call.active)
+        return false;
+    }
+    call.active = true;
     return for_each_descendant(
         base, id, [&](Cache::Class::ClassRealization *realization) {
           auto *receiver = realization->getType();
-          if (receiver->realizedName() != base->realizedName() &&
-              std::none_of(realization->bases.begin(), realization->bases.end(),
-                           [&](const auto &parent) {
-                             return parent->realizedName() == base->realizedName();
-                           }))
+          bool exact = receiver->realizedName() == base->realizedName();
+          if (!exact && !compatible(realization))
             return false;
-          auto arguments = virtual_arguments(method, receiver);
-          auto *target = find_target(receiver, getUnmangledName(method->getFuncName()),
-                                     arguments, false);
-          // Every reachable receiver needs this thunk. Silently omitting it
-          // accepts a program that can only fail in the runtime lookup trap.
-          if (!target)
-            E(Error::CUSTOM, method->ast,
-              "no compatible virtual implementation of {} for {}", key,
-              receiver->prettyString());
-          // inherited overrides must not acquire the descendant's Self
-          if (auto *owner = target->ast->getAttribute<ir::StringValueAttribute>(
-                  Attr::ParentClass))
-            for (const auto &base : getMRO(receiver))
-              if (base->getClass()->name == owner->value) {
-                arguments.front().getExpr()->setType(base);
-                break;
+          auto *resolved = method;
+          if (!exact) {
+            auto arguments = virtual_arguments(method, receiver);
+            resolved = nullptr;
+            for (auto *target : findMethod(receiver, member)) {
+              if (!acceptsCallShape(target, arguments))
+                continue;
+              auto bound = instantiateType(target, receiver);
+              const bool inherited = target->getFuncName() == method->getFuncName();
+              bool hasSelf = false;
+              for (size_t i = 0; i < bound->funcGenerics.size(); ++i) {
+                if (getUnmangledName(bound->funcGenerics[i].name) == "Self")
+                  hasSelf = true;
+                else if (inherited)
+                  unify(bound->funcGenerics[i].getType(),
+                        method->funcGenerics[i].getType());
               }
-          auto *resolved = target->getFuncName() == method->getFuncName()
-                               ? method
-                               : realize_target(target, arguments);
+              if (matchCallableImpl(bound.get(), arguments, nullptr, nullptr, nullptr,
+                                    nullptr, true) < 0)
+                continue;
+              // Keep the lexical owner and already-bound generics, but specialize
+              // Self for the runtime receiver even for the same inherited body.
+              resolved = inherited && !hasSelf
+                             ? method
+                             : realize_target(target, arguments, bound);
+              break;
+            }
+            if (!resolved)
+              E(Error::CUSTOM, method->ast,
+                "no compatible virtual implementation of {}.{} for {}",
+                base->prettyString(), member, receiver->prettyString());
+          }
           auto adapted = install_target(realization, id, method, receiver, resolved);
-          LOG_REALIZE("[dispatch] {} (desc={}, id={}) = {}", key,
+          LOG_REALIZE("[dispatch] {} (desc={}, id={}) = {}", method->realizedName(),
                       receiver->debugString(2), id, adapted->debugString(2));
           return true;
         });
@@ -280,7 +340,7 @@ void TypecheckVisitor::prepareVTables() {
                ++candidate) {
             auto *receiver = candidate->get()->getClass();
             auto arguments = super_arguments(signature, receiver);
-            auto *target = find_target(receiver, member, arguments, true);
+            auto *target = find_target(receiver, member, arguments);
             if (!target)
               continue;
             auto *resolved = realize_target(target, arguments);
@@ -436,22 +496,8 @@ void TypecheckVisitor::prepareVTables() {
 
   for (bool added = true; added;) {
     added = false;
-    for (const auto &[cls_name, cls] : sorted_view(ctx->cache->classes)) {
-      // Iterate all methods
-      for (const auto &method : sorted_view(cls.virtuals)) {
-        auto method_root = in(cls.methods, method);
-        if (!method_root)
-          continue;
-        for (const auto &method_name : getOverloads(*method_root)) {
-          const auto &fn_data = getFunction(method_name);
-          for (auto &[fn_name, method_real] : sorted_view(fn_data->realizations)) {
-            if (isPolymorphic(method_real->getType())) {
-              added |= realize_descendant_virtuals(method_real->getType());
-            }
-          }
-        }
-      }
-    }
+    for (auto &[id, call] : ctx->cache->virtualCalls)
+      added |= realize_descendant_virtuals(id, call);
     // Realizing a target can register more super calls; process a snapshot.
     auto superCalls = ctx->cache->superCalls;
     for (const auto &[id, signature] : superCalls)

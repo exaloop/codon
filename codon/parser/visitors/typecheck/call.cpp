@@ -207,6 +207,11 @@ void TypecheckVisitor::visit(CallExpr *expr) {
     }
   }
 
+  // Keep the call site's self before argument coercion to an explicit self type
+  auto *dispatch = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
+  ClassType *selfTyp = nullptr;
+  if (dispatch && dispatch->value == -1 && !expr->empty())
+    selfTyp = getUnderlyingStaticType(expr->front().getExpr()->getType())->getClass();
   // Typecheck arguments with the function signature
   bool done = typecheckCallArgs(calleeFn.get(), expr->items, part);
   if (!part.isPartial && calleeFn->canRealize()) {
@@ -260,15 +265,17 @@ void TypecheckVisitor::visit(CallExpr *expr) {
     // Case: normal function call
     unify(expr->getType(), calleeFn->getRetType());
     if (done) {
-      if (auto *thunk = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
-          thunk && thunk->value != -1) {
-        ctx->cache->superCallSignatures[thunk->value] = calleeFn;
+      if (dispatch && dispatch->value != -1) {
+        ctx->cache->superCallSignatures[dispatch->value] = calleeFn;
       } else if (!expr->hasAttribute(Attr::Internal) &&
                  getUnmangledName(calleeFn->getFuncName()) == "__init__") {
         if (auto realization =
                 in(getFunction(calleeFn.get())->realizations, calleeFn->realizedName()))
           (*realization)->checkInitialization = true;
       }
+      if (selfTyp && calleeFn->canRealize())
+        if (auto id = registerVirtualCall(calleeFn, selfTyp))
+          expr->setAttribute(Attr::ExprVirtual, static_cast<int64_t>(id));
       expr->setDone();
     }
   }

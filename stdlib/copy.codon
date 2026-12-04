@@ -11,8 +11,16 @@ def deepcopy(x, memo: Optional[Dict[int, Ptr[byte]]] = None):
     def _deepcopy(x, memo):
         if hasattr(x, "__deepcopy__", memo):
             return x.__deepcopy__(memo)
-        else:
+        elif hasattr(x, "__deepcopy__"):
             return x.__deepcopy__()
+        elif isinstance(x, ByRef):
+            result = __magic__.new(type(x))
+            for key, value in static.vars(x):
+                setattr(result, key, deepcopy(value, memo))
+            return result
+        else:
+            t = tuple(deepcopy(value, memo) for value in tuple(x))
+            return type._force_value_cast(t, type(x))
 
     seen = Dict[int, Ptr[byte]]() if memo is None else unwrap(memo)
     if isinstance(x, ByRef):

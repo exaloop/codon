@@ -304,7 +304,7 @@ public:
   std::shared_ptr<TypeContext> getCtx() const { return ctx; }
   Expr *generatePartialCall(const std::string &, types::FuncType *, Expr * = nullptr,
                             Expr * = nullptr);
-  std::string vTableSignature(types::FuncType *ft) const;
+  size_t getVirtualCallId(const CallExpr *expr) const;
 
   friend struct Cache;
   friend struct TypeContext;
@@ -376,7 +376,8 @@ public:
   static bool isDispatch(const std::string &s);
   static bool isDispatch(const FunctionStmt *ast);
   static bool isDispatch(types::Type *f);
-  bool isPolymorphic(types::FuncType *) const;
+  size_t registerVirtualCall(const std::shared_ptr<types::FuncType> &,
+                             types::ClassType *receiver);
   bool isHeterogenous(types::Type *);
   llvm::SmallVector<std::string_view, 8> addClassGenerics(types::ClassType *typ,
                                                           bool func = false,
