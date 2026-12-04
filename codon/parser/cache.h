@@ -265,8 +265,6 @@ struct Cache {
 
     /// Set if a class is polymorphic and has RTTI.
     bool rtti = false;
-    /// List of virtual method names
-    std::unordered_set<std::string> virtuals;
     /// MRO
     std::vector<std::shared_ptr<types::ClassType>> mro;
     /// Classes whose base is this class
@@ -286,6 +284,14 @@ struct Cache {
   Class *getClass(const types::ClassType *);
 
   std::map<std::string, size_t> thunkIds;
+  struct VirtualCall {
+    /// Caller's ABI and the receiver type before coercing the self argument.
+    std::shared_ptr<types::FuncType> signature;
+    std::shared_ptr<types::ClassType> receiver;
+    /// Whether the receiver can require runtime dispatch.
+    bool active = false;
+  };
+  std::map<size_t, VirtualCall> virtualCalls;
   std::map<size_t, std::shared_ptr<types::FuncType>> superCalls;
   std::map<size_t, std::shared_ptr<types::FuncType>> superCallSignatures;
 

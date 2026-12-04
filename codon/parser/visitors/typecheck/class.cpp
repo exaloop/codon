@@ -244,27 +244,13 @@ public:
     auto function = type ? type->getFunc() : nullptr;
     if (!function)
       return;
-    if (auto dispatch = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual)) {
-      size_t thunk = 0;
-      if (dispatch->value >= 0) {
-        thunk = dispatch->value;
-      } else {
-        TypecheckVisitor visitor(cache->typeCtx);
-        if (visitor.isPolymorphic(function)) {
-          auto key = in(cache->thunkIds, visitor.vTableSignature(function));
-          if (!key)
-            return;
-          thunk = *key;
-        }
-      }
-      if (thunk) {
-        if (expr->empty() || !isInstance(expr->front().getExpr()))
-          return;
-        auto target = in(receiver->vtable, thunk);
-        if (!target)
-          return;
-        function = target->get();
-      }
+    if (auto thunk = TypecheckVisitor(cache->typeCtx).getVirtualCallId(expr)) {
+      if (expr->empty() || !isInstance(expr->front().getExpr()))
+        return;
+      auto target = in(receiver->vtable, thunk);
+      if (!target)
+        return;
+      function = target->get();
     }
     auto cached = in(cache->functions, function->getFuncName());
     if (!cached)
@@ -793,26 +779,6 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       addLater.emplace_back(ctx->find(cast<ClassStmt>(c)->getName()));
     if (stmt->hasAttribute(Attr::Tuple))
       addLater.emplace_back(ctx->forceFind(name));
-
-    // Mark functions as virtual
-    auto banned = std::set<std::string>{"__init__", "__new__", "__raw__",
-                                        "__tuplesize__", "__repr_default__"};
-    for (const auto &[method, root] : sorted_view(cls.methods)) {
-      for (size_t mi = 1; mi < cls.mro.size(); mi++) {
-        // ... in the current class
-        auto b = cls.mro[mi]->name;
-        if (in(getClass(b)->methods, method) && !in(banned, method)) {
-          cls.virtuals.insert(method);
-        }
-      }
-      for (const auto &v : sorted_view(cls.virtuals)) {
-        for (size_t mi = 1; mi < cls.mro.size(); mi++) {
-          // ... and in parent classes
-          auto b = cls.mro[mi]->name;
-          getClass(b)->virtuals.insert(v);
-        }
-      }
-    }
 
     // Generalize generics and remove them from the context
     for (const auto &g : args)

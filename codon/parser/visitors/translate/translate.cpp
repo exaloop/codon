@@ -382,20 +382,7 @@ void TranslateVisitor::visit(CallExpr *expr) {
     i++;
   }
 
-  size_t thunkId = 0;
-  auto *id = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
-  if (id && id->value != -1) {
-    thunkId = id->value;
-  } else if (auto ft = expr->getExpr()->getType()->getFunc(); ft && id) {
-    TypecheckVisitor tv(ctx->cache->typeCtx);
-    if (tv.isPolymorphic(ft)) {
-      auto sig = tv.vTableSignature(ft);
-      auto key = in(ctx->cache->thunkIds, sig);
-      seqassert(key, "not a valid thunk: {}", sig);
-      thunkId = *key;
-    }
-  }
-  if (thunkId) {
+  if (auto thunkId = TypecheckVisitor(ctx->cache->typeCtx).getVirtualCallId(expr)) {
     result = ir::util::virtualCall(callee, std::move(items), thunkId, ctx->getBase());
     result->setSrcInfo(expr->getSrcInfo());
   } else {

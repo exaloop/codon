@@ -454,9 +454,9 @@ with_stmt[ast.WithStmt]:
     | invalid_with_stmt
 
 with_item[Tuple[ast.Expr, ast.Expr | None]]:
-    | e=expression 'as' t=star_target &(',' | ')' | ':') { self.with_item(e, t) }
+    | e=expression 'as' t=star_target &(',' | ')' | ':') { self.with_expr(e, t) }
     | invalid_with_item
-    | e=expression { self.with_item(e) }
+    | e=expression { self.with_expr(e) }
 
 # Try statement
 # -------------

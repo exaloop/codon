@@ -1440,27 +1440,6 @@ std::string TypecheckVisitor::getRootName(const types::FuncType *t) const {
   return i->rootName;
 }
 
-bool TypecheckVisitor::isPolymorphic(types::FuncType *t) const {
-  if (t->size() == 0 || !t->ast)
-    return false;
-  if (getUnmangledName(t->ast->begin()->getName()) != "self")
-    return false;
-  auto slf = extractFuncArgType(t)->getClass();
-  auto cls = getClass(slf);
-  auto member = getUnmangledName(t->ast->getName());
-  bool virtualMethod = in(cls->virtuals, member);
-  // class_inherited_self: Self can bind the receiver to a subclass while
-  // the virtual method remains declared on its original base class.
-  if (std::ranges::any_of(t->funcGenerics, [&](const auto &generic) {
-        return getUnmangledName(generic.name) == "Self";
-      }))
-    if (auto parent = t->ast->getAttribute<ir::StringValueAttribute>(Attr::ParentClass))
-      virtualMethod |= in(getClass(parent->value)->virtuals, member) != nullptr;
-  return cls && cls->hasRTTI() && virtualMethod && !isDispatch(t) &&
-         !t->ast->hasAttribute(Attr::StaticMethod) &&
-         !t->ast->hasAttribute(Attr::Property);
-}
-
 bool TypecheckVisitor::isTypeExpr(const Expr *e) {
   return e && e->getType() && e->getType()->is(StdlibTypes::Type);
 }

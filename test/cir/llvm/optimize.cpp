@@ -2009,18 +2009,14 @@ TEST(RTTICodegenTest, BoundsDispatchByReceiverSelection) {
         std::string source;
         auto hierarchy = [&](const std::string &prefix, int receivers,
                              int implementations, bool large) {
-          // An override marks fee virtual even when the selected subtree has
-          // only one implementation. Otherwise the frontend calls it directly.
-          if (implementations == 1)
-            source += "class " + prefix +
-                      "Root(object):\n    def fee(self, units: int): return units\n";
+          // Pin the receiver type so that inherited methods share one target.
+          // This fixture measures the LLVM cutoff, not runtime Self specialization.
           for (int index = 0; index < receivers; ++index) {
             auto name = prefix + std::to_string(index);
-            auto parent = index ? prefix + "0"
-                                : (implementations == 1 ? prefix + "Root" : "object");
+            auto parent = index ? prefix + "0" : "object";
             source += "class " + name + "(" + parent + "):\n";
             if (index < implementations) {
-              source += "    def fee(self, units: int):\n";
+              source += "    def fee(self: " + name + ", units: int):\n";
               if (large) {
                 for (int operation = 0; operation < 32; ++operation)
                   source += "        units = (units * 17 + " +

@@ -1093,7 +1093,7 @@ class Parser(BaseParser):
             **locations,
         )
 
-    def with_item(self, expr: ast.Expr, target: ast.Expr | None = None):
+    def with_expr(self, expr: ast.Expr, target: ast.Expr | None = None):
         return expr, target
 
     def make_with_stmt(self, items, suite, async_=False, **locations):

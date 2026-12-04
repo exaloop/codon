@@ -2394,7 +2394,7 @@ class CodonParser(Parser):
         ):
             e = Codon.unwrap(e)
             t = Codon.unwrap(t)
-            return self.with_item(e, t)
+            return self.with_expr(e, t)
         self._reset(mark)
         e = None
         t = None
@@ -2403,7 +2403,7 @@ class CodonParser(Parser):
         self._reset(mark)
         if e := self.expression():
             e = Codon.unwrap(e)
-            return self.with_item(e)
+            return self.with_expr(e)
         self._reset(mark)
         e = None
         return None
