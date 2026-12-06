@@ -850,6 +850,10 @@ llvm::Function *LLVMVisitor::createPyTryCatchWrapper(llvm::Function *func) {
 
 void LLVMVisitor::writeToPythonExtension(const PyModule &pymod,
                                          const std::string &filename) {
+  if (options->ctor == Options::GlobalCTORMode::Yes)
+    compilationError("--global-ctor=yes is incompatible with --pyext: "
+                     "module initialization must run in PyInit");
+
   // Setup LLVM types & constants
   auto *i64 = B->getInt64Ty();
   auto *i32 = B->getInt32Ty();
