@@ -49,7 +49,7 @@ class function:
         pass
 
     @__generated__
-    def overloads(T: type, F: Literal[str]):
+    def overloads(T: type, F: Literal[str], inherited: Literal[bool] = False):
         pass
 
     @__generated__

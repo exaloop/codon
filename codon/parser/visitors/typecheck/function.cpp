@@ -26,19 +26,29 @@ using namespace matcher;
 void TypecheckVisitor::visit(LambdaExpr *expr) {
   std::vector<Param> params;
   std::string name = getTemporaryVar("lambda");
+  auto *bindings = expr->getAttribute<BindingsAttribute>(Attr::Bindings);
+  if (bindings && ctx->inFunction() &&
+      std::ranges::any_of(bindings->captures, [&](const auto &capture) {
+        auto item = ctx->find(capture.first, getTime());
+        return capture.second != BindingsAttribute::Global && item && item->isFunc() &&
+               !item->isGlobal();
+      })) {
+    // Give lambdas the base prefix as nested fns
+    // so that find() avoids middle realizations
+    name = fmt::format("{}.{}", ctx->getBaseName(), name);
+  }
   params.reserve(expr->size());
   for (auto &s : *expr)
     params.emplace_back(s);
   Stmt *f = N<FunctionStmt>(name, nullptr, params,
                             N<SuiteStmt>(N<ReturnStmt>(expr->getExpr())));
 
-  /// TODO: just copy BindingsAttribute from expr instead?
   if (auto err = ScopingVisitor::apply(ctx->cache, N<SuiteStmt>(f)))
     throw exc::ParserException(std::move(err));
+  if (bindings)
+    f->setAttribute(Attr::Bindings, bindings->clone());
   f->setAttribute(Attr::ExprTime, getTime()); // to handle captures properly
   f = transform(f);
-  if (auto a = expr->getAttribute(Attr::Bindings))
-    f->setAttribute(Attr::Bindings, a->clone());
   prependStmts->push_back(f);
   resultExpr = transform(N<IdExpr>(name));
 }
@@ -370,10 +380,57 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   // Handle captures. Add additional argument to the function for every capture.
   // Make sure to account for **kwargs if present
   if (auto b = stmt->getAttribute<BindingsAttribute>(Attr::Bindings)) {
+    // A captured function stays a lexical alias.
+    // Forward the hidden arguments its calls will need, including those of any other
+    // functions it captures.
+    std::vector<std::string> pending;
+    for (const auto &[name, _] : sorted_view(b->captures))
+      pending.push_back(name);
+    while (!pending.empty()) {
+      auto name = std::move(pending.back());
+      pending.pop_back();
+      if (b->captures.at(name) == BindingsAttribute::Global)
+        continue;
+      auto item = ctx->find(name, getTime());
+      auto *fn = item && !item->isGlobal() ? item->getType()->getFunc() : nullptr;
+      if (!fn)
+        continue;
+      auto *bindings = fn->ast->getAttribute<BindingsAttribute>(Attr::Bindings);
+      for (const auto &param : *fn->ast) {
+        auto capture = getUnmangledName(param.getNameWithStars().second);
+        if (!startswith(capture, "$"))
+          continue;
+        capture.erase(0, 1);
+        if (auto *mode = in(b->captures, capture);
+            mode && *mode == BindingsAttribute::Global)
+          continue;
+        if (capture == stmt->getName() && ctx->inFunction() && !hasDecorators &&
+            item->getBaseName() == ctx->getBaseName() &&
+            std::ranges::none_of(*stmt, [&](const Param &p) {
+              return p.getNameWithStars().second == capture;
+            })) {
+          // The current function can supply its own name to a nested call
+          b->localRenames[capture] = rootName;
+          continue;
+        }
+        if (in(b->bindings, capture) && !in(b->captures, capture))
+          continue;
+        auto *mode = bindings ? in(bindings->captures, capture) : nullptr;
+        auto [pos, inserted] =
+            b->captures.try_emplace(capture, mode ? *mode : BindingsAttribute::Read);
+        if (inserted)
+          pending.push_back(capture);
+        else if (pos->second == BindingsAttribute::Read && mode &&
+                 *mode == BindingsAttribute::Nonlocal)
+          pos->second = *mode;
+      }
+    }
     size_t insertSize = stmt->size();
     if (!stmt->empty() && startswith(stmt->back().name, "**"))
       insertSize--;
     for (const auto &[c, t] : sorted_view(b->captures)) {
+      if (in(b->localRenames, c))
+        continue;
       std::string cc = "$" + c;
       if (auto v = ctx->find(c, getTime())) {
         if (t != BindingsAttribute::CaptureType::Global && !v->isGlobal()) {

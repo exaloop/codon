@@ -2596,22 +2596,26 @@ def dump(
 
     from .types import Type
 
-    def _format(node, state, level=0):
+    active: set[int] = set()
+    formatted_exprs: dict[tuple[int, int], tuple[str, bool]] = {}
+    formatted_types: dict[int, str] = {}
+
+    def _format(node, level=0):
         if node is None:
             return "", True
         if not isinstance(node, Expr):
-            return _format_node(node, state, level)
+            return _format_node(node, level)
         key = id(node)
-        if key in state[0]:
+        if key in active:
             return "", True
         cache_key = (key, level if indent else 0)
-        cacheable = not state[0]
-        if cacheable and cache_key in state[1]:
-            return state[1][cache_key]
+        cacheable = not active
+        if cacheable and cache_key in formatted_exprs:
+            return formatted_exprs[cache_key]
         # C++ formats structural fields before formatExprNode guards metadata cycles.
         # Keep orig traversal separate so shared expressions produce the same dump.
         fields = {
-            name: _format(value, state, level + bool(indent))
+            name: _format(value, level + bool(indent))
             for name, value in Codon.any_members(node)
             if name
             not in {
@@ -2625,16 +2629,16 @@ def dump(
                 "call_layout",
             }
         }
-        state[0].add(key)
+        active.add(key)
         try:
-            result = _format_node(node, state, level, fields)
+            result = _format_node(node, level, fields)
             if cacheable:
-                state[1][cache_key] = result
+                formatted_exprs[cache_key] = result
             return result
         finally:
-            state[0].remove(key)
+            active.remove(key)
 
-    def _format_node(node, state, level=0, fields=None):
+    def _format_node(node, level=0, fields=None):
         if indent:
             level += 1
 
@@ -2653,9 +2657,9 @@ def dump(
         def format_args(node):
             if not hasattr(node, "attributes"):
                 return "", True
-            attrs = []
             allsimple = True
             if not CODON:
+                attrs = []
                 for key, val in node.attributes.items():
                     if key is Attr.ClassDeduce and isinstance(val, list):
                         # This attribute is collected from a set, not an ordered field list.
@@ -2669,30 +2673,30 @@ def dump(
                         )
                         attrs.append(f"{key.name}=KeyValueAttribute(attributes={{{items}}})")
                     else:
-                        value, simple = _format(val, state, level + 2)
+                        value, simple = _format(val, level + 2)
                         allsimple = allsimple and simple
                         if value:
                             attrs.append(f"{key.name}={value}")
                         else:
                             attrs.append(f"{key.name}")
                 attrs.sort()
-            if attrs:
-                fs = format_items(attrs, allsimple, level=level + 1)
-                return f"attrs=({fs[0]})", fs[1]
+                if attrs:
+                    fs = format_items(attrs, allsimple, level=level + 1)
+                    return f"attrs=({fs[0]})", fs[1]
             return "", True
 
         if isinstance(node, Type):
             key = id(node)
-            if key not in state[2]:
-                state[2][key] = node.to_string(mode=2)
-            return state[2][key], True
+            if key not in formatted_types:
+                formatted_types[key] = node.to_string(mode=2)
+            return formatted_types[key], True
         elif isinstance(node, SuiteStmt):
             if not node.items:
                 return "", True
             args = []
             allsimple = True
             for i in node.items:
-                value, simple = _format(i, state, level)
+                value, simple = _format(i, level)
                 args.append(value)
                 allsimple = allsimple and simple
             if include_attributes:
@@ -2701,7 +2705,7 @@ def dump(
                 allsimple = allsimple and fs[1]
             fs = format_items(args, allsimple, level=level)
             return f"{'*' if node.done else ''}[{fs[0]}]", fs[1]
-        elif isinstance(node, (Node, Node.Attribute, StringExpr.FormatSpec)):
+        elif isinstance(node, Node):  # , Node.Attribute, StringExpr.FormatSpec)):
             args = []
             allsimple = True
             for name, value in Codon.any_members(node):  # type: ignore
@@ -2714,9 +2718,7 @@ def dump(
                 ):
                     continue
                 value, simple = (
-                    fields[name]
-                    if fields is not None and name in fields
-                    else _format(value, state, level)
+                    fields[name] if fields is not None and name in fields else _format(value, level)
                 )
                 allsimple = allsimple and simple
                 if annotate_fields and value:
@@ -2734,8 +2736,9 @@ def dump(
                 name, braces = "", "[]"
             elif isinstance(node, StringExpr.FormatSpec):
                 name = "StringExpr.FormatSpec"
-            if getattr(node, "done", False):
-                name += "*"
+            if hasattr(node, "done"):
+                if getattr(node, "done", False):
+                    name += "*"
             if isinstance(node, StringExpr.FormatSpec) and not args:
                 return "", True
             fs = format_items(args, allsimple, level=level)
@@ -2753,42 +2756,36 @@ def dump(
         else:
             if Any.is_tuple(node):
                 fs = format_items(
-                    [_format(x, state, level)[0] for x in cast(List[Any], node)], level=level
+                    [_format(x, level)[0] for x in cast(List[Any], node)], level=level
                 )
                 return f"({fs[0]})", fs[1]
             elif Any.is_list(node):
                 n = cast(List[Any], node)
                 if not n:
                     return "", True
-                fs = format_items([_format(x, state, level)[0] for x in n], level=level)
+                fs = format_items([_format(x, level)[0] for x in n], level=level)
                 return f"[{fs[0]}]", fs[1]
-            elif isinstance(node, dict):
-                if not node:
-                    return "", True
-                fs = format_items(
-                    [
-                        (repr(key) + "=" + _format(x, state, level)[0])
-                        for key, x in sorted(node.items())
-                    ],
-                    level=level,
-                )
-                return f"{{{fs[0]}}}", fs[1]
+            # elif isinstance(node, dict):
+            #     if not node:
+            #         return "", True
+            #     fs = format_items(
+            #         [(repr(key) + "=" + _format(x, level)[0]) for key, x in sorted(node.items())],
+            #         level=level,
+            #     )
+            #     return f"{{{fs[0]}}}", fs[1]
             elif Any.is_optional(node):
-                n = cast(Any | None, node)
+                n = cast(Optional[Any], node)
                 if n is None:
                     return "", True
                 else:
                     if CODON:
-                        return _format(Codon.unwrap(n), state, level)  # type: ignore
+                        return _format(Codon.unwrap(n), level)  # type: ignore
                     else:
                         return repr(node), True
             return repr(node), True
 
-    active: set[int] = set()
-    formatted_exprs = {}
-    formatted_types = {}
     try:
-        return _format(node, (active, formatted_exprs, formatted_types))[0]
+        return _format(node)[0]
     finally:
         # These mutually recursive closures form a cycle. Release potentially
         # enormous memoized strings now, not at a later cyclic-GC collection.
