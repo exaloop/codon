@@ -565,6 +565,7 @@ set(CODON_CPPFILES
   codon/cir/transform/numpy/expr.cpp
   codon/cir/transform/numpy/forward.cpp
   codon/cir/transform/numpy/indexing.cpp
+  codon/cir/transform/numpy/literal.cpp
   codon/cir/transform/numpy/numpy.cpp
   codon/util/common.cpp)
 add_library(codonc SHARED ${CODON_HPPFILES})

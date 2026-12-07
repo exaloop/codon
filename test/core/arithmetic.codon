@@ -237,6 +237,24 @@ def test_wide_int_to_float():
     assert float(float16(U(65519))) == 65504.0
     assert float(float16(Int[256](-65520))) == -float("inf")
 
+    # Positional and keyword integer constructors round once, to the destination.
+    for sign in (1, -1):
+        x = i128(sign * ((1 << 53) + 1))
+        assert int(float128(what=x)) == int(x)
+        assert int(float128(x)) == int(x)
+        y = i128(sign * ((1 << 60) + (1 << 36) + 1))
+        rounded = sign * ((1 << 60) + (1 << 37))
+        assert int(float32(what=y)) == rounded
+        assert int(float32(y)) == rounded
+
+    @noinline
+    def to_bfloat(x: i128):
+        return bfloat16(what=x)
+
+    above_midpoint = (i128(1) << 90) + (i128(1) << 82) + i128(1)
+    assert float(to_bfloat(above_midpoint)) == 2. ** 90 + 2. ** 83
+    assert float(to_bfloat(-above_midpoint)) == -(2. ** 90 + 2. ** 83)
+
     @pure
     @llvm
     def quad_bits(value: float128) -> u128:

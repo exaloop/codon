@@ -41,11 +41,11 @@ def _int_to_float(x: I, F: type, fraction_bits: Literal[int],
         %y = uitofp {=I} %x to {=F}
         ret {=F} %y
 
-    if I.N <= 128:
+    # Not all targets can lower i128 to bfloat16 (including legalized i65..i127).
+    if I.N <= 128 and (F is not bfloat16 or I.N <= 64):
         return sitofp(x, F) if isinstance(x, Int) else uitofp(x, F)
 
-    # LLVM targets need not support sitofp/uitofp above i128. Construct the
-    # destination bits directly, rounding only once (even for half and quad).
+    # Construct the destination bits when LLVM lacks a native conversion.
     @pure
     @llvm
     def from_bits(x: U, F: type, U: type) -> F:
@@ -261,11 +261,7 @@ class float128:
         %0 = fpext double %self to fp128
         ret fp128 %0
 
-    # Keep the existing binary64 coercion for ordinary signed inputs. For
-    # wide inputs the integer overload must win before that coercion loses bits.
     def __new__(what: Int[N], N: Literal[int]) -> float128:
-        if N <= 128:
-            return superf(what)
         return _int_to_float(what, float128, 112, 15)
 
     def __new__(what: UInt[N], N: Literal[int]) -> float128:
@@ -305,8 +301,6 @@ class float32:
         ret float %0
 
     def __new__(what: Int[N], N: Literal[int]) -> float32:
-        if N <= 128:
-            return superf(what)
         return _int_to_float(what, float32, 23, 8)
 
     def __new__(what: UInt[N], N: Literal[int]) -> float32:
@@ -346,8 +340,6 @@ class float16:
         ret half %0
 
     def __new__(what: Int[N], N: Literal[int]) -> float16:
-        if N <= 128:
-            return superf(what)
         return _int_to_float(what, float16, 10, 5)
 
     def __new__(what: UInt[N], N: Literal[int]) -> float16:
@@ -388,8 +380,6 @@ class bfloat16:
         ret bfloat %0
 
     def __new__(what: Int[N], N: Literal[int]) -> bfloat16:
-        if N <= 128:
-            return superf(what)
         return _int_to_float(what, bfloat16, 7, 8)
 
     def __new__(what: UInt[N], N: Literal[int]) -> bfloat16:

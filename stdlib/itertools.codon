@@ -371,21 +371,21 @@ def combinations(pool, r: int):
         raise ValueError("r must be non-negative")
 
     pool_list = List._as_list(pool)
-    n = len(pool)
+    n = len(pool_list)
 
     if r > n:
         return
 
     pool = pool_list._ptr
     indices = Ptr[int](r)
-    result = list(capacity=r)
-
     for i in range(r):
         indices[i] = i
-        result.append(pool[i])
 
     while True:
-        yield result.copy()
+        values = Ptr[pool.T](r)
+        for j in range(r):
+            values[j] = pool[indices[j]]
+        yield List(values, r)
 
         i = r - 1
         while i >= 0 and indices[i] == i + n - r:
@@ -398,10 +398,6 @@ def combinations(pool, r: int):
 
         for j in range(i + 1, r):
             indices[j] = indices[j-1] + 1
-
-        while i < r:
-            result[i] = pool[indices[i]]
-            i += 1
 
 @overload
 def combinations(pool, r: Literal[int]):

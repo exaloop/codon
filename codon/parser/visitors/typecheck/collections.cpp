@@ -23,7 +23,7 @@ void TypecheckVisitor::visit(TupleExpr *expr) {
 /// See @c transformComprehension
 void TypecheckVisitor::visit(ListExpr *expr) {
   expr->setType(instantiateUnbound());
-  if ((resultExpr = transformComprehension(StdlibTypes::List, "append", expr->items,
+  if ((resultExpr = transformComprehension(StdlibTypes::List, "_append", expr->items,
                                            expr->getExpectedType()))) {
     resultExpr->setAttribute(Attr::ExprList);
   }
@@ -138,9 +138,70 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
                               N<TupleExpr>(values), N<IntExpr>(generateKwId(names)))));
 }
 
-/// Transform a tuple generator expression.
-/// @example
-///   `tuple(expr for i in tuple_generator)` -> `Tuple.N.__new__(expr...)`
+/// Fill a fresh list by index; only publish its length after the last write.
+Expr *TypecheckVisitor::transformSizedListComprehension(GeneratorExpr *expr,
+                                                        Expr *iter) {
+  auto *loop = cast<ForStmt>(expr->getFinalSuite());
+  auto *t = iter->getClassType();
+  auto *source = N<IdExpr>(getTemporaryVar("source"));
+  auto *size = N<IdExpr>(getTemporaryVar("size"));
+  auto *index = N<IdExpr>(getTemporaryVar("index"));
+  auto *result = N<IdExpr>(getTemporaryVar("gen"));
+  auto *block = N<SuiteStmt>(
+      N<AssignStmt>(clone(source), iter),
+      N<AssignStmt>(clone(size), N<CallExpr>(N<DotExpr>(clone(source), "__len__"))));
+
+  expr->setFinalExpr(N<CallExpr>(N<DotExpr>(clone(result), "_set"), clone(index),
+                                 expr->getFinalExpr()));
+  auto *body = N<SuiteStmt>(
+      loop->getSuite(),
+      N<AssignStmt>(clone(index), N<BinaryExpr>(clone(index), "+", N<IntExpr>(1)),
+                    nullptr, AssignStmt::Update));
+  Stmt *fill = nullptr;
+  if (t->is(StdlibTypes::Tuple) && isHeterogenous(t)) {
+    // The existing static tuple loop binds each field at its own type.
+    auto *field = N<IdExpr>(getTemporaryVar("field"));
+    fill = N<ForStmt>(clone(field), clone(source),
+                      N<SuiteStmt>(N<AssignStmt>(loop->getVar(), field), body));
+  } else if (!(t->is(StdlibTypes::Tuple) && !t->size() &&
+               !cast<IdExpr>(loop->getVar()))) {
+    // As with an ordinary loop, an empty tuple has no fields to unpack.
+    Expr *item = nullptr;
+    if (t->is(StdlibTypes::Range)) {
+      item = N<CallExpr>(N<DotExpr>(clone(source), "_get"), clone(index));
+    } else if (t->is(StdlibTypes::String)) {
+      // As in str.__iter__, honor the string's indexing implementation.
+      item = N<IndexExpr>(clone(source), clone(index));
+    } else if (t->is(StdlibTypes::Tuple)) {
+      // The empty tuple's iterator has element type int but never yields.
+      if (t->size())
+        item = N<CallExpr>(N<DotExpr>(N<IdExpr>("__magic__"), "getitem"), clone(source),
+                           clone(index));
+      else
+        item = N<IntExpr>(0);
+    } else {
+      // List iteration snapshots the backing pointer even if the body resizes it.
+      auto *ptr = N<IdExpr>(getTemporaryVar("data"));
+      block->addStmt(N<AssignStmt>(clone(ptr), N<DotExpr>(clone(source), "_ptr")));
+      item = N<IndexExpr>(ptr, clone(index));
+      if (t->name == "bytes")
+        item = N<CallExpr>(N<IndexExpr>(N<IdExpr>(StdlibTypes::Int), N<IntExpr>(64)),
+                           item);
+    }
+    fill = N<WhileStmt>(N<BinaryExpr>(clone(index), "<", clone(size)),
+                        N<SuiteStmt>(N<AssignStmt>(loop->getVar(), item), body));
+  }
+  block->addStmt(N<AssignStmt>(
+      clone(result),
+      N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::List), "_literal_new"),
+                  clone(size))));
+  block->addStmt(N<AssignStmt>(clone(index), N<IntExpr>(0)));
+  block->addStmt(fill);
+  block->addStmt(N<AssignStmt>(N<DotExpr>(clone(result), "_len"), size));
+  return transform(N<StmtExpr>(block, result));
+}
+
+/// Transform comprehensions and generator expressions.
 void TypecheckVisitor::visit(GeneratorExpr *expr) {
   // List comprehension optimization:
   // Use `iter.__len__()` when creating list if there is a single for loop
@@ -154,13 +215,35 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
       // Turn off this optimization for static items
       canOptimize &= !startswith(id->getValue(), "std.internal.static");
     }
+    // A user-defined __len__ is only a reservation hint. Only the matching
+    // builtin length/iteration pair justifies an unchecked destination write.
+    if (auto *t = iter->getClassType(); canOptimize && t && t->canRealize()) {
+      if (t->name == StdlibTypes::Range || t->name == StdlibTypes::List ||
+          t->name == StdlibTypes::Tuple || t->name == StdlibTypes::String ||
+          t->name == "bytes" ||
+          t->name ==
+              getMangledClass("std.internal.types.collections.tuple", "DynamicTuple")) {
+        auto builtin = [&](const std::string &name) {
+          auto *f = findBestMethod(t, name, std::vector<Type *>{t});
+          auto *impl = f ? getFunction(f) : nullptr;
+          auto *origin = impl ? in(ctx->cache->imports, impl->module) : nullptr;
+          return origin && origin->ctx &&
+                 origin->ctx->getModuleInfo().status == ImportFile::STDLIB;
+        };
+        if (!cast<ForStmt>(expr->getFinalSuite())->isAsync() && builtin("__len__") &&
+            builtin("__iter__")) {
+          resultExpr = transformSizedListComprehension(expr, iter);
+          return;
+        }
+      }
+    }
   }
 
   Expr *var = N<IdExpr>(getTemporaryVar("gen"));
   if (expr->kind == GeneratorExpr::ListGenerator) {
     // List comprehensions
     expr->setFinalExpr(
-        N<CallExpr>(N<DotExpr>(clone(var), "append"), expr->getFinalExpr()));
+        N<CallExpr>(N<DotExpr>(clone(var), "_append"), expr->getFinalExpr()));
     auto suite = expr->getFinalSuite();
     auto noOptStmt = N<SuiteStmt>(
         N<AssignStmt>(clone(var), N<CallExpr>(N<IdExpr>(StdlibTypes::List))), suite);
@@ -244,16 +327,16 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
 }
 
 /// Transform a collection of type `type` to a statement expression:
-///   `[a1, ..., aN]` -> `cont = [type](); (cont.[fn](a1); ...); cont`
+/// Fixed-size lists write directly into their preallocated slots.
 /// Union parameters in expectedType fix storage; other parameters use common-type
 /// inference. Dictionary keys and values are inferred independently.
 /// Any star-expression within the collection will be expanded:
 ///   `[a, *b]` -> `cont.[fn](a); for i in b: cont.[fn](i)`.
 /// @example
-///   `[a, *b, c]`  -> ```cont = List(3)
-///                       cont.append(a)
-///                       for i in b: cont.append(i)
-///                       cont.append(c)```
+///   `[a, *b, c]`  -> ```cont = List[T]._literal_new(3)
+///                       cont._append(a)
+///                       for i in b: cont._append(i)
+///                       cont._append(c)```
 ///   `{a, *b, c}`  -> ```cont = Set()
 ///                       cont.add(a)
 ///                       for i in b: cont.add(i)
@@ -328,9 +411,11 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
                                                  : instantiateUnbound());
   }
   bool done = true;
+  bool hasStar = false;
   for (auto &i : items) {
     ClassType *typ = nullptr;
     if (!isDict && cast<StarExpr>(i)) {
+      hasStar = true;
       auto star = cast<StarExpr>(i);
       star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "__iter__")));
       if (star->getExpr()->getType()->is("Generator"))
@@ -373,14 +458,29 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
   std::vector<Stmt *> stmts;
   Expr *var = N<IdExpr>(getTemporaryVar("cont"));
 
-  std::vector<Expr *> constructorArgs{};
-  if (type == StdlibTypes::List && !items.empty()) {
-    // Optimization: pre-allocate the list with the exact number of elements
-    constructorArgs.push_back(N<IntExpr>(items.size()));
+  Expr *ctor = N<IdExpr>(isDict ? root->name : type);
+  ctor->setType(instantiateTypeVar(ta.get()));
+  bool isList = type == StdlibTypes::List;
+  std::vector<Expr *> constructorArgs;
+  if (isList) {
+    ctor = N<DotExpr>(ctor, "_literal_new");
+    if (!items.empty())
+      constructorArgs.push_back(N<IntExpr>(items.size()));
   }
-  auto t = N<IdExpr>(isDict ? root->name : type);
-  t->setType(instantiateTypeVar(ta.get()));
-  stmts.push_back(N<AssignStmt>(clone(var), N<CallExpr>(t, constructorArgs)));
+  auto *container = N<CallExpr>(ctor, constructorArgs);
+  container->setType(ta);
+  stmts.push_back(N<AssignStmt>(clone(var), container));
+  if (isList && !hasStar) {
+    for (size_t i = 0; i < items.size(); ++i) {
+      items[i]->setAttribute(Attr::ExprSequenceItem);
+      stmts.push_back(N<ExprStmt>(
+          N<CallExpr>(N<DotExpr>(clone(var), "_set"), N<IntExpr>(i), items[i])));
+    }
+    if (!items.empty())
+      stmts.push_back(
+          N<AssignStmt>(N<DotExpr>(clone(var), "_len"), N<IntExpr>(items.size())));
+    return transform(N<StmtExpr>(stmts, var));
+  }
   for (const auto &it : items) {
     if (!isDict && cast<StarExpr>(it)) {
       // Unpack star-expression by iterating over it

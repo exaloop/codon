@@ -24,6 +24,13 @@ public:
   bool shouldRun(Module *module) const override;
 };
 
+class NumPyArrayLiteralPass : public NumPyPass {
+public:
+  static CODON_API const std::string KEY;
+  std::string getKey() const override { return KEY; }
+  void handle(CallInstr *call) override;
+};
+
 class NumPyExpressionAnalysis : public analyze::Analysis {
   std::string reachingDefKey;
   std::string sideEffectsKey;

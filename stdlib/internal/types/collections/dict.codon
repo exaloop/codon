@@ -56,7 +56,11 @@ def _set_index(indices: cobj, log2_index_bytes: u8, i: int, ix: int):
 @tuple
 class LookupResult:
     slot: int
-    found: bool
+    index: int  # entry index, _DKIX_EMPTY, or _DKIX_DUMMY
+
+    @property
+    def found(self):
+        return self.index >= 0
 
 class OrderedDict:
     _used: int
@@ -203,8 +207,8 @@ class OrderedDict:
 
             if ix == _DKIX_EMPTY:
                 if freeslot != _DKIX_EMPTY:
-                    return LookupResult(freeslot, False)
-                return LookupResult(i, False)
+                    return LookupResult(freeslot, _DKIX_DUMMY)
+                return LookupResult(i, _DKIX_EMPTY)
 
             if ix == _DKIX_DUMMY:
                 if freeslot == _DKIX_EMPTY:
@@ -213,7 +217,7 @@ class OrderedDict:
                 if self._is_active(ix):
                     e = self._entries[ix]
                     if e.hash == h and e.key == key:
-                        return LookupResult(i, True)
+                        return LookupResult(i, ix)
 
             perturb >>= u64(_PERTURB_SHIFT)
             i = int((u64(i) * u64(5) + perturb + u64(1)) & u64(mask))
@@ -251,19 +255,17 @@ class OrderedDict:
     def resize(self, minused: int):
         self._resize(minused)
 
-    def _insert(self, key: K, value: V, h: int, slot: int):
-        empty = _get_index(self._indices, self._log2_index_bytes, slot) == _DKIX_EMPTY
-        if self._nentries == self._capacity or (empty and self._usable == 0):
+    def _insert(self, key: K, value: V, h: int, r: LookupResult):
+        if self._nentries == self._capacity or (r.index == _DKIX_EMPTY and self._usable == 0):
             self._resize(self._used + 1)
-            slot = self._lookup(key, h).slot
-            empty = True
+            r = self._lookup(key, h)
 
         ix = self._nentries
         self._entries[ix] = DictEntry[K, V](key, value, h)
         self._set_active(ix)
-        _set_index(self._indices, self._log2_index_bytes, slot, ix)
+        _set_index(self._indices, self._log2_index_bytes, r.slot, ix)
         self._nentries += 1
-        self._usable -= int(empty)
+        self._usable -= int(r.index == _DKIX_EMPTY)
         self._used += 1
 
     def __setitem__(self, key: K, value: V, /):
@@ -271,12 +273,12 @@ class OrderedDict:
         r = self._lookup(key, h)
 
         if r.found:
-            ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+            ix = r.index
             old = self._entries[ix]
             self._entries[ix] = DictEntry[K, V](old.key, value, old.hash)
             return
 
-        self._insert(key, value, h, r.slot)
+        self._insert(key, value, h, r)
 
     def __getitem__(self, key: K, /):
         h = self._hash(key)
@@ -285,8 +287,7 @@ class OrderedDict:
         if not r.found:
             raise KeyError(str(key))
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
-        return self._entries[ix].value
+        return self._entries[r.index].value
 
     def get(self, key: K, /) -> Optional[V]:
         h = self._hash(key)
@@ -295,8 +296,7 @@ class OrderedDict:
         if not r.found:
             return None
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
-        return self._entries[ix].value
+        return self._entries[r.index].value
 
     def get(self, key: K, default: V, /):
         h = self._hash(key)
@@ -305,19 +305,17 @@ class OrderedDict:
         if not r.found:
             return default
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
-        return self._entries[ix].value
+        return self._entries[r.index].value
 
     def setdefault(self, key: K, value: V, /) -> V:
         h = self._hash(key)
         r = self._lookup(key, h)
 
         if not r.found:
-            self._insert(key, value, h, r.slot)
+            self._insert(key, value, h, r)
             return value
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
-        return self._entries[ix].value
+        return self._entries[r.index].value
 
     def __contains__(self, key: K, /):
         h = self._hash(key)
@@ -330,11 +328,8 @@ class OrderedDict:
         if not r.found:
             raise KeyError(str(key))
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
-        e = self._entries[ix]
-
         _set_index(self._indices, self._log2_index_bytes, r.slot, _DKIX_DUMMY)
-        self._clear_slot(ix)
+        self._clear_slot(r.index)
         self._used -= 1
 
     def _delete(self, key: K):
@@ -342,11 +337,8 @@ class OrderedDict:
         r = self._lookup(key, h)
 
         if r.found:
-            ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
-            e = self._entries[ix]
-
             _set_index(self._indices, self._log2_index_bytes, r.slot, _DKIX_DUMMY)
-            self._clear_slot(ix)
+            self._clear_slot(r.index)
             self._used -= 1
 
     def pop(self, key: K, /) -> V:
@@ -356,7 +348,7 @@ class OrderedDict:
         if not r.found:
             raise KeyError(str(key))
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+        ix = r.index
         e = self._entries[ix]
 
         _set_index(self._indices, self._log2_index_bytes, r.slot, _DKIX_DUMMY)
@@ -379,7 +371,7 @@ class OrderedDict:
             else:
                 compile_error("invalid type for missing value")
 
-        ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+        ix = r.index
         e = self._entries[ix]
 
         _set_index(self._indices, self._log2_index_bytes, r.slot, _DKIX_DUMMY)
@@ -501,14 +493,14 @@ class OrderedDict:
         r = self._lookup(key, h)
 
         if r.found:
-            ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+            ix = r.index
             e = self._entries[ix]
             self._entries[ix] = e.with_value(op(e.value, other))
         else:
             if hasattr(self, "__missing__"):  # defaultdict
                 self.__missing__(key)
                 r = self._lookup(key, h)
-                ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+                ix = r.index
                 e = self._entries[ix]
                 self._entries[ix] = e.with_value(op(e.value, other))
             else:
@@ -519,22 +511,22 @@ class OrderedDict:
         r = self._lookup(key, h)
 
         if r.found:
-            ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+            ix = r.index
             e = self._entries[ix]
             self._entries[ix] = e.with_value(op(e.value, other))
         else:
-            self._insert(key, op(dflt, other), h, r.slot)
+            self._insert(key, op(dflt, other), h, r)
 
     def increment(self, key: K, by: T = 1, T: type):
         h = self._hash(key)
         r = self._lookup(key, h)
 
         if r.found:
-            ix = _get_index(self._indices, self._log2_index_bytes, r.slot)
+            ix = r.index
             e = self._entries[ix]
             self._entries[ix] = e.with_value(e.value + by)
         else:
-            self._insert(key, by, h, r.slot)
+            self._insert(key, by, h, r)
 
 
 #############

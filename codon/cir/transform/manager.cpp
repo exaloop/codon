@@ -178,6 +178,7 @@ void PassManager::registerStandardPasses() {
     registerPass(std::make_unique<pythonic::GeneratorArgumentOptimization>());
     registerPass(std::make_unique<pythonic::EnumerateOptimization>());
     registerPass(std::make_unique<pythonic::FormattingOptimization>());
+    registerPass(std::make_unique<numpy::NumPyArrayLiteralPass>());
 
     // lowering
     registerPass(std::make_unique<lowering::PipelineLowering>());

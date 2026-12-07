@@ -64,6 +64,12 @@ def underten(x):
 def test_combinations():
     f = lambda x: x  # hack to get non-static argument
 
+    rows = itertools.combinations((s for s in ["A", "B", "C"]), f(2))
+    first = next(rows)
+    first.clear()
+    assert list(rows) == [["A", "C"], ["B", "C"]]
+    assert first == []
+
     assert list(itertools.combinations("ABCD", f(2))) == [
         ["A", "B"],
         ["A", "C"],

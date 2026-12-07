@@ -119,6 +119,13 @@ class List:
         self._len = n
         self._cap = n
 
+    def _literal_new(capacity: int = _DEFAULT_LIST_CAPACITY) -> List[T]:
+        result = type._ref_new(List[T])
+        result._ptr = Ptr[T](capacity)
+        result._len = 0
+        result._cap = capacity
+        return result
+
     def _get(self, idx: int):
         return self._ptr[idx]
 
@@ -376,6 +383,9 @@ class List:
     # Helper functions
 
     def append(self, x: T, /):
+        self._append(x)
+
+    def _append(self, x: T, /):
         self._resize_if_full()
         self._set(self._len, x)
         self._len += 1

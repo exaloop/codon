@@ -3193,6 +3193,48 @@ TEST(LLVMOptimizationTest, RequiresKnownNumpyOwnership) {
   EXPECT_FALSE(hasOwnedResult(leaf));
 }
 
+TEST(LLVMOptimizationTest, ConstructsLiteralArraysWithOneAllocation) {
+  ASSERT_EXIT(
+      {
+        auto compiler = compileAndOptimize(R"(
+import numpy as np
+
+@export
+def literal_square(x: int):
+    return np.array([[x, 2], [3, 4]])
+
+@export
+def literal_rectangle(x: int):
+    return np.array([[1, 2, 3], [4, 5, x]])
+
+@export
+def literal_column(x: int):
+    return np.array([[x], [x + 1], [x + 2]])
+)");
+        auto *module = compiler->getLLVMVisitor()->getModule();
+        for (auto name : {"literal_square", "literal_rectangle", "literal_column"}) {
+          SCOPED_TRACE(name);
+          auto *func = module->getFunction(name);
+          ASSERT_NE(func, nullptr);
+          int allocations = 0;
+          for (auto &inst : llvm::instructions(func)) {
+            auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
+            if (!call)
+              continue;
+            auto *callee = call->getCalledFunction();
+            ASSERT_NE(callee, nullptr);
+            if (callee->isIntrinsic())
+              continue;
+            EXPECT_EQ(callee->getName(), "seq_alloc_atomic");
+            ++allocations;
+          }
+          EXPECT_EQ(allocations, 1);
+        }
+        std::_Exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+      },
+      testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 TEST(LLVMOptimizationTest, FusesSingleAxisNumpyRolls) {
   ASSERT_EXIT(
       {

@@ -113,6 +113,54 @@ def test_nested_array_construction():
 test_nested_array_construction()
 
 @test
+def test_literal_array_construction():
+    calls = []
+    def item(n: int):
+        calls.append(n)
+        if n < 0:
+            raise ValueError("element")
+        return n
+
+    def make(item):
+        x = 1
+        return np.array([[item(x), (x := item(2))], [item(x), item(4)]])
+
+    a, b = make(item), make(item)
+    assert calls == [1, 2, 2, 4] * 2
+    assert a.shape == (2, 2) and a.strides == (16, 8)
+    a[1, 0] = -1
+    assert b.tolist() == [[1, 2], [2, 4]]
+
+    calls.clear()
+    try:
+        np.array([[item(1), item(-1)], [item(3), item(4)]])
+        assert False
+    except ValueError as e:
+        assert str(e) == "element" and calls == [1, -1]
+
+    calls.clear()
+    assert np.array([item(1)], copy=bool(item(2)))[0] == 1
+    assert calls == [1, 2]
+    try:
+        np.array([item(3)], order='invalid')
+        assert False
+    except ValueError:
+        assert calls == [1, 2, 3]
+
+    row = [1, 2]
+    assert np.array([[*row], [3, 4]]).tolist() == [[1, 2], [3, 4]]
+    assert np.array([[1, 2], [3, 4]], order='F').strides == (8, 16)
+    assert np.array([1, 2], ndmin=2).shape == (1, 2)
+    assert np.array([1, 2], dtype=float).tolist() == [1., 2.]
+    try:
+        np.array([[1], [2, 3]])
+        assert False
+    except ValueError:
+        pass
+
+test_literal_array_construction()
+
+@test
 def test_nullable_array_construction():
     xs: List[Optional[int]] = [3, None]
     for arr in (np.array(xs), np.array(xs, dtype=Optional[int])):

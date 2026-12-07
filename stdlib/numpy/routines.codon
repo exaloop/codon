@@ -29,7 +29,9 @@ def _inner_type(t):
         return t.dtype()
     elif type(t) is NoneType or (isinstance(t, Tuple) and static.len(t) == 0):
         return 0.
-    elif isinstance(t, List) or isinstance(t, Tuple):
+    elif isinstance(t, List):
+        return _inner_type(t._get(0))
+    elif isinstance(t, Tuple):
         return _inner_type(t[0])
     else:
         return t
@@ -39,14 +41,24 @@ def _extract_shape(t):
         return t.shape
     elif isinstance(t, Tuple) and static.len(t) == 0:
         return (0,)
-    elif isinstance(t, List) or isinstance(t, Tuple):
-        if not len(t):
+    elif isinstance(t, List):
+        if not t._len:
             # Rank is static even when there is no first row to inspect.
-            return (0,) * (1 + static.len(_extract_shape(t[0])))
-        rest = _extract_shape(t[0])
-        return (len(t), *rest)
+            return (0,) * (1 + static.len(_extract_shape(t._get(0))))
+        return (t._len, *_extract_shape(t._get(0)))
+    elif isinstance(t, Tuple):
+        return (len(t), *_extract_shape(t[0]))
     else:
         return ()
+
+def _array_items(t):
+    # Read builtin list storage just as the literal fast path does. Keep tuples
+    # intact so iteration over a heterogeneous tuple can still be unrolled.
+    if isinstance(t, List):
+        data = t._ptr
+        return (data[i] for i in range(t._len))
+    else:
+        return t
 
 def _flatten(t, shape, D: type):
     def cast_element(x, D: type, tuple_item: Literal[bool] = False) -> D:
@@ -65,7 +77,7 @@ def _flatten(t, shape, D: type):
             return util.cast(x, D)
 
     def helper(t, p, start: int, D: type):
-        for s in t:
+        for s in _array_items(t):
             if isinstance(s, ndarray):
                 cc, fc = s._contig
                 if cc and s.dtype is D:
@@ -98,7 +110,7 @@ def _validate_shape(t, shape, Expected: type):
         if isinstance(t, Tuple) and isinstance(Expected, Tuple):
             if static.len(t) != static.len(Expected):
                 compile_error(mismatch)
-        elif len(t) != shape[0]:
+        elif (t._len if isinstance(t, List) else len(t)) != shape[0]:
             raise ValueError(mismatch)
 
         # A tuple fixes an axis length in the type; lists and ndarrays do not.
@@ -108,8 +120,11 @@ def _validate_shape(t, shape, Expected: type):
             Child = Expected.T
         else:
             Child = NoneType
-        for s in t:
+        for s in _array_items(t):
             _validate_shape(s, shape[1:], Child)
+
+def _array_from_data(shape, data):
+    return ndarray(shape, data)
 
 def _array(a, dtype: type = NoneType, copy: bool = True, order: str = 'K'):
     if dtype is NoneType:
@@ -144,7 +159,7 @@ def _array(a, dtype: type = NoneType, copy: bool = True, order: str = 'K'):
         shape = _extract_shape(a)
         _validate_shape(a, shape, type(a))
         data = _flatten(a, shape, dtype)
-        result = ndarray(shape, data)
+        result = _array_from_data(shape, data)
 
         if order == 'F':
             return result.astype(dtype, order='F')

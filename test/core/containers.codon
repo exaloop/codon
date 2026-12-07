@@ -1109,6 +1109,17 @@ test_dict_ordering()
 
 @test
 def test_dict_delete_insert_churn():
+    # In an eight-slot table these keys share an initial probe slot. A hit
+    # beyond a tombstone must update the existing entry, not insert a duplicate.
+    colliding = OrderedDict[int, int]()
+    colliding[0] = 1
+    colliding[8] = 2
+    del colliding[0]
+    assert colliding.setdefault(8, 99) == 2
+    colliding.increment(8, 3)
+    colliding[16] = 4
+    assert list(colliding.items()) == [(8, 5), (16, 4)]
+
     d = {i: i for i in range(5)}
     for i in range(100):
         k = i % 2 + 5

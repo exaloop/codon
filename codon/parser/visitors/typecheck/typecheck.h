@@ -97,6 +97,7 @@ private: // Node typechecking rules
   Expr *transformFixedDict(const std::vector<Expr *> &);
   Expr *transformComprehension(const std::string &, const std::string &,
                                std::vector<Expr *> &, types::Type * = nullptr);
+  Expr *transformSizedListComprehension(GeneratorExpr *, Expr *);
   void visit(GeneratorExpr *) override;
 
   /* Conditional expression and statements (cond.cpp) */

@@ -79,9 +79,12 @@ y = float128(-1.0)
 z = bfloat16(0.5)
 ```
 
-For `Int[N]` and `UInt[N]` wider than 128 bits, conversion to any of these
-floating-point types rounds directly to the nearest representable value,
-with ties rounded to even. Overflow yields infinity with the integer's sign.
+Converting an `Int[N]` or `UInt[N]` to one of these types rounds directly
+to the destination format, without first converting to a 64-bit `float`.
+For example, `float128(i128(9007199254740993))` represents the integer
+exactly, whereas `float128(float(i128(9007199254740993)))` does not.
+For integers wider than 128 bits, ties round to even and overflow yields
+infinity with the integer's sign.
 
 They all also support the usual arithmetic operators:
 
