@@ -370,23 +370,27 @@ def combinations(pool, r: int):
     if r < 0:
         raise ValueError("r must be non-negative")
 
-    pool_list = List._as_list(pool)
-    n = len(pool_list)
+    # Take the shallow snapshot at construction, not on the first next().
+    snapshot = list(pool)
+    return _combinations(snapshot._ptr, snapshot._len, r)
 
+def _combinations(pool, n: int, r: int):
     if r > n:
         return
 
-    pool = pool_list._ptr
+    # The first row is contiguous. Don't allocate indices unless resumed.
+    first = Ptr[pool.T](r)
+    if r:
+        str.memcpy(first.as_byte(), pool.as_byte(), r * pool.T.__elemsize__)
+    yield List(first, r)
+    if r == 0 or r == n:
+        return
+
     indices = Ptr[int](r)
     for i in range(r):
         indices[i] = i
 
     while True:
-        values = Ptr[pool.T](r)
-        for j in range(r):
-            values[j] = pool[indices[j]]
-        yield List(values, r)
-
         i = r - 1
         while i >= 0 and indices[i] == i + n - r:
             i -= 1
@@ -399,27 +403,28 @@ def combinations(pool, r: int):
         for j in range(i + 1, r):
             indices[j] = indices[j-1] + 1
 
+        values = Ptr[pool.T](r)
+        for j in range(r):
+            values[j] = pool[indices[j]]
+        yield List(values, r)
+
 @overload
 def combinations(pool, r: Literal[int]):
+    if r < 0:
+        compile_error("r must be non-negative")
+
+    snapshot = list(pool)
+    return _combinations_static(snapshot._ptr, snapshot._len, r)
+
+def _combinations_static(pool, n: int, r: Literal[int]):
     @pure
     @llvm
     def empty(T: type) -> T:
         ret {=T} zeroinitializer
 
-    if r < 0:
-        compile_error("r must be non-negative")
-
-    if isinstance(pool, list):
-        pool_list = pool
-    else:
-        pool_list = list(pool)
-
-    n = len(pool)
-
     if r > n:
         return
 
-    pool = pool_list._ptr
     indices_tuple = (0,) * r
     indices = Ptr[int](__ptr__(indices_tuple).as_byte())
     result_tuple = (empty(pool.T),) * r
