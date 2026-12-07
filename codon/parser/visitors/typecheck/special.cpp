@@ -114,36 +114,39 @@ void TypecheckVisitor::prepareVTables() {
     std::vector<Param> parameters;
     std::vector<CallArg> arguments;
     std::vector<Expr *> placeholders;
-    std::vector<int> argumentStars;
-    std::vector<std::string> argumentNames;
+    size_t index = 0, generic = 0;
     for (const auto &parameter : *signature->ast) {
       auto [stars, name] = parameter.getNameWithStars();
-      if (parameter.isValue() && !startswith(getUnmangledName(name), "$")) {
-        argumentStars.push_back(stars);
-        argumentNames.push_back(
-            parameter.kind == Param::KeywordOnly ? getUnmangledName(name) : "");
+      auto sourceName = getUnmangledName(name);
+      auto argName = parameter.kind == Param::KeywordOnly ? sourceName : "";
+      bool captured = startswith(sourceName, "$");
+      if (!parameter.isValue()) {
+        auto *literal = extractFuncGeneric(signature, generic++)->getStatic();
+        if (literal && !captured)
+          arguments.emplace_back(argName, literal->getStaticExpr());
+        continue;
       }
-    }
-    seqassertn(argumentStars.size() == signature->size(),
-               "dispatch signature argument count mismatch");
-    for (size_t index = 0; index < signature->size(); ++index) {
+      if (captured)
+        continue;
       auto *argumentType = extractFuncArgType(signature, index);
       if (auto *literal = argumentType->getStatic())
         argumentType = literal->getNonStaticType();
-      auto name = fmt::format("argument{}", index);
-      parameters.emplace_back(name, N<IdExpr>(argumentType->realizedName()));
-      Expr *argument = N<IdExpr>(name);
+      auto runtimeName = fmt::format("argument{}", index);
+      parameters.emplace_back(runtimeName, N<IdExpr>(argumentType->realizedName()));
+      Expr *argument = N<IdExpr>(runtimeName);
       if (!index)
         argument = N<CallExpr>(
             N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_force_cast")), argument,
             N<IdExpr>(extractFuncArgType(target)->realizedName()));
-      else if (argumentStars[index] == 1)
+      else if (stars == 1)
         argument = N<StarExpr>(argument);
-      else if (argumentStars[index] == 2)
+      else if (stars == 2)
         argument = N<KeywordStarExpr>(argument);
-      arguments.emplace_back(argumentNames[index], argument);
+      arguments.emplace_back(argName, argument);
       placeholders.push_back(typed_argument(argumentType->shared_from_this()));
+      ++index;
     }
+    seqassertn(index == signature->size(), "dispatch signature argument count mismatch");
     auto name = getTemporaryVar("dispatch.adapter");
     Stmt *adapter = N<FunctionStmt>(
         name, N<IdExpr>(signature->getRetType()->realizedName()), parameters,
@@ -159,12 +162,23 @@ void TypecheckVisitor::prepareVTables() {
   };
   auto virtual_arguments = [&](FuncType *signature, ClassType *receiver) {
     std::vector<CallArg> arguments;
-    size_t index = 0;
+    size_t index = 0, generic = 0;
     for (const auto &parameter : *signature->ast) {
       auto [stars, name] = parameter.getNameWithStars();
-      if (!parameter.isValue() || startswith(getUnmangledName(name), "$"))
+      auto sourceName = getUnmangledName(name);
+      auto argName = parameter.kind == Param::KeywordOnly ? sourceName : "";
+      bool captured = startswith(sourceName, "$");
+      if (!parameter.isValue()) {
+        // Literal parameters are stored as function generics, not ABI arguments.
+        auto *type = extractFuncGeneric(signature, generic++);
+        if (type->getStatic() && !captured)
+          arguments.emplace_back(argName, typed_argument(type->shared_from_this()));
         continue;
-      auto *type = extractFuncArgType(signature, index++);
+      }
+      if (captured)
+        continue;
+      auto *type = index ? extractFuncArgType(signature, index) : receiver;
+      ++index;
       if (auto *literal = type->getStatic())
         type = literal->getNonStaticType();
       // The signature stores variadic arguments in their packed runtime form.
@@ -181,12 +195,9 @@ void TypecheckVisitor::prepareVTables() {
           arguments.emplace_back(names[keyword],
                                  typed_argument(values->generics[keyword].type));
       } else {
-        arguments.emplace_back(
-            parameter.kind == Param::KeywordOnly ? getUnmangledName(name) : "",
-            typed_argument(type->shared_from_this()));
+        arguments.emplace_back(argName, typed_argument(type->shared_from_this()));
       }
     }
-    arguments.front().getExpr()->setType(receiver->shared_from_this());
     return arguments;
   };
   auto super_arguments = [&](FuncType *signature, ClassType *receiver) {
@@ -1324,7 +1335,8 @@ Expr *TypecheckVisitor::transformHasAttr(CallExpr *expr, bool allow_dynamic) {
     u->staticKind = LiteralKind::Bool;
 
   auto typ = extractClassType((*expr)[0].getExpr());
-  typ = typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
+  if (typ && typ->is(StdlibTypes::TypeWrap))
+    typ = extractClassGeneric(typ)->getClass();
   if (!typ)
     return nullptr;
 
@@ -2020,6 +2032,21 @@ TypecheckVisitor::populateStaticFnOverloadsLoop(Expr *iter,
       auto root = getRootName(func->getType()->getFunc());
       overloads = getOverloads(root);
     }
+  } else if (getBoolLiteral(extractFuncGeneric(fn->getType(), 2))) {
+    // Look up the most-derived declaration, including inherited methods.
+    auto methods = findMethod(typ, name);
+    auto method = methods.begin();
+    if (name == "__init__") {
+      // A generated initializer without fields just forwards to super.
+      method = std::find_if(method, methods.end(), [](auto *candidate) {
+        auto *ast = candidate->ast;
+        return !ast->hasAttribute(Attr::AutoGenerated) || ast->size() != 3 ||
+               !startswith((*ast)[1].getName(), "*") ||
+               !startswith((*ast)[2].getName(), "**");
+      });
+    }
+    if (method != methods.end())
+      overloads = getOverloads(getRootName(*method));
   } else {
     if (auto n = in(getClass(typ)->methods, name))
       overloads = getOverloads(*n);

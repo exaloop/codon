@@ -1250,20 +1250,21 @@ def _formatter_factory(constructor) -> Callable[[str], HelpFormatter]:
     return make(constructor, ...)
 
 class _SubParsersAction(Action):
-    P: type
-    _parser_class: P
     _parsers: Dict[str, cobj]
     _deprecated_commands: Set[str]
     _command_help: List[Tuple[str, List[str], Optional[str]]]
     _prog_prefix: str
     _color: bool
 
-    def __init__(self, parser_class: P, prog: str, dest: str, required: bool,
+    def __init__(self, prog: str, dest: str, required: bool,
                  help: Optional[str], metavar, color: bool):
         super().__init__(List[str](), dest, nargs=PARSER, required=required, help=help, metavar=metavar)
         self.kind, self.has_choices = _ACTION_PARSERS, True
-        self._parser_class, self._prog_prefix, self._color = parser_class, prog, color
+        self._prog_prefix, self._color = prog, color
         self._parsers, self._deprecated_commands, self._command_help = {}, set(), []
+
+    def _make_parser(self, prog: str, color: bool, **kwargs) -> ArgumentParser:
+        raise TypeError("subparser factory is not set")
 
     def add_parser(self, name: str, aliases=None, help: Optional[str] = None,
                    deprecated: bool = False, prog: Optional[str] = None,
@@ -1276,11 +1277,10 @@ class _SubParsersAction(Action):
         for index, command in enumerate(names):
             if command in self._parsers:
                 raise ValueError("conflicting subparser" + (" alias" if index else "") + ": " + command)
-        child = self._parser_class(prog=self._prog_prefix + " " + name if prog is None else unwrap(prog),
-                                   color=self._color if color is None else unwrap(color), **kwargs)
-        base: ArgumentParser = child
+        child = self._make_parser(self._prog_prefix + " " + name if prog is None else unwrap(prog),
+                                  self._color if color is None else unwrap(color), **kwargs)
         for command in names:
-            self._parsers[command] = type._force_cast(base, cobj)
+            self._parsers[command] = type._force_cast(child, cobj)
             self.choices.append(ArgumentValue(command))
             if deprecated: self._deprecated_commands.add(command)
         if help is not None: self._command_help.append((name, alias_names, help))
@@ -1305,6 +1305,30 @@ class _SubParsersAction(Action):
         if extras:
             if "_unrecognized_args" not in namespace: namespace["_unrecognized_args"] = ArgumentValue.array()
             for extra in extras: namespace["_unrecognized_args"].append(extra)
+
+class _TypedSubParsersAction[P](_SubParsersAction):
+    _parser_class: P
+
+    def __init__(self, parser_class: P, prog: str, dest: str, required: bool,
+                 help: Optional[str], metavar, color: bool):
+        super().__init__(prog, dest, required, help, metavar, color)
+        self._parser_class = parser_class
+
+    def _make_parser(self, prog: str, color: bool, **kwargs) -> ArgumentParser:
+        constructor = self._parser_class
+        # Virtual dispatch realizes each factory for the requested keywords.
+        # A different, unused factory need not accept them.
+        if isinstance(constructor, TypeWrap):
+            for initializer in static.function.overloads(P.T, "__init__", inherited=True):
+                if static.function.can_call(initializer, type._force_cast(cobj(), P.T),
+                                            prog=prog, color=color, **kwargs):
+                    return constructor(prog=prog, color=color, **kwargs)
+        elif isinstance(constructor, (Function, Partial)):
+            if static.function.can_call(constructor, prog=prog, color=color, **kwargs):
+                return constructor(prog=prog, color=color, **kwargs)
+        elif hasattr(constructor, "__call__", prog=prog, color=color, **kwargs):
+            return constructor(prog=prog, color=color, **kwargs)
+        raise TypeError("parser_class does not accept the supplied arguments")
 
 class ArgumentParser:
     prog: str
@@ -1508,7 +1532,8 @@ class ArgumentParser:
 
     def add_subparsers(self, *, title: Optional[str] = None, description: Optional[str] = None,
                        prog: Optional[str] = None, parser_class=None, dest: str = SUPPRESS,
-                       required: bool = False, help: Optional[str] = None, metavar=None):
+                       required: bool = False, help: Optional[str] = None,
+                       metavar=None) -> _SubParsersAction:
         if self._subparsers is not None:
             raise ValueError("cannot have multiple subparser arguments")
         group = self.add_argument_group("subcommands" if title is None else unwrap(title), description) \
@@ -1522,9 +1547,11 @@ class ArgumentParser:
         else:
             prefix = unwrap(prog)
         if parser_class is None:
-            action = _SubParsersAction(type(self), prefix, dest, required, help, metavar, self.color)
+            action: _SubParsersAction = _TypedSubParsersAction(
+                type(self), prefix, dest, required, help, metavar, self.color)
         else:
-            action = _SubParsersAction(parser_class, prefix, dest, required, help, metavar, self.color)
+            action: _SubParsersAction = _TypedSubParsersAction(
+                parser_class, prefix, dest, required, help, metavar, self.color)
         self._install(action, group)
         base: Action = action
         self._subparsers = base

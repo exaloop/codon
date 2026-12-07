@@ -358,6 +358,11 @@ def test_custom_and_files():
         assert False
     except argparse.ArgumentError as error:
         assert str(error) == "argument --point: expected a coordinate"
+    parent: argparse.ArgumentParser = LineParser()
+    child = parent.add_subparsers().add_parser("child", exit_on_error=False)
+    assert isinstance(child, LineParser) and not child.exit_on_error
+    explicit = argparse.ArgumentParser().add_subparsers(parser_class=LineParser)
+    assert isinstance(explicit.add_parser("child"), LineParser)
     import os
     path = "codon-argparse-" + str(os.getpid())
     with open(path, "w", newline="\n") as output: output.write("--twice\n4\n")
