@@ -126,6 +126,26 @@ class List:
         result._cap = capacity
         return result
 
+    def _comp_new(source) -> List[T]:
+        if isinstance(source, Tuple):
+            return List[T]._literal_new(static.len(source))
+        elif hasattr(source, "_exact_len"):
+            return List[T]._literal_new(source._exact_len())
+        elif hasattr(source, "__len__"):
+            return List[T](source.__len__())
+        else:
+            return List[T]()
+
+    def _comp_append(self, source, x: T):
+        if isinstance(source, Tuple) or hasattr(source, "_exact_len"):
+            self._set(self._len, x)
+            self._len += 1
+        else:
+            self._append(x)
+
+    def _exact_len(self) -> int:
+        return self._len
+
     def _get(self, idx: int):
         return self._ptr[idx]
 

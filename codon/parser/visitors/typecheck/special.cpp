@@ -1532,7 +1532,7 @@ Expr *TypecheckVisitor::transformStaticFnCanCall(CallExpr *expr) {
   return transform(N<BoolExpr>(matchCallable(typ, callArgs) >= 0));
 }
 
-Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr, bool pythonExport) {
+Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::Bool;
 
@@ -1544,17 +1544,7 @@ Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr, bool pythonE
   seqassert(idx, "expected a static integer");
   if (idx->value < 0 || idx->value >= fn->size())
     return transform(N<BoolExpr>(false));
-  auto type = (*fn)[idx->value];
-  if (pythonExport && !type->canRealize() && type->getClass()) {
-    int64_t i = 0;
-    for (const auto &arg : *fn->ast)
-      if (!arg.isGeneric() && i++ == idx->value)
-        E(Error::CUSTOM, arg.getSrcInfo(),
-          "Python extension parameter '{}' needs a concrete type; specify all type "
-          "arguments or leave the parameter unannotated to accept a Python object",
-          getUnmangledName(arg.getNameWithStars().second));
-  }
-  return transform(N<BoolExpr>(type->canRealize()));
+  return transform(N<BoolExpr>((*fn)[idx->value]->canRealize()));
 }
 
 Expr *TypecheckVisitor::transformStaticFnArgGetType(CallExpr *expr) {

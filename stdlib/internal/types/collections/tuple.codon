@@ -39,6 +39,9 @@ class DynamicTuple:
     def __new__() -> DynamicTuple[T]:
         return DynamicTuple(Ptr[T](), 0)
 
+    def _exact_len(self) -> int:
+        return self._len
+
     def __len__(self, /):
         return self._len
 

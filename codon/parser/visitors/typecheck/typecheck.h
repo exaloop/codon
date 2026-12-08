@@ -97,7 +97,6 @@ private: // Node typechecking rules
   Expr *transformFixedDict(const std::vector<Expr *> &);
   Expr *transformComprehension(const std::string &, const std::string &,
                                std::vector<Expr *> &, types::Type * = nullptr);
-  Expr *transformSizedListComprehension(GeneratorExpr *, Expr *);
   void visit(GeneratorExpr *) override;
 
   /* Conditional expression and statements (cond.cpp) */
@@ -436,7 +435,7 @@ public:
   Expr *transformStaticPrintFn(CallExpr *) const;
   Expr *transformHasRttiFn(const CallExpr *);
   Expr *transformStaticFnCanCall(CallExpr *);
-  Expr *transformStaticFnArgHasType(CallExpr *, bool pythonExport = false);
+  Expr *transformStaticFnArgHasType(CallExpr *);
   Expr *transformStaticFnArgGetType(CallExpr *);
   Expr *transformStaticFnArgs(CallExpr *);
   Expr *transformStaticFnArgKind(CallExpr *);
@@ -543,6 +542,8 @@ public:
   static bool isCanonicalName(const std::string &name);
   static types::FuncType *extractFunction(types::Type *t);
 
+  void validatePythonExportOverloads(const std::vector<std::string> &overloads,
+                                     types::ClassType *parentClass = nullptr);
   ir::PyType cythonizeClass(const std::string &name);
   ir::PyType cythonizeIterator(const std::string &name);
   ir::PyFunction cythonizeFunction(const std::string &name);

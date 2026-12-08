@@ -494,8 +494,38 @@ TEST(PythonExtensionTest, ReportsIncompleteParameterType) {
                                   "def names(rows: list[dict]):\n  return len(rows)\n");
   ASSERT_TRUE(bool(error));
   EXPECT_NE(llvm::toString(std::move(error))
-                .find("Python extension parameter 'rows' needs a concrete type"),
+                .find("type of Python extension argument 'rows' is not fully specified"),
             std::string::npos);
+}
+
+TEST(PythonExtensionTest, ReportsIncompleteMethodParameterType) {
+  auto options = codon::Options::getDefault("build/codon_test");
+  options->pyext = true;
+  {
+    codon::Compiler compiler(*options);
+    auto error = compiler.parseCode("extension_method_types.codon", R"(
+@dataclass(python=True)
+class Bag:
+    x: int
+    def names(self, rows: list[dict]):
+        return len(rows)
+)");
+    ASSERT_TRUE(bool(error));
+    EXPECT_NE(llvm::toString(std::move(error))
+                  .find("type of Python extension argument 'rows' is not fully specified"),
+              std::string::npos);
+  }
+  {
+    codon::Compiler compiler(*options);
+    auto error = compiler.parseCode("extension_method_self.codon", R"(
+@dataclass(python=True)
+class Bag:
+    x: int
+    def count(self, items: list[Self]):
+        return len(items)
+)");
+    ASSERT_FALSE(bool(error)) << llvm::toString(std::move(error));
+  }
 }
 
 TEST(FieldInitializationTest, ReusesSharedHelperSummaries) {
