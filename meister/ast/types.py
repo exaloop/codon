@@ -820,7 +820,7 @@ class Class(Type):
         self.immutable = True
         return True
 
-    def canonical_optional(self):
+    def canonical_optional(self) -> Class | None:
         if self.name == Stdlib.Optional and len(self.generics) == 1 and self[0]:
             member = self[0].cls
             # Preserve provisional args until inference resolves or defaults them.

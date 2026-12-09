@@ -1,14 +1,12 @@
 import itertools
 
-from ..bridge import *
 from ..ast import nodes as ast
+from ..bridge import *
 from .pegen import *
 
 
 # Keywords and soft keywords are listed at the end of the parser definition.
 class CodonParser(Parser):
-    _: bool  # Codon auto-deduce hack
-
     def start(self) -> Optional[ast.SuiteStmt]:
         # start: file
         mark = self._mark()

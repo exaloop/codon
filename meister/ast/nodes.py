@@ -2690,22 +2690,23 @@ def dump(
             if key not in formatted_types:
                 formatted_types[key] = node.to_string(mode=2)
             return formatted_types[key], True
-        elif isinstance(node, SuiteStmt):
-            if not node.items:
-                return "", True
-            args = []
-            allsimple = True
-            for i in node.items:
-                value, simple = _format(i, level)
-                args.append(value)
-                allsimple = allsimple and simple
-            if include_attributes:
-                fs = format_args(node)
-                args.append(fs[0])
-                allsimple = allsimple and fs[1]
-            fs = format_items(args, allsimple, level=level)
-            return f"{'*' if node.done else ''}[{fs[0]}]", fs[1]
         elif isinstance(node, Node):  # , Node.Attribute, StringExpr.FormatSpec)):
+            if isinstance(node, SuiteStmt):
+                node = cast(SuiteStmt, node)
+                if not node.items:
+                    return "", True
+                args = []
+                allsimple = True
+                for i in node.items:
+                    value, simple = _format(i, level)
+                    args.append(value)
+                    allsimple = allsimple and simple
+                if include_attributes:
+                    fs = format_args(node)
+                    args.append(fs[0])
+                    allsimple = allsimple and fs[1]
+                fs = format_items(args, allsimple, level=level)
+                return f"{'*' if node.done else ''}[{fs[0]}]", fs[1]
             args = []
             allsimple = True
             for name, value in Codon.any_members(node):  # type: ignore

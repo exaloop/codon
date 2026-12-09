@@ -525,9 +525,10 @@ class Cache:
         """
         if self.type_ctx is None:
             return None
-        if (item := self.type_ctx.get(name)) and item.is_type:
-            if (cls := item.type.cls) and cls.generics:
-                return cls[0].cls
+        if not CODON:
+            if (item := self.type_ctx.get(name)) and item.is_type:
+                if (cls := item.type.cls) and cls.generics:
+                    return cls[0].cls
         return None
 
     def find_function(self, name: str) -> types.Function | None:
