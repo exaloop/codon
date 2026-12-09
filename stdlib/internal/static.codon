@@ -3,14 +3,13 @@
 # Methods for static reflection. Implemented within special.cpp, call.cpp and/or loops.cpp.
 # !! Not intended for public use !!
 
+import internal.generated.const as const
+
 @__generated__
 def len(obj):
     pass
 
 def platform() -> Literal[str]:
-    pass
-
-def _host_int(name: Literal[str]) -> Literal[int]:
     pass
 
 @__generated__

@@ -37,26 +37,27 @@ else:
     linesep: Literal[str] = "\n"
     devnull: Literal[str] = "/dev/null"
 
-SEEK_SET: Literal[int] = 0
-SEEK_CUR: Literal[int] = 1
-SEEK_END: Literal[int] = 2
-F_OK: Literal[int] = 0
-R_OK: Literal[int] = 4
-W_OK: Literal[int] = 2
-X_OK: Literal[int] = 1
+SEEK_SET: Literal[int] = static.const.stdio.SEEK_SET
+SEEK_CUR: Literal[int] = static.const.stdio.SEEK_CUR
+SEEK_END: Literal[int] = static.const.stdio.SEEK_END
+F_OK: Literal[int] = static.const.unistd.F_OK if hasattr(static.const.unistd, "F_OK") else 0
+R_OK: Literal[int] = static.const.unistd.R_OK if hasattr(static.const.unistd, "R_OK") else 4
+W_OK: Literal[int] = static.const.unistd.W_OK if hasattr(static.const.unistd, "W_OK") else 2
+X_OK: Literal[int] = static.const.unistd.X_OK if hasattr(static.const.unistd, "X_OK") else 1
 
-O_RDONLY: Literal[int] = static._host_int("O_RDONLY")
-O_WRONLY: Literal[int] = static._host_int("O_WRONLY")
-O_RDWR: Literal[int] = static._host_int("O_RDWR")
-O_APPEND: Literal[int] = static._host_int("O_APPEND")
-O_CREAT: Literal[int] = static._host_int("O_CREAT")
-O_EXCL: Literal[int] = static._host_int("O_EXCL")
-O_TRUNC: Literal[int] = static._host_int("O_TRUNC")
-if static.platform() == "win32":
-    O_BINARY: Literal[int] = static._host_int("O_BINARY")
-    O_NOINHERIT: Literal[int] = static._host_int("O_NOINHERIT")
-else:
-    O_CLOEXEC: Literal[int] = static._host_int("O_CLOEXEC")
+O_RDONLY: Literal[int] = static.const.fcntl.O_RDONLY
+O_WRONLY: Literal[int] = static.const.fcntl.O_WRONLY
+O_RDWR: Literal[int] = static.const.fcntl.O_RDWR
+O_APPEND: Literal[int] = static.const.fcntl.O_APPEND
+O_CREAT: Literal[int] = static.const.fcntl.O_CREAT
+O_EXCL: Literal[int] = static.const.fcntl.O_EXCL
+O_TRUNC: Literal[int] = static.const.fcntl.O_TRUNC
+if hasattr(static.const.fcntl, "O_BINARY"):
+    O_BINARY: Literal[int] = static.const.fcntl.O_BINARY
+if hasattr(static.const.fcntl, "O_NOINHERIT"):
+    O_NOINHERIT: Literal[int] = static.const.fcntl.O_NOINHERIT
+if hasattr(static.const.fcntl, "O_CLOEXEC"):
+    O_CLOEXEC: Literal[int] = static.const.fcntl.O_CLOEXEC
 
 def fspath(path):
     if isinstance(path, (str, bytes)):
@@ -641,8 +642,8 @@ def chmod(path: str, mode: int, *, follow_symlinks: bool = True):
     else:
         if not follow_symlinks:
             from C import fchmodat(i32, cobj, u32, i32) -> i32
-            directory = static._host_int("AT_FDCWD")
-            flags = static._host_int("AT_SYMLINK_NOFOLLOW")
+            directory = static.const.fcntl.AT_FDCWD
+            flags = static.const.fcntl.AT_SYMLINK_NOFOLLOW
             if fchmodat(i32(directory), _cstring(path), u32(mode), i32(flags)) != i32(0):
                 _error("chmod", path)
             return

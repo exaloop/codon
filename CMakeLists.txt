@@ -101,6 +101,7 @@ include(${CMAKE_SOURCE_DIR}/cmake/deps.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/CMakeRC.cmake)
 
 include(${CMAKE_SOURCE_DIR}/cmake/UnicodeTables.cmake)
+include(${CMAKE_SOURCE_DIR}/cmake/HostConstants.cmake)
 
 add_executable(peg2cpp codon/util/peg2cpp.cpp)
 target_include_directories(peg2cpp PRIVATE ${peglib_SOURCE_DIR})
@@ -634,9 +635,9 @@ cmrc_add_resource_library(
   NAMESPACE codon
   ${CODON_STDLIB_RESOURCES}
 )
-cmrc_add_resources(codon-stdlib WHENCE "${CMAKE_BINARY_DIR}" ${CODON_UNICODE_GENERATED_FILES})
+cmrc_add_resources(codon-stdlib WHENCE "${CMAKE_BINARY_DIR}" ${CODON_UNICODE_GENERATED_FILES} ${CODON_HOST_CONSTANTS_FILE})
 set_property(TARGET codon-stdlib PROPERTY POSITION_INDEPENDENT_CODE ON)
-add_dependencies(codon-stdlib unicode_data)
+add_dependencies(codon-stdlib unicode_data host_constants)
 
 if(WIN32)
   target_link_libraries(codonc PRIVATE ${LLVM_LIBS} fmt codonrt codon-stdlib)
@@ -885,10 +886,10 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/include/codon DESTINATION include)
 install(DIRECTORY ${LLVM_INCLUDE_DIRS}/llvm DESTINATION include)
 install(DIRECTORY ${LLVM_INCLUDE_DIRS}/llvm-c DESTINATION include)
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/stdlib DESTINATION lib/codon)
-foreach(unicode_file IN LISTS CODON_UNICODE_GENERATED_FILES)
-  file(RELATIVE_PATH unicode_relative "${CMAKE_BINARY_DIR}" "${unicode_file}")
-  get_filename_component(unicode_directory "${unicode_relative}" DIRECTORY)
-  install(FILES "${unicode_file}" DESTINATION "lib/codon/${unicode_directory}")
+foreach(generated_file IN LISTS CODON_UNICODE_GENERATED_FILES CODON_HOST_CONSTANTS_FILE)
+  file(RELATIVE_PATH generated_relative "${CMAKE_BINARY_DIR}" "${generated_file}")
+  get_filename_component(generated_directory "${generated_relative}" DIRECTORY)
+  install(FILES "${generated_file}" DESTINATION "lib/codon/${generated_directory}")
 endforeach()
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/jit/ DESTINATION python
   PATTERN "build" EXCLUDE

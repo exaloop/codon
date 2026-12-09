@@ -1,5 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
+import internal.static as static
 from internal.file import _file_path_cstring
 
 # <dlfcn.h>
@@ -19,11 +20,10 @@ from C import dlsym(cobj, cobj) -> cobj as c_dlsym
 from C import dlclose(cobj) -> i32 as c_dlclose
 from C import dladdr(cobj, Ptr[DL_info]) -> i32
 
-RTLD_LAZY: Literal[int] = 1
-RTLD_NOW: Literal[int] = 2
-
-RTLD_GLOBAL: Literal[int] = 8 if __apple__ else 256
-RTLD_LOCAL: Literal[int] = 0 if __apple__ else 256
+RTLD_LAZY: Literal[int] = static.const.dlfcn.RTLD_LAZY if hasattr(static.const.dlfcn, "RTLD_LAZY") else 1
+RTLD_NOW: Literal[int] = static.const.dlfcn.RTLD_NOW if hasattr(static.const.dlfcn, "RTLD_NOW") else 2
+RTLD_GLOBAL: Literal[int] = static.const.dlfcn.RTLD_GLOBAL if hasattr(static.const.dlfcn, "RTLD_GLOBAL") else 0
+RTLD_LOCAL: Literal[int] = static.const.dlfcn.RTLD_LOCAL if hasattr(static.const.dlfcn, "RTLD_LOCAL") else 0
 
 def dlext() -> Literal[str]:
     if __apple__:

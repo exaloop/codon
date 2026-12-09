@@ -118,38 +118,38 @@ class OSError(Exception):
                    filename: Optional[str] = None, winerror: Optional[int] = None,
                    filename2: Optional[str] = None) -> OSError:
         import internal.static as static
-        from internal.static import _host_int
+        E = static.const.errno
         code = unwrap(errno) if errno is not None else 0
-        if code == _host_int("ENOENT"):
+        if code == E.ENOENT:
             return FileNotFoundError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("EEXIST"):
+        if code == E.EEXIST:
             return FileExistsError(errno, strerror, filename, winerror, filename2)
-        if (code == _host_int("EPERM") or code == _host_int("EACCES") or
-                (static.platform() == "freebsd" and code == _host_int("ENOTCAPABLE"))):
+        if (code == E.EPERM or code == E.EACCES or
+                (hasattr(E, "ENOTCAPABLE") and code == E.ENOTCAPABLE)):
             return PermissionError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ENOTDIR"):
+        if code == E.ENOTDIR:
             return NotADirectoryError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("EISDIR"):
+        if code == E.EISDIR:
             return IsADirectoryError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ESRCH"):
+        if code == E.ESRCH:
             return ProcessLookupError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("EINTR"):
+        if code == E.EINTR:
             return InterruptedError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ECHILD"):
+        if code == E.ECHILD:
             return ChildProcessError(errno, strerror, filename, winerror, filename2)
-        if (code == _host_int("EPIPE") or
-                (static.platform() != "win32" and code == _host_int("ESHUTDOWN"))):
+        if (code == E.EPIPE or
+                (hasattr(E, "ESHUTDOWN") and code == E.ESHUTDOWN)):
             return BrokenPipeError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ECONNABORTED"):
+        if code == E.ECONNABORTED:
             return ConnectionAbortedError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ECONNREFUSED"):
+        if code == E.ECONNREFUSED:
             return ConnectionRefusedError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ECONNRESET"):
+        if code == E.ECONNRESET:
             return ConnectionResetError(errno, strerror, filename, winerror, filename2)
-        if code == _host_int("ETIMEDOUT"):
+        if code == E.ETIMEDOUT:
             return TimeoutError(errno, strerror, filename, winerror, filename2)
-        if (code == _host_int("EAGAIN") or code == _host_int("EWOULDBLOCK") or
-                code == _host_int("EALREADY") or code == _host_int("EINPROGRESS")):
+        if (code == E.EAGAIN or code == E.EWOULDBLOCK or
+                code == E.EALREADY or code == E.EINPROGRESS):
             return BlockingIOError(errno, strerror, filename, winerror, filename2)
         result = OSError.__new__()
         result.__init__(errno, strerror, filename, winerror, filename2)

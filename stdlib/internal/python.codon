@@ -1183,7 +1183,7 @@ def setup_python(python_loaded: bool):
         Py_Initialize()
 
     init_error_py_types()
-    PyOS_setsig(i32(2), cobj())  # disable CPython's SIGINT handler
+    PyOS_setsig(i32(static.const.signal.SIGINT), cobj())  # disable CPython's SIGINT handler
     _PY_INITIALIZED = True
 
 def ensure_initialized(python_loaded: bool = False):
