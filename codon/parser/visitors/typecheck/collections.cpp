@@ -166,10 +166,9 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
                                      clone(source), expr->getFinalExpr()));
       auto *stmt = N<SuiteStmt>(
           N<AssignStmt>(clone(source), origIter),
-          N<AssignStmt>(
-              clone(var),
-              N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::List), "_comp_new"),
-                          clone(source))),
+          N<AssignStmt>(clone(var), N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::List),
+                                                           "_comp_new"),
+                                                clone(source))),
           loop);
       resultExpr = transform(N<StmtExpr>(stmt, var));
     } else {

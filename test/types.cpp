@@ -493,9 +493,10 @@ TEST(PythonExtensionTest, ReportsIncompleteParameterType) {
   auto error = compiler.parseCode("extension_types.codon",
                                   "def names(rows: list[dict]):\n  return len(rows)\n");
   ASSERT_TRUE(bool(error));
-  EXPECT_NE(llvm::toString(std::move(error))
-                .find("type of Python extension argument 'rows' is not fully specified"),
-            std::string::npos);
+  EXPECT_NE(
+      llvm::toString(std::move(error))
+          .find("type of Python extension argument 'rows' is not fully specified"),
+      std::string::npos);
 }
 
 TEST(PythonExtensionTest, ReportsIncompleteMethodParameterType) {
@@ -511,9 +512,10 @@ class Bag:
         return len(rows)
 )");
     ASSERT_TRUE(bool(error));
-    EXPECT_NE(llvm::toString(std::move(error))
-                  .find("type of Python extension argument 'rows' is not fully specified"),
-              std::string::npos);
+    EXPECT_NE(
+        llvm::toString(std::move(error))
+            .find("type of Python extension argument 'rows' is not fully specified"),
+        std::string::npos);
   }
   {
     codon::Compiler compiler(*options);
