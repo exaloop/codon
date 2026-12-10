@@ -1295,6 +1295,21 @@ xs = [1, 2, 3]
 ys = [i for i in xs]
 print ys._len, ys._get(2)  #: 3 3
 
+#%% comprehension_custom_length,barebones
+class AxisLength:
+    def _exact_len(self, axis: int): return axis
+    def __iter__(self): yield 3
+
+class ShortHint:
+    def _exact_len(self) -> int: raise AssertionError("not a comprehension hook")
+    def __len__(self): return 1
+    def __iter__(self): yield from (4, 5, 6)
+
+assert [i for i in AxisLength()] == [3]
+items = [i for i in ShortHint()]
+assert items._cap >= len(items)
+assert items == [4, 5, 6]
+
 #%% generator,barebones
 z = 3
 g = (e for e in range(20) if e % z == 1)

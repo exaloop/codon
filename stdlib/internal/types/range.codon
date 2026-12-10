@@ -77,7 +77,7 @@ class range:
                 yield i
                 i += step
 
-    def _exact_len(self) -> int:
+    def __len__(self, /) -> int:
         start, stop, step = self.start, self.stop, self.step
         if step > 0 and start < stop:
             return 1 + (stop - 1 - start).cdiv(step)
@@ -85,9 +85,6 @@ class range:
             return 1 + (start - 1 - stop).cdiv(-step)
         else:
             return 0
-
-    def __len__(self, /) -> int:
-        return self._exact_len()
 
     def __bool__(self, /) -> bool:
         return self.__len__() > 0

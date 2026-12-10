@@ -57,9 +57,6 @@ class bytes:
     def __bytes__(self, /) -> bytes:
         return self
 
-    def _exact_len(self) -> int:
-        return self._len
-
     def __len__(self, /) -> int:
         return self._len
 

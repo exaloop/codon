@@ -126,25 +126,28 @@ class List:
         result._cap = capacity
         return result
 
+    def _comp_is_sized_builtin(S: type) -> Literal[bool]:
+        from internal.types.collections.tuple import DynamicTuple
+        # A custom iterable's length can reserve space but cannot justify unchecked writes.
+        return (isinstance(S, Tuple) or S is List or S is DynamicTuple
+                or S is range or S is str or S is bytes)
+
     def _comp_new(source) -> List[T]:
-        if isinstance(source, Tuple):
-            return List[T]._literal_new(static.len(source))
-        elif hasattr(source, "_exact_len"):
-            return List[T]._literal_new(source._exact_len())
+        if List._comp_is_sized_builtin(type(source)):
+            # List iteration snapshots the stored length.
+            n = source._len if type(source) is List else len(source)
+            return List[T]._literal_new(n)
         elif hasattr(source, "__len__"):
             return List[T](source.__len__())
         else:
             return List[T]()
 
     def _comp_append(self, source, x: T):
-        if isinstance(source, Tuple) or hasattr(source, "_exact_len"):
+        if List._comp_is_sized_builtin(type(source)):
             self._set(self._len, x)
             self._len += 1
         else:
             self._append(x)
-
-    def _exact_len(self) -> int:
-        return self._len
 
     def _get(self, idx: int):
         return self._ptr[idx]

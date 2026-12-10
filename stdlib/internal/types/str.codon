@@ -2748,9 +2748,6 @@ class str:
         bytes.memcpy(p, source, n)
         return str(p, _make_meta(n, KIND_ASCII))
 
-    def _exact_len(self) -> int:
-        return _meta_len(self._meta)
-
     def __len__(self, /) -> int:
         return _meta_len(self._meta)
 
