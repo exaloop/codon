@@ -74,6 +74,7 @@ SEQ_FUNC bool seq_gmtime(seq_int_t secs, seq_time_t *output);
 SEQ_FUNC seq_int_t seq_mktime(seq_time_t *time);
 SEQ_FUNC void seq_sleep(double secs);
 SEQ_FUNC char **seq_env();
+SEQ_FUNC int32_t seq_errno();
 SEQ_FUNC int32_t seq_os_open(const char *path, int32_t flags, uint32_t mode);
 SEQ_FUNC int32_t seq_os_stat(const char *path, int32_t descriptor, bool follow,
                              int64_t *fields);

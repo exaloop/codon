@@ -37,36 +37,27 @@ else:
     linesep: Literal[str] = "\n"
     devnull: Literal[str] = "/dev/null"
 
-SEEK_SET: Literal[int] = 0
-SEEK_CUR: Literal[int] = 1
-SEEK_END: Literal[int] = 2
-F_OK: Literal[int] = 0
-R_OK: Literal[int] = 4
-W_OK: Literal[int] = 2
-X_OK: Literal[int] = 1
+SEEK_SET: Literal[int] = static.const.stdio.SEEK_SET
+SEEK_CUR: Literal[int] = static.const.stdio.SEEK_CUR
+SEEK_END: Literal[int] = static.const.stdio.SEEK_END
+F_OK: Literal[int] = static.const.unistd.F_OK if hasattr(static.const.unistd, "F_OK") else 0
+R_OK: Literal[int] = static.const.unistd.R_OK if hasattr(static.const.unistd, "R_OK") else 4
+W_OK: Literal[int] = static.const.unistd.W_OK if hasattr(static.const.unistd, "W_OK") else 2
+X_OK: Literal[int] = static.const.unistd.X_OK if hasattr(static.const.unistd, "X_OK") else 1
 
-O_RDONLY: Literal[int] = 0
-O_WRONLY: Literal[int] = 1
-O_RDWR: Literal[int] = 2
-if static.platform() == "win32":
-    O_APPEND: Literal[int] = 0x8
-    O_CREAT: Literal[int] = 0x100
-    O_EXCL: Literal[int] = 0x400
-    O_TRUNC: Literal[int] = 0x200
-    O_BINARY: Literal[int] = 0x8000
-    O_NOINHERIT: Literal[int] = 0x80
-elif static.platform() == "darwin":
-    O_APPEND: Literal[int] = 0x8
-    O_CREAT: Literal[int] = 0x200
-    O_EXCL: Literal[int] = 0x800
-    O_TRUNC: Literal[int] = 0x400
-    O_CLOEXEC: Literal[int] = 0x1000000
-else:
-    O_APPEND: Literal[int] = 0x400
-    O_CREAT: Literal[int] = 0x40
-    O_EXCL: Literal[int] = 0x80
-    O_TRUNC: Literal[int] = 0x200
-    O_CLOEXEC: Literal[int] = 0x80000
+O_RDONLY: Literal[int] = static.const.fcntl.O_RDONLY
+O_WRONLY: Literal[int] = static.const.fcntl.O_WRONLY
+O_RDWR: Literal[int] = static.const.fcntl.O_RDWR
+O_APPEND: Literal[int] = static.const.fcntl.O_APPEND
+O_CREAT: Literal[int] = static.const.fcntl.O_CREAT
+O_EXCL: Literal[int] = static.const.fcntl.O_EXCL
+O_TRUNC: Literal[int] = static.const.fcntl.O_TRUNC
+if hasattr(static.const.fcntl, "O_BINARY"):
+    O_BINARY: Literal[int] = static.const.fcntl.O_BINARY
+if hasattr(static.const.fcntl, "O_NOINHERIT"):
+    O_NOINHERIT: Literal[int] = static.const.fcntl.O_NOINHERIT
+if hasattr(static.const.fcntl, "O_CLOEXEC"):
+    O_CLOEXEC: Literal[int] = static.const.fcntl.O_CLOEXEC
 
 def fspath(path):
     if isinstance(path, (str, bytes)):
@@ -648,16 +639,17 @@ def chmod(path: str, mode: int, *, follow_symlinks: bool = True):
         if not follow_symlinks:
             raise NotImplementedError("chmod without following symlinks is not supported on Windows")
         return _win32.chmod(path, mode)
-    if not follow_symlinks:
-        from C import fchmodat(i32, cobj, u32, i32) -> i32
-        directory = -2 if static.platform() == "darwin" else -100
-        flags = 0x20 if static.platform() == "darwin" else 0x100
-        if fchmodat(i32(directory), _cstring(path), u32(mode), i32(flags)) != i32(0):
+    else:
+        if not follow_symlinks:
+            from C import fchmodat(i32, cobj, u32, i32) -> i32
+            directory = static.const.fcntl.AT_FDCWD
+            flags = static.const.fcntl.AT_SYMLINK_NOFOLLOW
+            if fchmodat(i32(directory), _cstring(path), u32(mode), i32(flags)) != i32(0):
+                _error("chmod", path)
+            return
+        from C import chmod(cobj, u32) -> i32
+        if chmod(_cstring(path), u32(mode)) != i32(0):
             _error("chmod", path)
-        return
-    from C import chmod(cobj, u32) -> i32
-    if chmod(_cstring(path), u32(mode)) != i32(0):
-        _error("chmod", path)
 
 def getpid() -> int:
     if static.platform() == "win32":

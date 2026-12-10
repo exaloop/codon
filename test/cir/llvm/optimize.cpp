@@ -370,6 +370,44 @@ TEST(IntrinsicCodegenTest, TypeQueriesAreConstantsBeforeOptimization) {
       testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
+TEST(LLVMOptimizationTest, FoldsSpecialFloatStringLiterals) {
+  auto compiler = compileAndOptimize(R"(
+@export
+def literal_inf() -> float:
+    return float("+Infinity")
+@export
+def literal_nan() -> float:
+    return float("-NaN")
+@export
+def dynamic_float(s: str) -> float:
+    return float(s)
+)");
+  auto *module = compiler->getLLVMVisitor()->getModule();
+  for (auto name : {"literal_inf", "literal_nan"}) {
+    auto *function = module->getFunction(name);
+    ASSERT_NE(function, nullptr);
+    auto *ret =
+        llvm::dyn_cast<llvm::ReturnInst>(function->getEntryBlock().getTerminator());
+    ASSERT_NE(ret, nullptr);
+    auto *constant = llvm::dyn_cast<llvm::ConstantFP>(ret->getReturnValue());
+    ASSERT_NE(constant, nullptr) << name;
+    if (llvm::StringRef(name) == "literal_inf")
+      EXPECT_TRUE(constant->isInfinity() && !constant->isNegative());
+    else
+      EXPECT_TRUE(constant->isNaN() && constant->isNegative());
+    EXPECT_EQ(function->getEntryBlock().size(), 1u) << name;
+  }
+
+  auto *dynamic = module->getFunction("dynamic_float");
+  auto *parser = module->getFunction("seq_float_from_str");
+  ASSERT_NE(dynamic, nullptr);
+  ASSERT_NE(parser, nullptr);
+  EXPECT_TRUE(llvm::any_of(llvm::instructions(dynamic), [&](llvm::Instruction &inst) {
+    auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    return call && call->getCalledFunction() == parser;
+  }));
+}
+
 TEST(SIMDCodegenTest, PreservesUnalignedVectorMemoryAccess) {
   ASSERT_EXIT(
       {
@@ -473,6 +511,83 @@ def scalar_alignment_control(data: Ptr[int]) -> int:
         std::_Exit(testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
       },
       testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(SIMDCodegenTest, AlignsHeapVectorStorage) {
+  auto options = Options::getDefault("build/codon_test");
+  options->debug = false;
+  options->native = false;
+  options->standalone = true;
+  options->march = "x86-64";
+  options->mcpu = "skylake-avx512";
+  options->mattrs.clear();
+  Compiler compiler(*options);
+  llvm::cantFail(compiler.parseCode("heap_vectors.codon", R"(
+from simd import Vec
+V = Vec[u64, 8]
+
+class Box:
+    value: V
+
+@export
+def field_read(box: Box) -> V:
+    return box.value
+
+@export
+def field_write(box: Box, value: V):
+    box.value = value
+
+@export
+def pair_read(p: Ptr[Tuple[V, V]], i: int) -> V:
+    return p[i][1]
+
+@export
+def pair_write(p: Ptr[Tuple[V, V]], i: int, value: V):
+    p[i] = value, value
+
+@export
+def heap_frames(value: V):
+    yield value
+    yield value + 1u64
+)"));
+  llvm::cantFail(compiler.compile());
+  auto *module = compiler.getLLVMVisitor()->getModule();
+  ir::optimize(module, options.get());
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  for (auto name : {"field_read", "field_write", "pair_read", "pair_write"}) {
+    SCOPED_TRACE(name);
+    auto *function = module->getFunction(name);
+    ASSERT_NE(function, nullptr);
+    unsigned accesses = 0;
+    for (auto &instruction : llvm::instructions(function)) {
+      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction);
+          load && load->getType()->isVectorTy()) {
+        EXPECT_LE(load->getAlign().value(), 16u);
+        ++accesses;
+      } else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+                 store && store->getValueOperand()->getType()->isVectorTy()) {
+        EXPECT_LE(store->getAlign().value(), 16u);
+        ++accesses;
+      }
+    }
+    EXPECT_GT(accesses, 0u);
+  }
+
+  // The promise (unlike a class field) must meet LLVM's frame ABI: the
+  // escaping handle is actually aligned, not merely annotated as aligned.
+  auto *frames = module->getFunction("heap_frames");
+  ASSERT_NE(frames, nullptr);
+  unsigned returns = 0;
+  for (auto &block : *frames) {
+    if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator())) {
+      auto bits =
+          llvm::computeKnownBits(ret->getReturnValue(), module->getDataLayout());
+      EXPECT_GE(bits.countMinTrailingZeros(), 6u);
+      ++returns;
+    }
+  }
+  EXPECT_GT(returns, 0u);
 }
 
 TEST(SIMDCodegenTest, LowersExtendedAPIsToVectorInstructions) {
@@ -3076,6 +3191,48 @@ TEST(LLVMOptimizationTest, RequiresKnownNumpyOwnership) {
     EXPECT_FALSE(owns(op));
   NumPyExpr leaf(NumPyType(NumPyType::NP_TYPE_ARR_F64, 1), nullptr);
   EXPECT_FALSE(hasOwnedResult(leaf));
+}
+
+TEST(LLVMOptimizationTest, ConstructsLiteralArraysWithOneAllocation) {
+  ASSERT_EXIT(
+      {
+        auto compiler = compileAndOptimize(R"(
+import numpy as np
+
+@export
+def literal_square(x: int):
+    return np.array([[x, 2], [3, 4]])
+
+@export
+def literal_rectangle(x: int):
+    return np.array([[1, 2, 3], [4, 5, x]])
+
+@export
+def literal_column(x: int):
+    return np.array([[x], [x + 1], [x + 2]])
+)");
+        auto *module = compiler->getLLVMVisitor()->getModule();
+        for (auto name : {"literal_square", "literal_rectangle", "literal_column"}) {
+          SCOPED_TRACE(name);
+          auto *func = module->getFunction(name);
+          ASSERT_NE(func, nullptr);
+          int allocations = 0;
+          for (auto &inst : llvm::instructions(func)) {
+            auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
+            if (!call)
+              continue;
+            auto *callee = call->getCalledFunction();
+            ASSERT_NE(callee, nullptr);
+            if (callee->isIntrinsic())
+              continue;
+            EXPECT_EQ(callee->getName(), "seq_alloc_atomic");
+            ++allocations;
+          }
+          EXPECT_EQ(allocations, 1);
+        }
+        std::_Exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+      },
+      testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST(LLVMOptimizationTest, FusesSingleAxisNumpyRolls) {

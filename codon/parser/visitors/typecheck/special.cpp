@@ -1224,8 +1224,8 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
   return transform(N<BoolExpr>(false));
 }
 
-/// Transform staticlen method to a static integer expression. This method supports
-/// only static strings and tuple types.
+/// Return the length of a static string, the number of union members, or the
+/// number of fields in a record as a static integer.
 Expr *TypecheckVisitor::transformStaticLen(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::Int;
@@ -1540,8 +1540,9 @@ Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr) {
       expr->begin()->getExpr()->getType()->prettyString());
   auto idx = extractFuncGeneric(expr->getExpr()->getType())->getIntStatic();
   seqassert(idx, "expected a static integer");
-  return transform(N<BoolExpr>(idx->value >= 0 && idx->value < fn->size() &&
-                               (*fn)[idx->value]->canRealize()));
+  if (idx->value < 0 || idx->value >= fn->size())
+    return transform(N<BoolExpr>(false));
+  return transform(N<BoolExpr>((*fn)[idx->value]->canRealize()));
 }
 
 Expr *TypecheckVisitor::transformStaticFnArgGetType(CallExpr *expr) {
@@ -1870,8 +1871,7 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
   return nullptr;
 }
 
-/// Transform staticlen method to a static integer expression. This method supports
-/// only static strings and tuple types.
+/// Return the native platform used by the standard library.
 Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::String;
@@ -1883,6 +1883,8 @@ Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
       "linux"
 #elif defined(__APPLE__) && defined(__MACH__)
       "darwin"
+#elif defined(__FreeBSD__)
+      "freebsd"
 #elif defined(__unix__)
       "unix"
 #else

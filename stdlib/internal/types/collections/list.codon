@@ -119,6 +119,36 @@ class List:
         self._len = n
         self._cap = n
 
+    def _literal_new(capacity: int = _DEFAULT_LIST_CAPACITY) -> List[T]:
+        result = type._ref_new(List[T])
+        result._ptr = Ptr[T](capacity)
+        result._len = 0
+        result._cap = capacity
+        return result
+
+    def _comp_is_sized_builtin(S: type) -> Literal[bool]:
+        from internal.types.collections.tuple import DynamicTuple
+        # A custom iterable's length can reserve space but cannot justify unchecked writes.
+        return (isinstance(S, Tuple) or S is List or S is DynamicTuple
+                or S is range or S is str or S is bytes)
+
+    def _comp_new(source) -> List[T]:
+        if List._comp_is_sized_builtin(type(source)):
+            # List iteration snapshots the stored length.
+            n = source._len if type(source) is List else len(source)
+            return List[T]._literal_new(n)
+        elif hasattr(source, "__len__"):
+            return List[T](source.__len__())
+        else:
+            return List[T]()
+
+    def _comp_append(self, source, x: T):
+        if List._comp_is_sized_builtin(type(source)):
+            self._set(self._len, x)
+            self._len += 1
+        else:
+            self._append(x)
+
     def _get(self, idx: int):
         return self._ptr[idx]
 
@@ -376,6 +406,9 @@ class List:
     # Helper functions
 
     def append(self, x: T, /):
+        self._append(x)
+
+    def _append(self, x: T, /):
         self._resize_if_full()
         self._set(self._len, x)
         self._len += 1

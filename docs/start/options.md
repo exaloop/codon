@@ -158,4 +158,7 @@ Uses the unordered dictionary implementation.
 - `no`: do not generate global constructors
 - `auto`: `yes` if generating a shared library, `no` otherwise
 
+`yes` cannot be combined with `-pyext`. Python extensions run top-level code
+from their Python module initializer, after checking the interpreter ABI.
+
 **Default:** `auto`

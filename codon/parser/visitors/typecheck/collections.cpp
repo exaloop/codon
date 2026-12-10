@@ -23,7 +23,7 @@ void TypecheckVisitor::visit(TupleExpr *expr) {
 /// See @c transformComprehension
 void TypecheckVisitor::visit(ListExpr *expr) {
   expr->setType(instantiateUnbound());
-  if ((resultExpr = transformComprehension(StdlibTypes::List, "append", expr->items,
+  if ((resultExpr = transformComprehension(StdlibTypes::List, "_append", expr->items,
                                            expr->getExpectedType()))) {
     resultExpr->setAttribute(Attr::ExprList);
   }
@@ -138,17 +138,16 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
                               N<TupleExpr>(values), N<IntExpr>(generateKwId(names)))));
 }
 
-/// Transform a tuple generator expression.
-/// @example
-///   `tuple(expr for i in tuple_generator)` -> `Tuple.N.__new__(expr...)`
+/// Transform comprehensions and generator expressions.
 void TypecheckVisitor::visit(GeneratorExpr *expr) {
+  auto *loop = cast<ForStmt>(expr->getFinalSuite());
   // List comprehension optimization:
-  // Use `iter.__len__()` when creating list if there is a single for loop
-  // without any if conditions in the comprehension
-  bool canOptimize =
-      expr->kind == GeneratorExpr::ListGenerator && expr->loopCount() == 1;
+  // Delegate single-loop, unfiltered list comprehensions to List._comp_new /
+  // List._comp_append so sizing and unchecked writes live in the stdlib.
+  bool canOptimize = expr->kind == GeneratorExpr::ListGenerator &&
+                     expr->loopCount() == 1 && loop && !loop->isAsync();
   if (canOptimize) {
-    auto iter = transform(clone(cast<ForStmt>(expr->getFinalSuite())->getIter()));
+    auto iter = transform(clone(loop->getIter()));
     auto ce = cast<CallExpr>(iter);
     if (IdExpr *id = nullptr; ce && ((id = cast<IdExpr>(ce->getExpr())))) {
       // Turn off this optimization for static items
@@ -159,32 +158,27 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
   Expr *var = N<IdExpr>(getTemporaryVar("gen"));
   if (expr->kind == GeneratorExpr::ListGenerator) {
     // List comprehensions
-    expr->setFinalExpr(
-        N<CallExpr>(N<DotExpr>(clone(var), "append"), expr->getFinalExpr()));
-    auto suite = expr->getFinalSuite();
-    auto noOptStmt = N<SuiteStmt>(
-        N<AssignStmt>(clone(var), N<CallExpr>(N<IdExpr>(StdlibTypes::List))), suite);
-
     if (canOptimize) {
-      auto optimizeVar = getTemporaryVar("i");
-      auto origIter = cast<ForStmt>(expr->getFinalSuite())->getIter();
-
-      auto optStmt = clone(noOptStmt);
-      cast<ForStmt>((*cast<SuiteStmt>(optStmt))[1])->iter = N<IdExpr>(optimizeVar);
-      optStmt = N<SuiteStmt>(
-          N<AssignStmt>(N<IdExpr>(optimizeVar), clone(origIter)),
-          N<AssignStmt>(
-              clone(var),
-              N<CallExpr>(N<IdExpr>(StdlibTypes::List),
-                          N<CallExpr>(N<DotExpr>(N<IdExpr>(optimizeVar), "__len__")))),
-          (*cast<SuiteStmt>(optStmt))[1]);
-      resultExpr = N<IfExpr>(
-          N<CallExpr>(N<IdExpr>("hasattr"), clone(origIter), N<StringExpr>("__len__")),
-          N<StmtExpr>(optStmt, clone(var)), N<StmtExpr>(noOptStmt, var));
+      auto *source = N<IdExpr>(getTemporaryVar("source"));
+      auto *origIter = loop->getIter();
+      loop->iter = clone(source);
+      expr->setFinalExpr(N<CallExpr>(N<DotExpr>(clone(var), "_comp_append"),
+                                     clone(source), expr->getFinalExpr()));
+      auto *stmt = N<SuiteStmt>(
+          N<AssignStmt>(clone(source), origIter),
+          N<AssignStmt>(clone(var), N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::List),
+                                                           "_comp_new"),
+                                                clone(source))),
+          loop);
+      resultExpr = transform(N<StmtExpr>(stmt, var));
     } else {
-      resultExpr = N<StmtExpr>(noOptStmt, var);
+      expr->setFinalExpr(
+          N<CallExpr>(N<DotExpr>(clone(var), "_append"), expr->getFinalExpr()));
+      auto *suite = expr->getFinalSuite();
+      auto *noOptStmt = N<SuiteStmt>(
+          N<AssignStmt>(clone(var), N<CallExpr>(N<IdExpr>(StdlibTypes::List))), suite);
+      resultExpr = transform(N<StmtExpr>(noOptStmt, var));
     }
-    resultExpr = transform(resultExpr);
   } else if (expr->kind == GeneratorExpr::SetGenerator) {
     // Set comprehensions
     auto head = N<AssignStmt>(clone(var), N<CallExpr>(N<IdExpr>(StdlibTypes::Set)));
@@ -244,16 +238,16 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
 }
 
 /// Transform a collection of type `type` to a statement expression:
-///   `[a1, ..., aN]` -> `cont = [type](); (cont.[fn](a1); ...); cont`
+/// Fixed-size lists write directly into their preallocated slots.
 /// Union parameters in expectedType fix storage; other parameters use common-type
 /// inference. Dictionary keys and values are inferred independently.
 /// Any star-expression within the collection will be expanded:
 ///   `[a, *b]` -> `cont.[fn](a); for i in b: cont.[fn](i)`.
 /// @example
-///   `[a, *b, c]`  -> ```cont = List(3)
-///                       cont.append(a)
-///                       for i in b: cont.append(i)
-///                       cont.append(c)```
+///   `[a, *b, c]`  -> ```cont = List[T]._literal_new(3)
+///                       cont._append(a)
+///                       for i in b: cont._append(i)
+///                       cont._append(c)```
 ///   `{a, *b, c}`  -> ```cont = Set()
 ///                       cont.add(a)
 ///                       for i in b: cont.add(i)
@@ -328,9 +322,11 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
                                                  : instantiateUnbound());
   }
   bool done = true;
+  bool hasStar = false;
   for (auto &i : items) {
     ClassType *typ = nullptr;
     if (!isDict && cast<StarExpr>(i)) {
+      hasStar = true;
       auto star = cast<StarExpr>(i);
       star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "__iter__")));
       if (star->getExpr()->getType()->is("Generator"))
@@ -373,14 +369,29 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
   std::vector<Stmt *> stmts;
   Expr *var = N<IdExpr>(getTemporaryVar("cont"));
 
-  std::vector<Expr *> constructorArgs{};
-  if (type == StdlibTypes::List && !items.empty()) {
-    // Optimization: pre-allocate the list with the exact number of elements
-    constructorArgs.push_back(N<IntExpr>(items.size()));
+  Expr *ctor = N<IdExpr>(isDict ? root->name : type);
+  ctor->setType(instantiateTypeVar(ta.get()));
+  bool isList = type == StdlibTypes::List;
+  std::vector<Expr *> constructorArgs;
+  if (isList) {
+    ctor = N<DotExpr>(ctor, "_literal_new");
+    if (!items.empty())
+      constructorArgs.push_back(N<IntExpr>(items.size()));
   }
-  auto t = N<IdExpr>(isDict ? root->name : type);
-  t->setType(instantiateTypeVar(ta.get()));
-  stmts.push_back(N<AssignStmt>(clone(var), N<CallExpr>(t, constructorArgs)));
+  auto *container = N<CallExpr>(ctor, constructorArgs);
+  container->setType(ta);
+  stmts.push_back(N<AssignStmt>(clone(var), container));
+  if (isList && !hasStar) {
+    for (size_t i = 0; i < items.size(); ++i) {
+      items[i]->setAttribute(Attr::ExprSequenceItem);
+      stmts.push_back(N<ExprStmt>(
+          N<CallExpr>(N<DotExpr>(clone(var), "_set"), N<IntExpr>(i), items[i])));
+    }
+    if (!items.empty())
+      stmts.push_back(
+          N<AssignStmt>(N<DotExpr>(clone(var), "_len"), N<IntExpr>(items.size())));
+    return transform(N<StmtExpr>(stmts, var));
+  }
   for (const auto &it : items) {
     if (!isDict && cast<StarExpr>(it)) {
       // Unpack star-expression by iterating over it

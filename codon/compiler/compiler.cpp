@@ -29,7 +29,10 @@ Compiler::Compiler(const Options &options, const std::shared_ptr<ast::IFilesyste
 }
 
 llvm::Error Compiler::load(const std::string &plugin) {
-  auto result = plm->load(plugin);
+  auto root = plm->resolvePath(plugin);
+  if (loadedPlugins.count(root))
+    return llvm::Error::success();
+  auto result = plm->loadFromDirectory(root);
   if (auto err = result.takeError())
     return err;
 
@@ -45,14 +48,14 @@ llvm::Error Compiler::load(const std::string &plugin) {
   }
   p->dsl->addIRPasses(pm.get(), options->debug);
 
-  loadedPlugins.insert(plugin);
+  loadedPlugins.insert(std::move(root));
 
   return llvm::Error::success();
 }
 
 /// Checks if a plugin is already loaded.
 bool Compiler::isPluginLoaded(const std::string &path) const {
-  return loadedPlugins.find(path) != loadedPlugins.end();
+  return loadedPlugins.count(plm->resolvePath(path)) != 0;
 }
 
 llvm::Error

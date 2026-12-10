@@ -28,7 +28,9 @@ foreach(_line IN LISTS _codon_builtin_lines)
 endforeach()
 set(_codon_required_builtins __divti3 __udivti3 __truncdfhf2 __truncsfbf2)
 list(APPEND _codon_required_builtins __addtf3 __multf3 __eqtf2
-       __netf2 __extenddftf2 __trunctfdf2)
+       __netf2 __extenddftf2 __trunctfdf2
+       __floatsitf __floatditf __floattitf __floatunsitf __floatunditf __floatuntitf
+       __fixtfsi __fixtfdi __fixtfti __fixunstfsi __fixunstfdi __fixunstfti)
 foreach(_symbol IN LISTS _codon_required_builtins)
   if(NOT _symbol IN_LIST _codon_builtin_names)
     message(FATAL_ERROR "${COMPILER_RT_LIB} is missing ${_symbol}. Build the Windows builtins from Codon's LLVM fork.")
