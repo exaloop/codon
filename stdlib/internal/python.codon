@@ -1175,7 +1175,8 @@ def setup_python(python_loaded: bool):
     else:
         import os
         LD = os.getenv("CODON_PYTHON", default="libpython." + dlext())
-        py_handle = dlopen(LD, RTLD_LOCAL | RTLD_NOW)
+        # Native Python extensions resolve CPython symbols from the global namespace.
+        py_handle = dlopen(LD, RTLD_GLOBAL | RTLD_NOW)
 
     init_handles_dlopen(py_handle)
 

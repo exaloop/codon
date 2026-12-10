@@ -59,12 +59,21 @@ jobs:
           sh .github/ci/build-image.sh "${{ matrix.arch }}"
           docker run --rm -v "$PWD:/github/workspace" local /github/workspace ${{ matrix.arch }} no
 
+      - &install-macos-llvm
+        name: Install LLVM (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          archive="$RUNNER_TEMP/llvm-codon.tar.bz2"
+          trap 'rm -f "$archive"' EXIT
+          curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
+            "https://github.com/exaloop/llvm-project/releases/download/codon/llvm-codon-darwin-$(uname -m).tar.bz2"
+          sudo mkdir -p /opt/llvm-codon
+          sudo chown -R "$(whoami)" /opt/llvm-codon
+          tar jxf "$archive" -C /opt
+
       - name: Build (macOS)
         if: startsWith(matrix.os, 'macos')
         run: |
-          sudo mkdir -p /opt/llvm-codon
-          sudo chown -R "$(whoami)" /opt/llvm-codon
-          curl -L https://github.com/exaloop/llvm-project/releases/download/codon-20.1.7/llvm-codon-20.1.7-${{ matrix.arch }}.tar.bz2 | tar jxf - -C /opt
           brew install gcc
           bash .github/ci/entrypoint.sh ${{ github.workspace }} ${{ matrix.arch }} no
 
@@ -139,13 +148,12 @@ jobs:
           docker run --rm -v "$PWD:/github/workspace" local /github/workspace ${{ matrix.platform.arch }} shard ${{ matrix.shard }} 4 \
             2>&1 | tee test-results/${{ matrix.platform.arch }}/shard-${{ matrix.shard }}.log
 
+      - *install-macos-llvm
+
       - name: Test (macOS)
         if: startsWith(matrix.platform.os, 'macos')
         run: |
           set -o pipefail
-          sudo mkdir -p /opt/llvm-codon
-          sudo chown -R "$(whoami)" /opt/llvm-codon
-          curl -L https://github.com/exaloop/llvm-project/releases/download/codon-20.1.7/llvm-codon-20.1.7-${{ matrix.platform.arch }}.tar.bz2 | tar jxf - -C /opt
           brew install gcc
           bash .github/ci/entrypoint.sh ${{ github.workspace }} ${{ matrix.platform.arch }} shard ${{ matrix.shard }} 4 \
             2>&1 | tee test-results/${{ matrix.platform.arch }}/shard-${{ matrix.shard }}.log
