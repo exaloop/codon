@@ -236,7 +236,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2022
             arch: windows-x86_64
             msvc_arch: amd64
             python_arch: x64
@@ -343,7 +343,7 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
         platform:
-          - os: windows-latest
+          - os: windows-2022
             arch: windows-x86_64
             msvc_arch: amd64
             python_arch: x64
