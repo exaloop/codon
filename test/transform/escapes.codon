@@ -407,3 +407,13 @@ left, right = [''] * 5, [''] * 5
 test_backward_link_multiple_sources('L', left, right, True)
 test_backward_link_multiple_sources('R', left, right, False)
 assert left == ['L'] * 5 and right == ['R'] * 5
+
+@test
+def test_argv_capture(value: str, store: bool):
+    # The argv pointer is a global outside the module's ordinary variable map.
+    if store:
+        __argv__[0] = value
+    assert expect_capture(False, True, ())
+    assert expect_capture(False, False, ())
+
+test_argv_capture('unused', False)

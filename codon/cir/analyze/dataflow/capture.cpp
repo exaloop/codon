@@ -304,7 +304,7 @@ struct CaptureContext {
 // "i" (typically) we would not care about.
 struct ExtractVars : public util::ConstVisitor {
   CaptureContext &cc;
-  std::unordered_set<id_t> vars;
+  std::unordered_set<const Var *> vars;
   bool escapes;
 
   explicit ExtractVars(CaptureContext &cc)
@@ -313,8 +313,9 @@ struct ExtractVars : public util::ConstVisitor {
   template <typename Node> void process(const Node *v) { v->accept(*this); }
 
   void add(const Var *v) {
+    // Not every variable is in the module's ID map (e.g. argv and CFG temporaries).
     if (shouldTrack(v))
-      vars.insert(v->getId());
+      vars.insert(v->getActual());
   }
 
   void defaultVisit(const Node *) override {}
@@ -365,12 +366,9 @@ struct ExtractVars : public util::ConstVisitor {
 };
 
 bool extractVars(CaptureContext &cc, const Value *v, std::vector<const Var *> &result) {
-  auto *M = v->getModule();
   ExtractVars ev(cc);
   v->accept(ev);
-  for (auto id : ev.vars) {
-    result.push_back(M->getVar(id));
-  }
+  result.insert(result.end(), ev.vars.begin(), ev.vars.end());
   return ev.escapes;
 }
 
