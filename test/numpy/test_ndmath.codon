@@ -1778,7 +1778,9 @@ test_expm1()
 def test_exp2():
     assert (np.exp2([2, 3]) == np.array([4., 8.])).all()
     assert np.exp2(0) == 1.0
-    assert np.exp2(np.e) == 6.5808859910179205
+    # Platform math libraries can differ in the last bit for noninteger inputs.
+    expected = 6.5808859910179205
+    assert abs(np.exp2(np.e) - expected) <= np.spacing(expected)
     assert np.exp2(1.5 + 1j) == (2.1757361740278176 + 1.8072554055879297j)
     assert np.exp2(0 + 1j) == (0.7692389013639721 + 0.6389612763136348j)
 

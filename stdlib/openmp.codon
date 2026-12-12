@@ -71,6 +71,20 @@ class TaskWithPrivates:
     data: T
     T: type
 
+    @pure
+    @derives
+    @llvm
+    def _data_address(task: Ptr[R], R: type) -> cobj:
+        %address = getelementptr {=R}, ptr %task, i32 0, i32 1
+        ret ptr %address
+
+    @pure
+    @derives
+    @llvm
+    def _load_data(address: cobj) -> T:
+        %value = load {=T}, ptr %address, align 1
+        ret {=T} %value
+
 @tuple
 class TaskReductionInput:
     reduce_shar: cobj
@@ -515,10 +529,11 @@ def _spawn_and_run_task(
         )
     )
     if static.len(shared) != 0:
-        shared_ptr = task[0].task.shareds
+        shared_ptr = Ptr[Task](task)[0].shareds
         str.memcpy(shared_ptr, __ptr__(shared).as_byte(), size_of_shareds)
     if static.len(priv) != 0:
-        priv_ptr = task.as_byte() + sizeof(Task)
+        # A naturally aligned private tuple need not immediately follow Task.
+        priv_ptr = TaskThunk._data_address(task)
         str.memcpy(priv_ptr, __ptr__(priv).as_byte(), size_of_privs)
 
     _task_run(loc_ref, gtid, task.as_byte())
@@ -531,11 +546,11 @@ def _task_loop_outline_template(gtid_ptr: Ptr[i32], btid_ptr: Ptr[i32], args):
         def _task_loop_body_stub(gtid: int, priv, shared):
             pass
 
-        task = Ptr[TaskWithPrivates[P]](data)[0]
-        priv = task.data
+        TaskThunk = TaskWithPrivates[P]
+        priv = TaskThunk._load_data(TaskThunk._data_address(Ptr[TaskThunk](data)))
         gtid64 = int(gtid)
         if static.len(S) != 0:
-            shared = Ptr[S](task.task.shareds)[0]
+            shared = Ptr[S](Ptr[Task](data)[0].shareds)[0]
             _task_loop_body_stub(gtid64, priv, shared)
         else:
             shared = ()

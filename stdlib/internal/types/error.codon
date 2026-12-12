@@ -98,18 +98,8 @@ class NameError(Exception):
         self.python_type = self.__class__._pytype
 
 def _errno() -> int:
-    import internal.static as static
-    if static.platform() == "darwin":
-        from C import __error() -> Ptr[i32]
-        return int(__error()[0])
-    elif static.platform() == "win32":
-        from C import _get_errno(Ptr[i32]) -> i32
-        code = i32(0)
-        _get_errno(__ptr__(code))
-        return int(code)
-    else:
-        from C import __errno_location() -> Ptr[i32]
-        return int(__errno_location()[0])
+    from C import seq_errno() -> i32
+    return int(seq_errno())
 
 class OSError(Exception):
     _pytype: ClassVar[cobj] = cobj()
@@ -128,36 +118,38 @@ class OSError(Exception):
                    filename: Optional[str] = None, winerror: Optional[int] = None,
                    filename2: Optional[str] = None) -> OSError:
         import internal.static as static
+        E = static.const.errno
         code = unwrap(errno) if errno is not None else 0
-        darwin = static.platform() == "darwin"
-        windows = static.platform() == "win32"
-        if code == 2:
+        if code == E.ENOENT:
             return FileNotFoundError(errno, strerror, filename, winerror, filename2)
-        if code == 17:
+        if code == E.EEXIST:
             return FileExistsError(errno, strerror, filename, winerror, filename2)
-        if code == 1 or code == 13:
+        if (code == E.EPERM or code == E.EACCES or
+                (hasattr(E, "ENOTCAPABLE") and code == E.ENOTCAPABLE)):
             return PermissionError(errno, strerror, filename, winerror, filename2)
-        if code == 20:
+        if code == E.ENOTDIR:
             return NotADirectoryError(errno, strerror, filename, winerror, filename2)
-        if code == 21:
+        if code == E.EISDIR:
             return IsADirectoryError(errno, strerror, filename, winerror, filename2)
-        if code == 3:
+        if code == E.ESRCH:
             return ProcessLookupError(errno, strerror, filename, winerror, filename2)
-        if code == 4:
+        if code == E.EINTR:
             return InterruptedError(errno, strerror, filename, winerror, filename2)
-        if code == 10:
+        if code == E.ECHILD:
             return ChildProcessError(errno, strerror, filename, winerror, filename2)
-        if code == 32 or (not windows and code == (58 if darwin else 108)):
+        if (code == E.EPIPE or
+                (hasattr(E, "ESHUTDOWN") and code == E.ESHUTDOWN)):
             return BrokenPipeError(errno, strerror, filename, winerror, filename2)
-        if code == (53 if darwin else 106 if windows else 103):
+        if code == E.ECONNABORTED:
             return ConnectionAbortedError(errno, strerror, filename, winerror, filename2)
-        if code == (61 if darwin else 107 if windows else 111):
+        if code == E.ECONNREFUSED:
             return ConnectionRefusedError(errno, strerror, filename, winerror, filename2)
-        if code == (54 if darwin else 108 if windows else 104):
+        if code == E.ECONNRESET:
             return ConnectionResetError(errno, strerror, filename, winerror, filename2)
-        if code == (60 if darwin else 138 if windows else 110):
+        if code == E.ETIMEDOUT:
             return TimeoutError(errno, strerror, filename, winerror, filename2)
-        if code == (35 if darwin else 11) or code == (37 if darwin else 103 if windows else 114) or code == (36 if darwin else 112 if windows else 115):
+        if (code == E.EAGAIN or code == E.EWOULDBLOCK or
+                code == E.EALREADY or code == E.EINPROGRESS):
             return BlockingIOError(errno, strerror, filename, winerror, filename2)
         result = OSError.__new__()
         result.__init__(errno, strerror, filename, winerror, filename2)

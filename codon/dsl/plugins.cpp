@@ -3,6 +3,7 @@
 #include "plugins.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <semver.hpp>
 #include <toml++/toml.h>
 
@@ -19,7 +20,22 @@ llvm::Expected<Plugin *> pluginError(const std::string &msg) {
 typedef std::unique_ptr<DSL> LoadFunc();
 } // namespace
 
+std::string PluginManager::resolvePath(const std::string &path) const {
+  std::filesystem::path root(path);
+  std::error_code ec;
+  if (!std::filesystem::exists(root / "plugin.toml", ec)) {
+    auto bin = ast::Filesystem::executable_path(argv0.c_str()).parent_path();
+    root = bin / "../lib/codon/plugins" / root;
+  }
+  auto canonical = std::filesystem::canonical(root, ec);
+  return (ec ? root : canonical).string();
+}
+
 llvm::Expected<Plugin *> PluginManager::load(const std::string &path) {
+  return loadFromDirectory(resolvePath(path));
+}
+
+llvm::Expected<Plugin *> PluginManager::loadFromDirectory(const std::string &root) {
 #if __APPLE__
   const std::string libExt = "dylib";
 #elif defined(_WIN32)
@@ -28,16 +44,8 @@ llvm::Expected<Plugin *> PluginManager::load(const std::string &path) {
   const std::string libExt = "so";
 #endif
 
-  const std::string config = "plugin.toml";
-
-  llvm::SmallString<128> tomlPath(path);
-  llvm::sys::path::append(tomlPath, config);
-  if (!llvm::sys::fs::exists(tomlPath)) {
-    // try default install path
-    std::string s = ast::Filesystem::executable_path(argv0.c_str()).string();
-    tomlPath = llvm::SmallString<128>(llvm::sys::path::parent_path(s));
-    llvm::sys::path::append(tomlPath, "../lib/codon/plugins", path, config);
-  }
+  llvm::SmallString<128> tomlPath(root);
+  llvm::sys::path::append(tomlPath, "plugin.toml");
 
   toml::parse_result tml;
   try {

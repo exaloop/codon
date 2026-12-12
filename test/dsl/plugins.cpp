@@ -3,6 +3,9 @@
 #include "codon/compiler/jit.h"
 #include "gtest/gtest.h"
 
+#include <filesystem>
+#include <fstream>
+
 namespace codon {
 namespace {
 
@@ -46,6 +49,7 @@ protected:
     auto error =
         llvm::sys::fs::createUniqueDirectory("codon-plugin-libraries", directory);
     ASSERT_FALSE(error) << error.message();
+    directory = std::filesystem::canonical(std::string(directory.str())).string();
     compilerStem = "compiler/" + llvm::sys::path::stem(TEST_PLUGIN_COMPILER).str();
     runtimeStem = "runtime/" + llvm::sys::path::stem(TEST_PLUGIN_RUNTIME).str();
     for (const auto &entry : {std::make_pair(TEST_PLUGIN_COMPILER, compilerStem),
@@ -283,6 +287,26 @@ TEST_F(PluginLibrariesTest, AcceptsSupportedVersionRanges) {
     auto result = manager.load(std::string(directory.str()));
     EXPECT_TRUE(bool(result)) << supported << llvm::toString(result.takeError());
   }
+}
+
+TEST_F(PluginLibrariesTest, ExplicitPluginAndImportRegisterPassesOnce) {
+  const std::filesystem::path root(std::string(directory.str()));
+  auto plugin = root / "identity";
+  auto module = plugin / "stdlib" / "identity";
+  std::filesystem::create_directories(module);
+  std::ofstream(plugin / "plugin.toml")
+      << "[about]\nname = \"identity\"\n[library]\ncodon = \"stdlib\"\n"
+         "cpp = \"../"
+      << compilerStem << "\"\n";
+  std::ofstream(module / "__init__.codon") << "pass\n";
+  auto program = root / "main.codon";
+  std::ofstream(program) << "import identity\n"
+                            "from C import codon_test_registrations() -> int\n"
+                            "print(codon_test_registrations())\n";
+  auto spelling = (plugin / ".").string();
+  EXPECT_EQ(execute({TEST_CODON, "run", "--plugin", spelling, "--plugin", spelling,
+                     program.string()}),
+            "1\n");
 }
 
 TEST_F(PluginLibrariesTest, RejectsUnsupportedVersionRanges) {

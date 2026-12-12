@@ -1,11 +1,27 @@
 import os
 from pathlib import Path
+import sysconfig
 
 if os.name == "nt":
     _dll_directory = os.add_dll_directory(str(Path(os.environ["CODON_DIR"]) / "lib" / "codon"))
 
+if sysconfig.get_config_var("Py_GIL_DISABLED"):
+    try:
+        import myext
+    except ImportError as error:
+        assert "free-threaded CPython is not supported" in str(error), error
+    else:
+        raise AssertionError("an incompatible extension was imported")
+    raise SystemExit(0)
+
 import myext as m
 import myext2 as m2
+
+out = ["original"]
+assert m.append_native(out) == ["original", "native"]
+assert out == ["original"]
+assert m.append_python(out) is out
+assert out == ["original", "python"]
 
 def test_native_exceptions():
     # Supplying None as CPython's fourth argument populates winerror on Windows.

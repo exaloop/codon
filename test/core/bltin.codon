@@ -867,6 +867,10 @@ def test_num_from_str():
 
     assert float('0') == 0
     assert float('3.14') == 3.14
+    assert float('+Infinity') == math.inf and float('-INF') == -math.inf
+    assert math.isnan(float('-NaN')) and math.copysign(1., float('-NaN')) == -1.
+    assert math.isnan(float('+nan')) and math.copysign(1., float('+nan')) == 1.
+    assert float('iNfInItY') == math.inf
     assert float('3\n') == 3
     assert float('\r\t\n -4.2\r\t\n ') == -4.2
     assert math.isnan(float(' nan '))

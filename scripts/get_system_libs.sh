@@ -3,14 +3,14 @@ set -e
 
 check_exists() {
   local file="$1"
-  if [ ! -e "$file" ]; then
-    echo "Error: File '$file' does not exist." >&2
+  if [ ! -f "$file" ]; then
+    echo "Error: Expected a library file at '$file'." >&2
     exit 1
   fi
 }
 
 UNAME="$(uname -s)"
-if [ "$UNAME" = "Linux" ]; then
+if [ "$UNAME" = "Linux" ] || [ "$UNAME" = "FreeBSD" ]; then
   LIBGFORTRAN_BASE="libgfortran.so.5"
   LIBQUADMATH_BASE="libquadmath.so.0"
   LIBGCC_BASE="libgcc_s.so.1"
@@ -19,8 +19,8 @@ elif [ "$UNAME" = "Darwin" ]; then
   LIBQUADMATH_BASE="libquadmath.0.dylib"
   LIBGCC_BASE="libgcc_s.1.1.dylib"
 else
-  echo "WARNING: Could not autodetect platform type ('uname -s' = $UNAME); assuming Linux" >&2
-  UNAME="Linux"
+  echo "Error: Unsupported platform '$UNAME'." >&2
+  exit 1
 fi
 
 LIBR_DIR=$1
@@ -60,7 +60,7 @@ if [ "$UNAME" = "Darwin" ]; then
     install_name_tool -id "@rpath/${LIBQUADMATH_BASE}" "${LIBQUADMATH}"
     codesign -f -s - "${LIBQUADMATH}"
   fi
-else
+elif [ "$UNAME" = "Linux" ]; then
   patchelf --set-rpath '$ORIGIN' "${LIBGFORTRAN}" || true
   patchelf --set-rpath '$ORIGIN' "${LIBGCC}" || true
   if [ "$HAS_LIBQUADMATH" -eq 1 ]; then

@@ -23,8 +23,8 @@ chooses Python's platform-specific extension filename.
 :::warning
 
 
-It is recommended to use the `pyext` build mode with Python versions 3.9
-and up.
+Use a regular CPython build (3.9 or later recommended). Codon extension
+objects do not support the free-threaded CPython ABI, even with its GIL enabled.
 
 
 :::
@@ -44,6 +44,12 @@ callable from Python.
 
 Function arguments that are not explicitly typed will be treated as generic
 Python objects, and operated on through the CPython API.
+
+Typed containers are converted to native Codon containers, not borrowed from
+Python. For example, appending to an `out: list[str]` parameter does **not**
+change the caller's list. To update that list in place, leave `out` unannotated;
+alternatively, return the native result. Give typed containers concrete element
+types, e.g. `rows: list[dict[str, str]]` rather than `rows: list[dict]`.
 
 Function overloads are also possible in Codon:
 
@@ -119,10 +125,14 @@ Codon's `pyext` build mode can be used with `setuptools`. Here is an example `se
 # setup.py
 import os
 import sys
+import sysconfig
 import shutil
 from pathlib import Path
 from setuptools import setup, Extension
 from setuptools.command.build_ext import build_ext
+
+if sysconfig.get_config_var('Py_GIL_DISABLED'):
+    sys.exit('Codon extensions do not support free-threaded CPython.')
 
 # Find Codon
 codon_path = os.environ.get('CODON_DIR')

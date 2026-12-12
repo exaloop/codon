@@ -679,7 +679,14 @@ def test_filesystem():
             assert written == 1
         finally:
             os.close(opened)
-        assert path.getsize(opened_path) == 4
+        with open(opened_path, "rb") as appended:
+            assert appended.read() == b"abcd"
+        missing_path = path.join(root, "missing-file")
+        try:
+            open(missing_path, "rb")
+            assert False
+        except FileNotFoundError as error:
+            assert error.errno == 2 and error.filename == missing_path
         opened = os.open(opened_path, os.O_TRUNC | os.O_WRONLY)
         os.close(opened)
         assert path.getsize(opened_path) == 0

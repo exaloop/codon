@@ -59,12 +59,21 @@ jobs:
           sh .github/ci/build-image.sh "${{ matrix.arch }}"
           docker run --rm -v "$PWD:/github/workspace" local /github/workspace ${{ matrix.arch }} no
 
+      - &install-macos-llvm
+        name: Install LLVM (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          archive="$RUNNER_TEMP/llvm-codon.tar.bz2"
+          trap 'rm -f "$archive"' EXIT
+          curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
+            "https://github.com/exaloop/llvm-project/releases/download/codon/llvm-codon-darwin-$(uname -m).tar.bz2"
+          sudo mkdir -p /opt/llvm-codon
+          sudo chown -R "$(whoami)" /opt/llvm-codon
+          tar jxf "$archive" -C /opt
+
       - name: Build (macOS)
         if: startsWith(matrix.os, 'macos')
         run: |
-          sudo mkdir -p /opt/llvm-codon
-          sudo chown -R "$(whoami)" /opt/llvm-codon
-          curl -L https://github.com/exaloop/llvm-project/releases/download/codon-20.1.7/llvm-codon-20.1.7-${{ matrix.arch }}.tar.bz2 | tar jxf - -C /opt
           brew install gcc
           bash .github/ci/entrypoint.sh ${{ github.workspace }} ${{ matrix.arch }} no
 
@@ -139,13 +148,12 @@ jobs:
           docker run --rm -v "$PWD:/github/workspace" local /github/workspace ${{ matrix.platform.arch }} shard ${{ matrix.shard }} 4 \
             2>&1 | tee test-results/${{ matrix.platform.arch }}/shard-${{ matrix.shard }}.log
 
+      - *install-macos-llvm
+
       - name: Test (macOS)
         if: startsWith(matrix.platform.os, 'macos')
         run: |
           set -o pipefail
-          sudo mkdir -p /opt/llvm-codon
-          sudo chown -R "$(whoami)" /opt/llvm-codon
-          curl -L https://github.com/exaloop/llvm-project/releases/download/codon-20.1.7/llvm-codon-20.1.7-${{ matrix.platform.arch }}.tar.bz2 | tar jxf - -C /opt
           brew install gcc
           bash .github/ci/entrypoint.sh ${{ github.workspace }} ${{ matrix.platform.arch }} shard ${{ matrix.shard }} 4 \
             2>&1 | tee test-results/${{ matrix.platform.arch }}/shard-${{ matrix.shard }}.log
@@ -228,7 +236,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2022
             arch: windows-x86_64
             msvc_arch: amd64
             python_arch: x64
@@ -258,6 +266,14 @@ jobs:
         with:
           arch: ${{ matrix.msvc_arch }}
 
+      - name: Set up build compiler
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: '22.1.8'
+          force-url: https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe
+          directory: C:/opt/clang
+          env: 'true'
+
       - name: Install build and test dependencies
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -277,15 +293,14 @@ jobs:
       - name: Build Codon
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          clang --version
+          C:/opt/clang/bin/clang.exe --version
           cmake -S . -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DLLVM_DIR=C:/opt/llvm-codon/lib/cmake/llvm `
-            -DCMAKE_C_COMPILER=C:/opt/llvm-codon/bin/clang.exe `
-            -DCMAKE_CXX_COMPILER=C:/opt/llvm-codon/bin/clang++.exe `
+            -DCMAKE_C_COMPILER=C:/opt/clang/bin/clang.exe `
+            -DCMAKE_CXX_COMPILER=C:/opt/clang/bin/clang++.exe `
             -DCMAKE_C_COMPILER_TARGET=${{ matrix.target }} `
-            -DCMAKE_CXX_COMPILER_TARGET=${{ matrix.target }} `
-            -DCODON_GPU=OFF
+            -DCMAKE_CXX_COMPILER_TARGET=${{ matrix.target }}
           cmake --build build --config Release --parallel 2
           cmake --install build --prefix codon-deploy
 
@@ -328,7 +343,7 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
         platform:
-          - os: windows-latest
+          - os: windows-2022
             arch: windows-x86_64
             msvc_arch: amd64
             python_arch: x64
@@ -355,6 +370,14 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.platform.msvc_arch }}
+
+      - name: Set up build compiler
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: '22.1.8'
+          force-url: https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe
+          directory: C:/opt/clang
+          env: 'true'
 
       - name: Install test dependencies
         run: |
@@ -445,7 +468,7 @@ jobs:
           python-version: '3.11'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm

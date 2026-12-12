@@ -27,6 +27,14 @@ def f4(x: str):
 def f5():
     pass
 
+def append_native(out: list[str]):
+    out.append("native")
+    return out
+
+def append_python(out):
+    out.append("python")
+    return out
+
 def raise_native_error(kind: int):
     if kind == 0:
         raise OSError(2, "missing", "source", None, "target")

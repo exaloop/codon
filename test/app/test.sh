@@ -7,8 +7,10 @@ case "$(uname -s)" in
   MINGW*|MSYS*) windows=1 ;;
 esac
 exe_suffix=""
+python=python3
 if [ "$windows" -eq 1 ]; then
   exe_suffix=".exe"
+  python=python
 fi
 export codon="$arg/codon$exe_suffix"
 
@@ -16,12 +18,59 @@ export codon="$arg/codon$exe_suffix"
 [ "$($codon run "$testdir/argv.codon" aa bb cc)" == "aa,bb,cc" ] || exit 1
 
 # build test
-"$codon" build -release -o "$arg/test_binary$exe_suffix" "$testdir/build.codon" || exit 2
+trace="$arg/test_binary$exe_suffix.trace.json"
+rm -f "$trace" || exit 2
+"$codon" build -release -compile-trace -o "$arg/test_binary$exe_suffix" "$testdir/build.codon" || exit 2
 [ "$("$arg/test_binary$exe_suffix")" == "hello" ] || exit 2
+"$python" - "$trace" <<'PY' || exit 2
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    spans = {e["name"] for e in json.load(f)["traceEvents"] if e["ph"] == "X"}
+assert {"Codon Parse File", "Codon LLVM"} <= spans, spans
+PY
+
+if "$codon" build --pyext --global-ctor=yes --module=hello -o "$arg/test_pyext_ctor.o" - \
+    <<< 'print("hello")' 2> "$arg/pyext_ctor_stderr"; then
+  echo "Expected --pyext --global-ctor=yes to fail, but the build succeeded" >&2
+  exit 2
+fi
+if ! grep -q -- '--global-ctor=yes is incompatible with --pyext' "$arg/pyext_ctor_stderr"; then
+  echo "Missing diagnostic for --pyext --global-ctor=yes; compiler stderr:" >&2
+  cat "$arg/pyext_ctor_stderr" >&2
+  exit 2
+fi
+
+# The short release pipeline must still lower generators and use release semantics.
+quick_result=$("$codon" run -release-quick - <<'EOF'
+def squares(n: int):
+    for i in range(n):
+        yield i * i
+print(__debug__, sum(squares(6)))
+EOF
+) || exit 2
+[ "$quick_result" == "0 55" ] || exit 2
 
 if [ "$windows" -eq 0 ]; then
+  # A serial program with an explicit marker count should not need an OpenMP region.
+  GC_MARKERS=2 "$codon" run - <<'EOF' || exit 2
+from C import GC_get_parallel() -> i32
+from C import GC_start_mark_threads()
+before = GC_get_parallel()
+GC_start_mark_threads()
+assert GC_get_parallel() == before
+EOF
   "$codon" build -release -linker-flags=--pie -o "$arg/test_pie" "$testdir/build.codon" || exit 2
   [[ "$("$arg/test_pie")" == "hello" ]] || exit 2
+fi
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # matmul calls Accelerate's ILP64 BLAS directly from the generated object.
+  "$codon" build -release -o "$arg/test_matmul" - <<'EOF' || exit 2
+import numpy as np
+a = np.array([[1., 2.], [3., 4.]])
+assert (a @ a)[1, 0] == 15.
+EOF
+  "$arg/test_matmul" || exit 2
 fi
 
 if [[ "$(uname -s)" == "Linux" ]]; then

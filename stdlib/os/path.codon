@@ -31,19 +31,24 @@ def lexists(path: str) -> bool:
     fields, error = _stat_status(path, False)
     return not error
 
+_S_IFMT: Literal[int] = static.const.stat.S_IFMT
+_S_IFREG: Literal[int] = static.const.stat.S_IFREG
+_S_IFDIR: Literal[int] = static.const.stat.S_IFDIR
+_S_IFLNK: Literal[int] = static.const.stat.S_IFLNK if hasattr(static.const.stat, "S_IFLNK") else 0o120000
+
 def _mode(path: str, follow: bool) -> int:
     from os import _stat_status
     fields, error = _stat_status(path, follow)
-    return 0 if error else fields[0] & 0o170000
+    return 0 if error else fields[0] & _S_IFMT
 
 def isfile(path: str) -> bool:
-    return _mode(path, True) == 0o100000
+    return _mode(path, True) == _S_IFREG
 
 def isdir(path: str) -> bool:
-    return _mode(path, True) == 0o040000
+    return _mode(path, True) == _S_IFDIR
 
 def islink(path: str) -> bool:
-    return _mode(path, False) == 0o120000
+    return _mode(path, False) == _S_IFLNK
 
 def samefile(path1: str, path2: str) -> bool:
     from os import stat
@@ -131,7 +136,7 @@ def realpath(path: str, *, strict: bool = False) -> str:
                 error.raise_error("realpath", candidate)
             resolved.append(part)
             continue
-        if fields[0] & 0o170000 != 0o120000 or candidate in active:
+        if fields[0] & _S_IFMT != _S_IFLNK or candidate in active:
             resolved.append(part)
             continue
         target, error = _readlink_status(candidate)

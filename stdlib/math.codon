@@ -1,16 +1,7 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 import internal.static as static
-
-@pure
-@llvm
-def _inf() -> float:
-    ret double 0x7FF0000000000000
-
-@pure
-@llvm
-def _nan() -> float:
-    ret double 0x7FF8000000000000
+from internal.types.float import _inf, _nan
 
 e = 2.7182818284590452354
 pi = 3.14159265358979323846

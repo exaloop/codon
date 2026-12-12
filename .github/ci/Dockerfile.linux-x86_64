@@ -12,7 +12,7 @@ RUN yum -y update && \
     yum -y install https://dl.fedoraproject.org/pub/archive/epel/7/x86_64/Packages/n/ninja-build-1.10.2-3.el7.x86_64.rpm && \
     git clone https://github.com/pyenv/pyenv.git ~/.pyenv && \
     CPPFLAGS="-I/usr/include/openssl11" LDFLAGS="-L/usr/lib64/openssl11 -lssl -lcrypto" ~/.pyenv/bin/pyenv install -s 3.11 && \
-    curl -L https://github.com/exaloop/llvm-project/releases/download/codon-20.1.7/llvm-codon-20.1.7-linux-x86_64.tar.bz2 | tar jxf - -C /opt && \
+    curl -fL https://github.com/exaloop/llvm-project/releases/download/codon/llvm-codon-linux-x86_64.tar.bz2 | tar jxf - -C /opt && \
     echo -ne "[safe]\ndirectory = *" > /root/.gitconfig && \
     echo "--gcc-install-dir=/opt/rh/gcc-toolset-14/root/usr/lib/gcc/x86_64-redhat-linux/14" > /opt/llvm-codon/bin/clang.cfg && \
     echo "--gcc-install-dir=/opt/rh/gcc-toolset-14/root/usr/lib/gcc/x86_64-redhat-linux/14" > /opt/llvm-codon/bin/clang++.cfg

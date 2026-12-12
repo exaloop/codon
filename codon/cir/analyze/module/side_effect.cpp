@@ -148,7 +148,9 @@ struct SideEfectAnalyzer : public util::ConstVisitor {
   void visit(const BodiedFunc *v) override {
     bool force;
     auto s = getFunctionStatusFromAttributes(v, &force);
-    set(v, s, s); // avoid infinite recursion
+    // A recursive call must see the provisional status, but the caller
+    // should accumulate only the status inferred for the completed callee.
+    set(v, s);
     auto oldFuncStatus = funcStatus;
     funcStatus = Status::PURE;
     funcStack.push_back(v);

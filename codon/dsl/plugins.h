@@ -55,6 +55,10 @@ public:
   /// @return plugin pointer if successful, plugin error otherwise
   llvm::Expected<Plugin *> load(const std::string &path);
 
+  /// Resolve an explicit directory or installed plugin name to its canonical root.
+  std::string resolvePath(const std::string &path) const;
+  llvm::Expected<Plugin *> loadFromDirectory(const std::string &root);
+
   llvm::Error loadRuntimeLibraries() const;
 };
 

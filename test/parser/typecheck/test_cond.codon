@@ -38,6 +38,15 @@ print('nullable expressions ok')  #: nullable expressions ok
 #%% range_err,barebones
 1 ... 3 #! unexpected range expression
 
+#%% bound_isinstance_narrowing
+def shout(value: Any):
+    if value._isinstance(str):
+        return value.upper()
+    return "not a string"
+
+assert shout(Any("hi")) == "HI"
+assert shout(Any(42)) == "not a string"
+
 #%% match
 def foo(x):
     match x:
