@@ -138,7 +138,12 @@ class Owner:
             return Owner.Mode(value)
         def label(self):
             return self.name.lower()
+    mode: Mode
+    def __init__(self, mode: Mode = Mode.READ):
+        self.mode = mode
 assert Owner.Mode.parse("r") is Owner.Mode.READ
+assert Owner().mode is Owner.Mode.READ
+assert Owner(Owner.Mode.WRITE).mode is Owner.Mode.WRITE
 assert Owner.Mode(value="w") is Owner.Mode.WRITE
 assert Owner.Mode.WRITE.label() == "write"
 assert Owner.Mode.READ.value == "r"

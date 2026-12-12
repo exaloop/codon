@@ -2608,12 +2608,12 @@ def dump(
     formatted_exprs: dict[tuple[int, int], tuple[str, bool]] = {}
     formatted_types: dict[int, str] = {}
 
-    def _format(node, level=0):
+    def _format(node, level=0) -> tuple[str, bool]:
         if node is None:
             return "", True
         if not isinstance(node, Expr):
             return _format_node(node, level)
-        key = id(node)
+        key = id(cast(Expr, node))  # cast to Expr to avoid Any id; TODO: Any uses underlying id?
         if key in active:
             return "", True
         cache_key = (key, level if indent else 0)
@@ -2672,12 +2672,12 @@ def dump(
                 return f"attrs=({fs[0]})", fs[1]
         return "", True
 
-    def _format_node(node, level=0):
+    def _format_node(node, level=0) -> tuple[str, bool]:
         if indent:
             level += 1
 
         if isinstance(node, Type):
-            key = id(node)
+            key = id(cast(Type, node))
             if key not in formatted_types:
                 formatted_types[key] = node.to_string(mode=2)
             return formatted_types[key], True

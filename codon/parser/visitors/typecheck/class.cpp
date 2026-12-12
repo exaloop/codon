@@ -561,6 +561,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
   auto &cls = ctx->cache->classes[canonicalName];
 
   std::vector<Stmt *> clsStmts; // Will be filled later!
+  std::vector<Stmt *> nestedInit;
   std::vector<Stmt *> varStmts; // Will be filled later!
   std::vector<Stmt *> fnStmts;  // Will be filled later!
   std::vector<Stmt *> enumInit;
@@ -637,7 +638,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
 
     // A ClassStmt will be separated into class variable assignments, method-free
     // ClassStmts (that include nested classes) and method FunctionStmts
-    transformNestedClasses(stmt, clsStmts, varStmts, fnStmts);
+    transformNestedClasses(stmt, clsStmts, nestedInit, fnStmts);
 
     // Collect class fields
     for (auto &a : argsToParse) {
@@ -838,6 +839,10 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     }
   }
 
+  // Method defaults are evaluated at class definition time. For example,
+  // `def f(self, mode: Mode = Mode.Read)` must see the nested enum's singleton.
+  for (auto *s : nestedInit)
+    clsStmts.push_back(transform(s));
   clsStmts.insert(clsStmts.end(), fnStmts.begin(), fnStmts.end());
   for (auto &a : varStmts) {
     // Transform class variables here to allow self-references

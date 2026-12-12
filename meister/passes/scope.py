@@ -636,10 +636,10 @@ class ScopingVisitor(ast.NodeVisitor):
                     break
         elif (
             last_good.binding is not None
-            and (attr := last_good.binding.get(ast.Attr.Bindings, Bindings)) is not None
-            and name in attr.bindings
+            and (a := last_good.binding.get(ast.Attr.Bindings, Bindings)) is not None
+            and name in a.bindings
         ):
-            has_used_var = attr.bindings[name].count > 0
+            has_used_var = a.bindings[name].count > 0
         for idx, item in enumerate(values):
             if idx == last_good_idx:
                 break
@@ -652,12 +652,12 @@ class ScopingVisitor(ast.NodeVisitor):
         if (
             not has_used_var
             and last_good.binding
-            and (attr := last_good.binding.get(ast.Attr.Bindings, Bindings)) is not None
+            and (a := last_good.binding.get(ast.Attr.Bindings, Bindings)) is not None
         ):
             # Make sure to prepend a binding declaration: `var` and `var__used__ = False`
             # to the dominating scope.
             # Remove all bindings after the dominant binding.
-            attr.bindings[name] = Bindings.Binding(name)
+            a.bindings[name] = Bindings.Binding(name)
         return last_good
 
     def process_child_captures(self):
