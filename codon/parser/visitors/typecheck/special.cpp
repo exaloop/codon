@@ -1259,10 +1259,18 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
       incomplete.contains(typ->name.str()))
     return nullptr;
 
+  // Support isinstance(obj, LiteralTuple)
+  if (targetClass->is(StdlibTypes::LiteralTuple) && !typ->is(StdlibTypes::Any))
+    return transform(N<BoolExpr>(typ->literalTuple));
+
   // Check type match
   if (targetClass->name == typ->name) {
     types::Type::Unification us;
-    auto s = typ->unify(targetType, &us);
+    // Let LiteralTuple typecheck with isinstance(obj, Tuple[...])
+    auto storage = typ->literalTuple && !targetClass->literalTuple
+                       ? getTupleStorageType(typ)
+                       : nullptr;
+    auto s = (storage ? storage.get() : typ)->unify(targetType, &us);
     us.undo();
     if (s >= 0)
       return transform(N<BoolExpr>(true));

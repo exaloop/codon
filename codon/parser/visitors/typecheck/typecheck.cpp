@@ -635,7 +635,8 @@ int TypecheckVisitor::canCall(FuncType *fn, const std::vector<CallArg> &args,
                         values.push_back((*tuple)[i]);
                       }
                   }
-                  auto ann = param.getType()
+                  const bool literalTuple = si == star && isLiteralTupleParam(param);
+                  auto ann = param.getType() && !literalTuple
                                  ? extractType(transform(clone(param.getType())))
                                  : nullptr;
                   std::vector<TypePtr> literalTypes;
@@ -656,7 +657,9 @@ int TypecheckVisitor::canCall(FuncType *fn, const std::vector<CallArg> &args,
                       wrapped.push_back(converted);
                     }
                   }
-                  actual = instantiateType(generateTuple(values.size()), values);
+                  actual = literalTuple
+                               ? makeLiteralTupleType(values)
+                               : instantiateType(generateTuple(values.size()), values);
                   if (si == kwstar) {
                     auto id = std::make_shared<IntStaticType>(ctx->cache,
                                                               generateKwId(names));
@@ -880,6 +883,17 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
 
   TypePtr type = nullptr;
   std::function<Expr *(Expr *)> fn = nullptr;
+
+  // An ordinary tuple parameter can forget compile-time literals. Never
+  // promote an ordinary tuple to a type that promises particular values.
+  if (exprClass && exprClass->literalTuple && expectedClass &&
+      !expectedClass->literalTuple &&
+      (expectedClass->is(StdlibTypes::Tuple) || expectedClass->is(StdlibTypes::NTuple))) {
+    type = getTupleStorageType(exprClass);
+    return {true, type, [this, type](Expr *expr) {
+              return castTupleRepresentation(expr, type.get());
+            }};
+  }
 
   // Case: types are wrapped in TypeWrap when type is not expected
   if (callee && exprType->is(StdlibTypes::Type)) {
@@ -1266,6 +1280,48 @@ TypecheckVisitor::unpackTupleTypes(const Expr *expr) {
   return ret;
 }
 
+bool TypecheckVisitor::isLiteralTupleParam(const Param &parameter) const {
+  auto *annotation = parameter.getType();
+  if (!annotation || !annotation->getType() ||
+      parameter.getNameWithStars().first != 1)
+    return false;
+  return extractType(annotation)->is(StdlibTypes::LiteralTuple);
+}
+
+TypePtr TypecheckVisitor::makeLiteralTupleType(const std::vector<Type *> &elements,
+                                               ClassType *storage) {
+  auto inferred =
+      storage ? nullptr : instantiateType(generateTuple(elements.size()), elements);
+  auto pack = std::make_shared<ClassType>(storage ? storage : inferred->getClass());
+  pack->literalTuple = true;
+  for (size_t i = 0; i < elements.size(); ++i) {
+    if (auto *literal = elements[i]->getStatic()) {
+      pack->generics[i].type = literal->shared_from_this();
+      pack->generics[i].staticKind = literal->getStaticKind();
+    }
+  }
+  return pack;
+}
+
+TypePtr TypecheckVisitor::getTupleStorageType(ClassType *tuple) const {
+  auto storage = std::make_shared<ClassType>(tuple);
+  storage->literalTuple = false;
+  for (auto &element : storage->generics) {
+    element.type = getUnderlyingStaticType(element.getType())->shared_from_this();
+    element.staticKind = LiteralKind::Runtime;
+  }
+  return storage;
+}
+
+Expr *TypecheckVisitor::castTupleRepresentation(Expr *value, Type *target) {
+  auto *annotation = N<IdExpr>(target->realizedName());
+  annotation->setType(instantiateTypeVar(target));
+  annotation->setDone();
+  return N<CallExpr>(
+      N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_force_value_cast")), value,
+      annotation);
+}
+
 std::vector<TypecheckVisitor::RecordField>
 TypecheckVisitor::getRecordFields(types::ClassType *type) const {
   std::vector<RecordField> fields;
@@ -1325,8 +1381,12 @@ TypecheckVisitor::getClassFieldTypes(types::ClassType *cls) {
 types::TypePtr
 TypecheckVisitor::instantiateClassField(const Cache::Class::ClassField &field,
                                         types::ClassType *cls) {
-  if (field.type)
-    return instantiateType(field.getType(), cls);
+  if (field.type) {
+    auto type = instantiateType(field.getType(), cls);
+    if (cls->literalTuple)
+      return getUnderlyingStaticType(type.get())->shared_from_this();
+    return type;
+  }
   // Auto-deduced fields
   if (cls->canRealize())
     if (auto *r = in(getClass(cls)->realizations, cls->ClassType::realizedName()))
@@ -1473,7 +1533,7 @@ bool TypecheckVisitor::isHeterogenous(types::Type *type) {
   if (!type->getClass() || !type->getClass()->isRecord())
     return false;
   std::vector<TypePtr> fs;
-  if (type->is(StdlibTypes::Tuple)) {
+  if (type->is(StdlibTypes::Tuple) && !type->getClass()->literalTuple) {
     for (auto &g : type->getClass()->generics)
       fs.push_back(g.getType()->shared_from_this());
   } else {
@@ -1673,6 +1733,8 @@ types::TypePtr TypecheckVisitor::getSelfType(types::Type *t) const {
     // TODO: why?!
     if (receiver->getFunc())
       return std::make_shared<ClassType>(receiver);
+    if (receiver->literalTuple)
+      return getTupleStorageType(receiver);
     return receiver->shared_from_this();
   }
   return nullptr;

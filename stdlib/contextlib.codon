@@ -34,7 +34,7 @@ def contextmanager(func, /):
 
     The generator resumes for cleanup on both normal and exceptional exits.
     """
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: LiteralTuple, **kwargs):
         return _GeneratorContextManager(func(*args, **kwargs))
 
     return wrapper

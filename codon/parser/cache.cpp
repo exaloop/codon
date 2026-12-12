@@ -367,6 +367,7 @@ const std::string Int = ".Int";
 const std::string Int64 = ".Int[64]";
 const std::string List = getMangledClass("std.internal.types.collections.list", "List");
 const std::string FixedDict = ".FixedDict";
+const std::string LiteralTuple = ".LiteralTuple";
 const std::string NDArray = getMangledClass("std.numpy.ndarray", "ndarray");
 const std::string NoneType = ".NoneType";
 const std::string Object = ".object";

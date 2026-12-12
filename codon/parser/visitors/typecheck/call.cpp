@@ -115,6 +115,16 @@ void TypecheckVisitor::visit(CallExpr *expr) {
   if (!withClassGenerics(
           calleeFn.get(), [&]() { return transformCallArgs(expr, part); }, true, true))
     return;
+  // Calls emitted directly by operator lowering have not bound Self yet.
+  // Like method lookup, bind the built-in Tuple methods to the runtime tuple.
+  if (!expr->empty() && startswith(calleeFn->getFuncName(), StdlibTypes::Tuple + ".") &&
+      !calleeFn->ast->empty() &&
+      getUnmangledName(calleeFn->ast->front().getName()) == "self") {
+    auto &receiver = expr->front().value;
+    if (auto *tuple = receiver->getClassType(); tuple && tuple->literalTuple)
+      receiver = transform(
+          castTupleRepresentation(receiver, getTupleStorageType(tuple).get()));
+  }
   // Early dispatch modifier
   if (isDispatch(calleeFn.get())) {
     if (startswith(calleeFn->getFuncName(), StdlibTypes::Tuple + ".__new__")) {
@@ -326,20 +336,27 @@ bool TypecheckVisitor::transformCallArgs(CallExpr *expr, PartialCallData &part) 
       if (!typ->isRecord())
         E(Error::CALL_BAD_UNPACK, (*expr)[ai], typ->prettyString());
       auto fields = getClassFields(typ);
-      if (fields.empty() && hasSideEffect(star->getExpr()))
-        emptyExpansions.emplace_back(ai, star->getExpr());
-
       Expr *head = star->getExpr(), *lead = nullptr;
       if (hasSideEffect(head)) {
-        auto var = getTemporaryVar("star");
-        lead = N<AssignExpr>(N<IdExpr>(var), head);
-        head = N<IdExpr>(var);
+        // Keep the evaluation even if there are no runtime fields to read.
+        if (fields.empty() ||
+            (typ->literalTuple && std::ranges::all_of(typ->generics, [](const auto &g) {
+               return g.getType()->getStatic();
+             }))) {
+          emptyExpansions.emplace_back(ai, head);
+        } else {
+          auto var = getTemporaryVar("star");
+          lead = N<AssignExpr>(N<IdExpr>(var), head);
+          head = N<IdExpr>(var);
+        }
       }
       for (size_t i = 0; i < fields.size(); i++, ai++) {
-        expr->items.insert(
-            expr->items.begin() + ai,
-            CallArg{"", transform(N<DotExpr>(clone(lead && i == 0 ? lead : head),
-                                             fields[i].name))});
+        auto *literal = typ->literalTuple ? (*typ)[i]->getStatic() : nullptr;
+        auto *value = literal ? literal->getStaticExpr()
+                              : N<DotExpr>(clone(lead ? lead : head), fields[i].name);
+        if (!literal)
+          lead = nullptr;
+        expr->items.insert(expr->items.begin() + ai, CallArg{"", transform(value)});
       }
       expr->items.erase(expr->items.begin() + ai);
     } else if (const auto kwstar = cast<KeywordStarExpr>((*expr)[ai].getExpr())) {
@@ -624,6 +641,7 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
   std::vector<CallArg> args;    // stores ordered and processed arguments
   std::vector<Expr *> typeArgs; // stores type and static arguments (e.g., `T: type`)
   int64_t starIdx = -1;         // for *args
+  bool literalTuple = false;
   std::vector<Expr *> starArgs;
   int64_t kwStarIdx = -1; // for **kwargs
   std::vector<std::string> kwStarNames;
@@ -715,6 +733,7 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
                          (*expr)[slots[si][0]].getExpr()->hasAttribute(
                              Attr::ExprStarArgument))) {
               // Case: *args. Build the tuple that holds them all
+              literalTuple = isLiteralTupleParam((*calleeFn->ast)[si]);
               if (!part.known.empty()) {
                 starArgs.push_back(N<StarExpr>(getPartialArg(-1)));
               }
@@ -924,10 +943,45 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
 
   // Handle *args
   if (starIdx != -1) {
-    Expr *se = N<TupleExpr>(starArgs);
-    se->setAttribute(Attr::ExprStarArgument);
-    if (!match(expr->getExpr(), M<IdExpr>("hasattr")))
+    Expr *se;
+    if (literalTuple) {
+      // Expand any saved partial pack before an ordinary tuple constructor erases
+      // the static types. The saved pack is always the first input.
+      PartialCallData expansion;
+      auto *packed = N<CallExpr>(N<IdExpr>(StdlibTypes::Tuple), starArgs);
+      if (!transformCallArgs(packed, expansion))
+        return expr;
+      std::vector<Expr *> values;
+      std::vector<Type *> types;
+      std::vector<TypePtr> originalTypes;
+      for (const auto &argument : *packed) {
+        auto *value = argument.getExpr();
+        auto *type = value->getType();
+        if (!type || (type->getStaticKind() && !type->getStatic()))
+          return expr;
+        values.push_back(value);
+        types.push_back(type);
+        originalTypes.push_back(type->shared_from_this());
+      }
+      auto *tuple = transform(N<TupleExpr>(values));
+      if (!tuple->getClassType())
+        return expr;
+      auto packType = makeLiteralTupleType(types, tuple->getClassType());
+      se = castTupleRepresentation(tuple, packType.get());
+      if (!expansion.emptyExpansions.empty()) {
+        std::vector<Stmt *> preamble;
+        for (auto &[_, value] : expansion.emptyExpansions)
+          preamble.push_back(N<ExprStmt>(value));
+        se = N<StmtExpr>(preamble, se);
+      }
       se = transform(se);
+      se->setAttribute(Attr::ExprStarArgument);
+    } else {
+      se = N<TupleExpr>(starArgs);
+      se->setAttribute(Attr::ExprStarArgument);
+      if (!match(expr->getExpr(), M<IdExpr>("hasattr")))
+        se = transform(se);
+    }
     if (partial) {
       part.args = se;
       args[starIdx].value = transform(N<EllipsisExpr>(EllipsisExpr::PARTIAL));
@@ -1031,7 +1085,9 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
           if (startswith((*calleeFn->ast)[i].getName(), "*") &&
               (*calleeFn->ast)[i].getType()) {
             // Special case: `*args: type` and `**kwargs: type`
-            if (auto callExpr = cast<CallExpr>(args[si].getExpr())) {
+            // Ignore for LiteralTuple
+            if (auto callExpr = cast<CallExpr>(args[si].getExpr());
+                callExpr && !isLiteralTupleParam((*calleeFn->ast)[i])) {
               auto typ = extractType(transform(clone((*calleeFn->ast)[i].getType())));
               if (startswith((*calleeFn->ast)[i].getName(), "**"))
                 callExpr = cast<CallExpr>(callExpr->front().getExpr());

@@ -284,6 +284,11 @@ private:
     std::string name;
     std::vector<std::string> path;
   };
+  bool isLiteralTupleParam(const Param &parameter) const;
+  types::TypePtr makeLiteralTupleType(const std::vector<types::Type *> &elements,
+                                      types::ClassType *storage = nullptr);
+  types::TypePtr getTupleStorageType(types::ClassType *tuple) const;
+  Expr *castTupleRepresentation(Expr *value, types::Type *target);
   std::vector<RecordField> getRecordFields(types::ClassType *) const;
   Expr *getRecordField(Expr *, const RecordField &);
   std::vector<std::pair<std::string, Expr *>> extractRecord(Expr *);

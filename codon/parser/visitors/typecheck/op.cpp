@@ -990,7 +990,12 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
     return transform(
         N<CallExpr>(N<DotExpr>(expr->getRhs(), "__is_optional__"), expr->getLhs()));
   }
-  if (lc->realizedName() != rc->realizedName()) {
+  auto tupleName = [&](Type *type) {
+    auto *cls = type->getClass();
+    return cls->literalTuple ? getTupleStorageType(cls)->realizedName()
+                             : type->realizedName();
+  };
+  if (tupleName(lc) != tupleName(rc)) {
     // tuple names do not match: `return False`
     return transform(wrapSide(N<BoolExpr>(false)));
   }
@@ -1193,6 +1198,14 @@ TypecheckVisitor::transformStaticTupleIndex(ClassType *tuple, Expr *expr, Expr *
   } else {
     auto classFields = getClassFields(tuple);
     if (!multiple) {
+      // Extract literal directly, and keep side effect
+      if (auto *literal =
+              tuple->literalTuple ? (*tuple)[start]->getStatic() : nullptr) {
+        auto *value = literal->getStaticExpr();
+        if (hasSideEffect(expr))
+          value = N<StmtExpr>(N<ExprStmt>(expr), value);
+        return {true, transform(value)};
+      }
       return {true, transform(N<DotExpr>(expr, classFields[start].name))};
     } else {
       // Generate a sub-tuple

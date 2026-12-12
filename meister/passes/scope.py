@@ -457,7 +457,7 @@ class ScopingVisitor(ast.NodeVisitor):
                 node.items[0].type
                 and (first := Codon.unwrap(node.items[0].type))
                 and isinstance(first, ast.IdExpr)
-                and first.value == "Self"
+                and cast(ast.IdExpr, first).value == "Self"
                 and not any(p.name == "Self" for p in node.items)
             ):
                 node.add_param(ast.Param("Self", ast.IdExpr(ast.types.Stdlib.Type)))

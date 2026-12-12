@@ -50,7 +50,8 @@ ClassType::ClassType(Cache *cache, std::string_view name, std::vector<Generic> g
 ClassType::ClassType(Cache *cache, InternedString name, std::vector<Generic> generics)
     : Type(cache), name(name), generics(std::move(generics)) {}
 ClassType::ClassType(const ClassType *base)
-    : Type(*base), name(base->name), generics(base->generics), isTuple(base->isTuple) {}
+    : Type(*base), name(base->name), generics(base->generics), isTuple(base->isTuple),
+      literalTuple(base->literalTuple) {}
 
 bool ClassType::freeze() {
   if (immutable)
@@ -101,6 +102,8 @@ int ClassType::unify(Type *typ, Unification *us) {
     }
 
     int s1 = 3, s = 0;
+    if (literalTuple != tc->literalTuple)
+      return -1;
     if (name == StdlibTypes::NTuple && tc->name == name) {
       auto n1 = generics[0].getType()->getIntStatic();
       auto n2 = tc->generics[0].getType()->getIntStatic();
@@ -169,6 +172,8 @@ int ClassType::unify(Type *typ, Unification *us) {
     if (generics.size() != tc->generics.size())
       return -1;
     for (int i = 0; i < generics.size(); i++) {
+      if (literalTuple && generics[i].staticKind != tc->generics[i].staticKind)
+        return -1;
       if ((s = generics[i].type->unify(tc->generics[i].type.get(), us)) == -1) {
         return -1;
       }
@@ -199,6 +204,7 @@ TypePtr ClassType::generalize(int atLevel) const {
     g.push_back(t.generalize(atLevel));
   auto c = std::make_shared<ClassType>(cache, name, std::move(g));
   c->isTuple = isTuple;
+  c->literalTuple = literalTuple;
   c->setSrcInfo(getSrcInfo());
   return c;
 }
@@ -219,6 +225,7 @@ TypePtr ClassType::instantiate(int atLevel, int *unboundCount,
     g.push_back(t.instantiate(atLevel, unboundCount, cache));
   auto c = std::make_shared<ClassType>(this->cache, name, std::move(g));
   c->isTuple = isTuple;
+  c->literalTuple = literalTuple;
   c->setSrcInfo(getSrcInfo());
   return c;
 }
@@ -324,9 +331,10 @@ std::string ClassType::debugString(char mode) const {
   std::vector<std::string> gs;
   for (auto &a : generics)
     if (!a.name.empty())
-      gs.push_back(a.debugString(mode));
+      gs.push_back(a.debugString(literalTuple && a.staticKind ? 2 : mode));
   // Special formatting for Functions and Tuples
-  auto n = mode == 0 ? cache->rev(name) : name;
+  auto n = literalTuple ? (mode == 0 ? "LiteralTuple" : StdlibTypes::LiteralTuple)
+                        : (mode == 0 ? cache->rev(name) : name.str());
   auto s = n + (gs.empty() ? "" : ("[" + join(gs, ",") + "]"));
   if (s == "Int[64]")
     return "int";
@@ -352,10 +360,15 @@ std::string ClassType::realizedName() const {
     } else {
       for (auto &a : generics)
         if (!a.name.empty())
-          gs.push_back(a.realizedName());
+          // A bool and an int can have the same untyped static spelling.
+          gs.push_back(literalTuple && a.staticKind ? a.debugString(2)
+                                                    : a.realizedName());
     }
     s = join(gs, ",");
-    s = name + (s.empty() ? "" : ("[" + s + "]"));
+    if (literalTuple)
+      s = StdlibTypes::LiteralTuple + "[" + s + "]";
+    else
+      s = name + (s.empty() ? "" : ("[" + s + "]"));
   }
   if (canRealize())
     const_cast<ClassType *>(this)->_rn = s;

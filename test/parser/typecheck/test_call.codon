@@ -2251,3 +2251,146 @@ for seed in range(2):
     callbacks.append(append(7, ...))
 assert callbacks[0]() == [0, 7]
 assert callbacks[1]() == [1, 7]
+
+#%% literal_tuple_forward
+def target(name: Literal[str], value: int, enabled: Literal[bool], offset: Literal[int]):
+    return (name, value + offset if enabled else value)
+
+def forward(*args: LiteralTuple):
+    saved = args
+    assert len(saved) == 4 and saved[0] == "field"
+    return target(*saved)
+
+def relay(*args: LiteralTuple):
+    return forward(*args)
+
+def run(value: int):
+    assert relay("field", value, True, -2) == ("field", value - 2)
+    assert relay("field", value, False, 10) == ("field", value)
+
+run(7)
+
+def with_prefix(unused: int, *args: LiteralTuple):
+    return forward(*args)
+
+p = with_prefix(0, "field", ...)
+assert p(7, True, 2) == ("field", 9)
+
+def select(value: Literal[str]):
+    return value
+
+@overload
+def select(value: int):
+    return "integer"
+
+def call_select(*args: LiteralTuple):
+    return select(*args)
+
+assert call_select("text") == "text"
+assert call_select(2) == "integer"
+
+def choose(*args: LiteralTuple):
+    return select(*args)
+
+@overload
+def choose(*, value: int):
+    return str(value)
+
+pending = choose("text", ...)
+assert pending() == "text"
+assert choose(value=7) == "7"
+
+class Base:
+    def call(self, *args: LiteralTuple) -> str:
+        return select(*args)
+class Child(Base):
+    def call(self, *args: LiteralTuple) -> str:
+        return select(*args) + "-child"
+def through_base(obj: Base):
+    return obj.call("text")
+assert through_base(Base()) == "text"
+assert through_base(Child()) == "text-child"
+
+def count(*args: LiteralTuple):
+    return len(args)
+
+assert count() == 0
+
+events = List[str]()
+def make_pack(*args: LiteralTuple):
+    events.append("pack")
+    return args
+
+def log(label: str, value: int):
+    events.append(label)
+    return value
+
+def mixed(first: int, name: Literal[str], second: int):
+    return (first, name, second)
+
+assert mixed(log("before", 1), *make_pack("key"), log("after", 2)) == (1, "key", 2)
+assert events == ["before", "pack", "after"]
+events.clear()
+assert mixed(*make_pack(log("first", 1), "key", log("second", 2))) == (1, "key", 2)
+assert events == ["first", "second", "pack"]
+
+#%% literal_tuple_layout
+def check_layout(*args: LiteralTuple):
+    assert isinstance(args, LiteralTuple) and isinstance(args, Tuple)
+    assert isinstance(args, Tuple[str, int])
+    assert static.len(args) == 2
+    fields = List[str]()
+    for name, value in static.vars(args):
+        fields.append(name)
+    assert fields == ["item1", "item2"]
+    # This intrinsic requires identical LLVM representations, not just equal sizes.
+    assert type._force_value_cast(args, Tuple[str, int]) == ("field", 3)
+    assert args == ("field", 3) and ("field", 3) == args
+    assert args is ("field", 3)
+    assert args + (4,) == ("field", 3, 4)
+    assert tuple(args) == ("field", 3)
+    assert repr(args) == repr(("field", 3))
+    name: Literal[str] = args[0]
+    assert name == "field"
+
+def run(value: int):
+    check_layout("field", value)
+run(3)
+assert not isinstance(("field", 3), LiteralTuple)
+
+def sum_args(*args: LiteralTuple):
+    return sum(args)
+
+assert sum_args(2, 3) == 5
+
+def get_item(*args: LiteralTuple):
+    return args[0]
+
+assert type(get_item(True)) is bool
+assert type(get_item(1)) is int
+assert type(get_item(False)) is bool
+assert type(get_item(0)) is int
+
+#%% literal_tuple_runtime_argument
+def target(value: Literal[str]):
+    return value
+
+def forward(*args: LiteralTuple):
+    return target(*args)  #! expected static expression
+
+def run(value: str):
+    return forward(value)
+
+run("field")
+#! during the realization of forward
+#! during the realization of run
+
+#%% literal_tuple_unmarked
+def target(value: Literal[str]):
+    return value
+
+def forward(*args):
+    return target(*args)  #! expected static expression
+
+forward("field")
+#! during the realization of forward

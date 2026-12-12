@@ -49,6 +49,8 @@ struct ClassType : public Type {
   std::vector<Generic> generics;
 
   bool isTuple = false;
+  /// Tuple with literal element types, but with the usual runtime tuple layout.
+  bool literalTuple = false;
   /// Fully generalized concrete types should be reused.
   bool immutable = false;
   std::string _rn;
