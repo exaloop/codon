@@ -385,6 +385,12 @@ class FixedDict:
 
 
 @__internal__
+@tuple(init=False)
+class LiteralTuple:
+    pass
+
+
+@__internal__
 @tuple
 class Partial:
     args: T  # format: (arg1, arg2, ..., (star_args...))
