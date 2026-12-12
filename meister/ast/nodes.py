@@ -175,12 +175,20 @@ class Node:
         return key in self.attributes
 
     def get[T](self, key: Attr, typ: type[T], default: T | None = None) -> T | None:
-        if (a := self.attributes.get(key, None)) is not None:
-            return cast(T, a)
+        if key in self.attributes:
+            return cast(T, self.attributes[key])
         return default
 
     def setdefault[T](self, key: Attr, default: T | None = None) -> T:
-        return self.attributes.setdefault(key, default)  # type: ignore
+        if CODON:
+            if key not in self.attributes:
+                if default is None:
+                    self.attributes[key] = Optional[Any]()
+                else:
+                    self.attributes[key] = Optional[Any](Any(Codon.unwrap(default)))
+            return cast(T, Codon.unwrap(self.attributes[key]))
+        else:
+            return self.attributes.setdefault(key, default)  # type: ignore
 
     def erase(self, key: Attr):
         self.attributes.pop(key, None)
@@ -366,10 +374,10 @@ class Param(Node):
         KeywordOnly = 2
 
     name: str = ""
-    type: Expr | None = None
-    default: Expr | None = None
-    status: Param.Status = Status.Value
-    kind: Param.Kind = Kind.Normal
+    type: Expr | None
+    default: Expr | None
+    status: Param.Status
+    kind: Param.Kind
 
     def __init__(
         self,
@@ -1149,7 +1157,7 @@ class EllipsisExpr(Expr):
         Standalone = 1
         Partial = 2
 
-    mode: EllipsisExpr.Kind = Kind.Standalone
+    mode: EllipsisExpr.Kind
 
     def __init__(self, mode: EllipsisExpr.Kind = Kind.Standalone, **kwargs):
         super().__init__(**kwargs)
@@ -1471,7 +1479,7 @@ class AssignStmt(Stmt):
     lhs: Expr
     rhs: Expr | None = None
     type_expr: Expr | None = None
-    update: AssignStmt.Mode = Mode.Assign
+    update: AssignStmt.Mode
 
     def __init__(
         self,
@@ -1829,26 +1837,26 @@ class ImportStmt(Stmt):
         return not self.is_function
 
     def validate(self):
-        match self:
-            case ImportStmt(is_c_var=True, args=[_, *_]):
-                raise NodeError(
-                    self, "function signatures only allowed when importing C or Python functions"
-                )
-            case ImportStmt(from_expr=IdExpr(value="C" | "python")):
-                pass
-            case _:
-                head = self.from_expr
-                while isinstance(head, DotExpr):
-                    head = cast(DotExpr, head).expr
-                if head and not isinstance(head, IdExpr):
-                    raise NodeError(head, "expected identifier")
-                if self.what and not isinstance(self.what, IdExpr):
-                    raise NodeError(self.what, "expected identifier")
-                if self.args or self.ret:
-                    raise NodeError(
-                        self,
-                        "function signatures only allowed when importing C or Python functions",
-                    )
+        if self.is_c_var() and self.args:
+            raise NodeError(
+                self, "function signatures only allowed when importing C or Python functions"
+            )
+        if self.from_expr is not None:
+            head = Codon.unwrap(self.from_expr)
+            if isinstance(head, IdExpr) and cast(IdExpr, head).value in {"C", "python"}:
+                return
+            while isinstance(head, DotExpr):
+                head = cast(DotExpr, head).expr
+            if not isinstance(head, IdExpr):
+                raise NodeError(head, "expected identifier")
+        if self.what is not None:
+            what = Codon.unwrap(self.what)
+            if not isinstance(what, IdExpr):
+                raise NodeError(what, "expected identifier")
+        if self.args or self.ret:
+            raise NodeError(
+                self, "function signatures only allowed when importing C or Python functions"
+            )
 
 
 @dataclass(init=False)
@@ -2612,78 +2620,61 @@ def dump(
         cacheable = not active
         if cacheable and cache_key in formatted_exprs:
             return formatted_exprs[cache_key]
-        # C++ formats structural fields before formatExprNode guards metadata cycles.
-        # Keep orig traversal separate so shared expressions produce the same dump.
-        fields = {
-            name: _format(value, level + bool(indent))
-            for name, value in Codon.any_members(node)
-            if name
-            not in {
-                "type",
-                "expected_type",
-                "orig",
-                "attributes",
-                "info",
-                "done",
-                "non_inferrable_generics",
-                "call_layout",
-            }
-        }
         active.add(key)
         try:
-            result = _format_node(node, level, fields)
+            result = _format_node(node, level)
             if cacheable:
                 formatted_exprs[cache_key] = result
             return result
         finally:
             active.remove(key)
 
-    def _format_node(node, level=0, fields=None):
+    def format_items(items, simple=True, max_items=1, level=0):
+        if indent:
+            prefix = "\n" + (" " * indent) * level
+            sep = ",\n" + (" " * indent) * level
+        else:
+            prefix = ""
+            sep = ", "
+        items = [i for i in items if i]
+        if (simple and len(items) <= max_items) or not indent:
+            return ", ".join(items), True
+        return prefix + sep.join(items), False
+
+    def format_args(node, level):
+        if not hasattr(node, "attributes"):
+            return "", True
+        allsimple = True
+        if not CODON:
+            attrs = []
+            for key, val in node.attributes.items():
+                if key is Attr.ClassDeduce and isinstance(val, list):
+                    # This attribute is collected from a set, not an ordered field list.
+                    val = sorted(val)
+                if isinstance(val, bool) and val:
+                    attrs.append(key.name)
+                elif isinstance(val, dict):
+                    items = ", ".join(
+                        f"{_quote_dump_string(str(name))}: {_quote_dump_string(str(value))}"
+                        for name, value in sorted(val.items())
+                    )
+                    attrs.append(f"{key.name}=KeyValueAttribute(attributes={{{items}}})")
+                else:
+                    value, simple = _format(val, level + 2)
+                    allsimple = allsimple and simple
+                    if value:
+                        attrs.append(f"{key.name}={value}")
+                    else:
+                        attrs.append(f"{key.name}")
+            attrs.sort()
+            if attrs:
+                fs = format_items(attrs, allsimple, level=level + 1)
+                return f"attrs=({fs[0]})", fs[1]
+        return "", True
+
+    def _format_node(node, level=0):
         if indent:
             level += 1
-
-        def format_items(items, simple=True, max_items=1, level=0):
-            if indent:
-                prefix = "\n" + (" " * indent) * level
-                sep = ",\n" + (" " * indent) * level
-            else:
-                prefix = ""
-                sep = ", "
-            items = [i for i in items if i]
-            if (simple and len(items) <= max_items) or not indent:
-                return ", ".join(items), True
-            return prefix + sep.join(items), False
-
-        def format_args(node):
-            if not hasattr(node, "attributes"):
-                return "", True
-            allsimple = True
-            if not CODON:
-                attrs = []
-                for key, val in node.attributes.items():
-                    if key is Attr.ClassDeduce and isinstance(val, list):
-                        # This attribute is collected from a set, not an ordered field list.
-                        val = sorted(val)
-                    if isinstance(val, bool) and val:
-                        attrs.append(key.name)
-                    elif isinstance(val, dict):
-                        items = ", ".join(
-                            f"{_quote_dump_string(str(name))}: {_quote_dump_string(str(value))}"
-                            for name, value in sorted(val.items())
-                        )
-                        attrs.append(f"{key.name}=KeyValueAttribute(attributes={{{items}}})")
-                    else:
-                        value, simple = _format(val, level + 2)
-                        allsimple = allsimple and simple
-                        if value:
-                            attrs.append(f"{key.name}={value}")
-                        else:
-                            attrs.append(f"{key.name}")
-                attrs.sort()
-                if attrs:
-                    fs = format_items(attrs, allsimple, level=level + 1)
-                    return f"attrs=({fs[0]})", fs[1]
-            return "", True
 
         if isinstance(node, Type):
             key = id(node)
@@ -2702,7 +2693,7 @@ def dump(
                     args.append(value)
                     allsimple = allsimple and simple
                 if include_attributes:
-                    fs = format_args(node)
+                    fs = format_args(node, level)
                     args.append(fs[0])
                     allsimple = allsimple and fs[1]
                 fs = format_items(args, allsimple, level=level)
@@ -2710,24 +2701,27 @@ def dump(
             args = []
             allsimple = True
             for name, value in Codon.any_members(node):  # type: ignore
-                if name in ["attributes", "info", "done", "non_inferrable_generics", "call_layout"]:
-                    continue
                 if (
-                    not types
-                    and isinstance(node, Expr)
-                    and name in ["type", "expected_type", "orig"]
+                    name != "attributes"
+                    and name != "info"
+                    and name != "done"
+                    and name != "non_inferrable_generics"
+                    and name != "call_layout"
                 ):
-                    continue
-                value, simple = (
-                    fields[name] if fields is not None and name in fields else _format(value, level)
-                )
-                allsimple = allsimple and simple
-                if annotate_fields and value:
-                    args.append(f"{name}={value}")
-                elif value:
-                    args.append(value)
+                    if (
+                        not types
+                        and isinstance(node, Expr)
+                        and name in ["type", "expected_type", "orig"]
+                    ):
+                        continue
+                    value, simple = _format(value, level)
+                    allsimple = allsimple and simple
+                    if annotate_fields and value:
+                        args.append(f"{name}={value}")
+                    elif value:
+                        args.append(value)
             if include_attributes:
-                value, simple = format_args(node)
+                value, simple = format_args(node, level)
                 allsimple = allsimple and simple
                 args.append(value)
             args = [arg for arg in args if arg]
@@ -2757,11 +2751,11 @@ def dump(
         else:
             if Any.is_tuple(node):
                 fs = format_items(
-                    [_format(x, level)[0] for x in cast(List[Any], node)], level=level
+                    [_format(x, level)[0] for x in cast(list[Any], node)], level=level
                 )
                 return f"({fs[0]})", fs[1]
             elif Any.is_list(node):
-                n = cast(List[Any], node)
+                n = cast(list[Any], node)
                 if not n:
                     return "", True
                 fs = format_items([_format(x, level)[0] for x in n], level=level)
@@ -2775,7 +2769,7 @@ def dump(
             #     )
             #     return f"{{{fs[0]}}}", fs[1]
             elif Any.is_optional(node):
-                n = cast(Optional[Any], node)
+                n = cast(Any | None, node)
                 if n is None:
                     return "", True
                 else:

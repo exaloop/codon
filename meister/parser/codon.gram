@@ -242,7 +242,7 @@ class_def[ast.ClassStmt]:
 class_def_raw[ast.ClassStmt]:
     | invalid_class_def_raw
     | 'class' a=NAME t=[type_params] b=['(' z=[arguments] ')' { z }] &&':' c=block {
-        self.make_class(a.string, t or [], b, c, LOCATIONS)
+        self.make_class(a.string, t, b, c, LOCATIONS)
     }
 
 # Function definitions

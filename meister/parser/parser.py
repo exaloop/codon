@@ -1241,7 +1241,7 @@ class CodonParser(Parser):
             end_lineno, end_col_offset = tok.end
             return self.make_class(
                 a.string,
-                t or [],
+                t,
                 b,
                 c,
                 lineno=start_lineno,

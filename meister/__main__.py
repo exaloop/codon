@@ -1,26 +1,27 @@
 import sys
 from pathlib import Path
+from typing import cast
 
 from .bridge import CODON
 
 
 def main_codon(argv):
     mode = argv[0]
+    root = str(Path(__file__).resolve().parent)
 
     if mode == "tokenize":
         from .parser.tokenize import main as tokenize_main
 
         tokenize_main(argv[1])
     elif mode == "scope":
-        from . import ast, parser
-        # from .passes.scope import ScopeCache
+        from . import ast, cache, parser
 
         try:
             node = parser.parse(file=argv[1])
             assert isinstance(node, ast.Stmt)
-            scoped = node
-            # scoped = ScopeCache().scope(cast(ast.Stmt, node))
-            print(ast.dump(scoped, indent=2, include_attributes=True))
+            cache = cache.Cache(root)
+            cache.scope(cast(ast.Stmt, node))
+            print(ast.dump(node, indent=2, include_attributes=True))
         except parser.pegen.CodonSyntaxError as error:
             print(f"{error.location}: {error.message}")
         except ast.NodeError as error:

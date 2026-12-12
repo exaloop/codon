@@ -1,9 +1,11 @@
-from __future__ import annotations
-
 import copy
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import Enum
+from typing import cast
 
 from .. import ast
-from ..bridge import Dict, Enum, List, Set, contextmanager, dataclass
+from ..bridge import Codon
 from ..cache import Cache
 from ..error import ScopeError
 
@@ -21,15 +23,15 @@ class Bindings(ast.Node.Attribute):
         count: int = 0
         is_nonlocal: bool = False
 
-    captures: Dict[str, Scope]
-    bindings: Dict[str, Binding]
-    local_renames: Dict[str, str]
+    captures: dict[str, Scope]
+    bindings: dict[str, Binding]
+    local_renames: dict[str, str]
 
     def __init__(
         self,
-        captures: Dict[str, Scope] | None = None,
-        bindings: Dict[str, Binding] | None = None,
-        local_renames: Dict[str, str] | None = None,
+        captures: dict[str, Scope] | None = None,
+        bindings: dict[str, Binding] | None = None,
+        local_renames: dict[str, str] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -54,23 +56,23 @@ class ScopeContext:
         suite: ast.Stmt | None = None
         # List of variables "seen" before their assignment within a loop.
         # Used to dominate variables that are updated within a loop.
-        seen_names: Set[str] | None = None
+        seen_names: set[str] | None = None
 
     @dataclass(init=False)
     class Item:
         binding: ast.Node | None = None
         # Current hierarchy of conditional blocks.
-        scope: List[int]
+        scope: list[int]
         ignore: bool = False
         # List of scopes where the identifier is accessible without __used__ check
-        access_checked: List[List[int]]
+        access_checked: list[list[int]]
 
         def __init__(
             self,
             binding: ast.Node | None = None,
-            scope: List[int] | None = None,
+            scope: list[int] | None = None,
             ignore: bool = False,
-            access_checked: List[List[int]] | None = None,
+            access_checked: list[list[int]] | None = None,
         ):
             self.binding = binding
             self.scope = [] if scope is None else scope
@@ -79,17 +81,17 @@ class ScopeContext:
 
     cache: Cache
     # Current hierarchy of conditional blocks.
-    scope: List[ScopeContext.Block]
-    map: Dict[str, List[ScopeContext.Item]]
-    captures: Dict[str, Bindings.Scope]
+    scope: list[ScopeContext.Block]
+    map: dict[str, list[ScopeContext.Item]]
+    captures: dict[str, Bindings.Scope]
     # for functions!
-    child_captures: Dict[str, Bindings.Scope]
-    first_seen: Dict[str, ast.Node]
-    class_deduce: tuple[str, Set[str]]
+    child_captures: dict[str, Bindings.Scope]
+    first_seen: dict[str, ast.Node]
+    class_deduce: tuple[str, set[str]]
     assignment: ast.Node | None = None
     fn_scope: ast.FunctionStmt | None = None
     in_class: bool = False
-    renames: List[Dict[str, str]]
+    renames: list[dict[str, str]]
     temp_scope: bool = False
     # Time to track positions of assignments and references to them.
     time: int = 0
@@ -97,16 +99,16 @@ class ScopeContext:
     def __init__(
         self,
         cache: Cache,
-        scope: List[ScopeContext.Block],
-        map: Dict[str, List[ScopeContext.Item]] | None = None,
-        captures: Dict[str, Bindings.Scope] | None = None,
-        child_captures: Dict[str, Bindings.Scope] | None = None,
-        first_seen: Dict[str, ast.Node] | None = None,
-        class_deduce: tuple[str, Set[str]] | None = None,
+        scope: list[ScopeContext.Block],
+        map: dict[str, list[ScopeContext.Item]] | None = None,
+        captures: dict[str, Bindings.Scope] | None = None,
+        child_captures: dict[str, Bindings.Scope] | None = None,
+        first_seen: dict[str, ast.Node] | None = None,
+        class_deduce: tuple[str, set[str]] | None = None,
         assignment: ast.Node | None = None,
         fn_scope: ast.FunctionStmt | None = None,
         in_class: bool = False,
-        renames: List[Dict[str, str]] | None = None,
+        renames: list[dict[str, str]] | None = None,
         temp_scope: bool = False,
         time: int = 0,
     ):
@@ -124,15 +126,17 @@ class ScopeContext:
         self.temp_scope = temp_scope
         self.time = time
 
-    def get_scope(self) -> List[int]:
+    def get_scope(self) -> list[int]:
         return [block.id for block in self.scope]
 
     @contextmanager
-    def substitute(self, name, value):
+    def substitute(self, name: Literal[str], value):
         old = getattr(self, name)
         setattr(self, name, value)
-        yield
-        setattr(self, name, old)
+        try:
+            yield
+        finally:
+            setattr(self, name, old)
 
 
 def is_inside(inner, outer):
@@ -168,7 +172,7 @@ class ScopingVisitor(ast.NodeVisitor):
             if isinstance(node, ast.Stmt):
                 self.ctx.time += 1
                 node.set(ast.Attr.ExprTime, self.ctx.time)
-            return super().visit(node)
+            return node.accept(self)
 
     def visit_IdExpr(self, node: ast.IdExpr):
         if self.ctx.assignment and self.ctx.temp_scope:
@@ -294,21 +298,21 @@ class ScopingVisitor(ast.NodeVisitor):
             case ast.TupleExpr(items=items):
                 for item in items:
                     self.transform_pattern(item)
-            case ast.BinaryExpr(op="|" | "||"):
-                self.transform_pattern(pattern.lexpr)
-                self.transform_pattern(pattern.rexpr)
-            case ast.AssignExpr():
-                self.transform_pattern(pattern.expr)
-                self.transform_pattern(pattern.var)
-            case ast.CallExpr():
-                self.visit(pattern.expr)
-                for arg in pattern.items:
+            case ast.BinaryExpr(op="|" | "||", lexpr=left, rexpr=right):
+                self.transform_pattern(left)
+                self.transform_pattern(right)
+            case ast.AssignExpr(expr=value, var=var):
+                self.transform_pattern(value)
+                self.transform_pattern(var)
+            case ast.CallExpr(expr=callee, items=args):
+                self.visit(callee)
+                for arg in args:
                     if arg.name:
                         self.transform_pattern(arg.value)
                     else:
                         self.visit(arg.value)
-            case ast.StarExpr():
-                self.transform_pattern(pattern.expr)
+            case ast.StarExpr(expr=unpacked):
+                self.transform_pattern(unpacked)
             case _:
                 self.visit(pattern)
 
@@ -448,13 +452,19 @@ class ScopingVisitor(ast.NodeVisitor):
             if not node.items[0].type:
                 # Append default generic Self
                 node.items[0].type = ast.IdExpr("Self")
+            first = node.items[0].type
             if (
-                isinstance(node.items[0].type, ast.IdExpr)
-                and node.items[0].type.value == "Self"
+                node.items[0].type
+                and (first := Codon.unwrap(node.items[0].type))
+                and isinstance(first, ast.IdExpr)
+                and first.value == "Self"
                 and not any(p.name == "Self" for p in node.items)
             ):
                 node.add_param(ast.Param("Self", ast.IdExpr(ast.types.Stdlib.Type)))
-        if not any(isinstance(d, ast.IdExpr) and d.value == "overload" for d in node.decorators):
+        if not any(
+            isinstance(d, ast.IdExpr) and cast(ast.IdExpr, d).value == "overload"
+            for d in node.decorators
+        ):
             self.bind_name(node.name, node)
         inner = ScopeContext(
             self.ctx.cache,
@@ -485,8 +495,10 @@ class ScopingVisitor(ast.NodeVisitor):
             attr.captures[node.name] = Bindings.Scope.Read
         for name, values in inner.map.items():
             attr.bindings[name] = Bindings.Binding(name, len(values))
-            capture = inner.child_captures.get(name, inner.captures.get(name))
-            if capture is Bindings.Scope.Nonlocal:
+            capture = inner.child_captures.get(name)
+            if capture is None:
+                capture = inner.captures.get(name)
+            elif Codon.unwrap(capture) is Bindings.Scope.Nonlocal:
                 attr.bindings[name].is_nonlocal = True
                 self.ctx.child_captures[name] = Bindings.Scope.Nonlocal
         node.set(ast.Attr.Bindings, attr)
@@ -499,7 +511,7 @@ class ScopingVisitor(ast.NodeVisitor):
                 source: originating node (e.g., AssignStmt); if None, same as node
         """
         if self.ctx.in_class:
-            return False
+            return
         source = source or node
         capture = self.ctx.captures.get(name)
         if capture is Bindings.Scope.Read:
@@ -522,7 +534,7 @@ class ScopingVisitor(ast.NodeVisitor):
                 )
                 items.append(ScopeContext.Item(None, new_scope))
             items.insert(0, ScopeContext.Item(node, self.ctx.get_scope()))
-        if value := self.dominate(name):
+        if (value := self.dominate(name)) is not None:
             self.fix_conditional(name, value)
 
     def read_name(self, name: str, source: ast.Node):
@@ -530,14 +542,12 @@ class ScopingVisitor(ast.NodeVisitor):
             self.ctx.first_seen[name] = source
         if name not in self.ctx.map:
             self.ctx.captures[name] = Bindings.Scope.Read
-        if value := self.dominate(name):
+        if (value := self.dominate(name)) is not None:
             self.fix_conditional(name, value)
 
-    def update_name(
-        self, name: str, node: ast.Node | None, has_used_var: bool, report_errors=True
-    ):
+    def update_name(self, name: str, node: ast.Node | None, has_used_var: bool, report_errors=True):
         if node:
-            if attr := node.get(ast.Attr.Bindings, Bindings):
+            if (attr := node.get(ast.Attr.Bindings, Bindings)) is not None:
                 attr.bindings.pop(name, None)
             node.attributes.pop(ast.Attr.ExprDominatedUsed, None)
             node.set(ast.Attr.ExprDominatedUsed if has_used_var else ast.Attr.ExprDominated)
@@ -625,8 +635,8 @@ class ScopingVisitor(ast.NodeVisitor):
                     has_used_var = True
                     break
         elif (
-            last_good.binding
-            and (attr := last_good.binding.get(ast.Attr.Bindings, Bindings))
+            last_good.binding is not None
+            and (attr := last_good.binding.get(ast.Attr.Bindings, Bindings)) is not None
             and name in attr.bindings
         ):
             has_used_var = attr.bindings[name].count > 0
@@ -642,7 +652,7 @@ class ScopingVisitor(ast.NodeVisitor):
         if (
             not has_used_var
             and last_good.binding
-            and (attr := last_good.binding.get(ast.Attr.Bindings, Bindings))
+            and (attr := last_good.binding.get(ast.Attr.Bindings, Bindings)) is not None
         ):
             # Make sure to prepend a binding declaration: `var` and `var__used__ = False`
             # to the dominating scope.
@@ -658,6 +668,6 @@ class ScopingVisitor(ast.NodeVisitor):
                 and isinstance(values[-1].binding, ast.ClassStmt)
             ):
                 continue
-            if not self.dominate(name):
+            if self.dominate(name) is None:
                 # propagate!
                 self.ctx.captures.setdefault(name, capture)

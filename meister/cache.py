@@ -53,12 +53,12 @@ class FrontendOptions:
     fast_math: bool = False
     auto_free: bool = False
     native: bool = True
-    disabled: list[str] = []
+    disabled: list[str] | None = None
     libdevice: str = "/usr/local/cuda/nvvm/libdevice/libdevice.10.bc"
     gpu_name: str = "sm_30"
     gpu_features: str = "+ptx42"
     ptx: str = ""
-    plugins: list[str] = []
+    plugins: list[str] | None = None
 
     def get_early_defines(self) -> dict[str, str]:
         import sys
@@ -390,8 +390,10 @@ class Cache:
         type_ctx: TypeContext | None = None,
         codegen_ctx: object | None = None,
         pending_realizations: set[tuple[str, str]] | None = None,
-        custom_block_stmts: dict | None = None,
-        custom_expr_stmts: dict | None = None,
+        custom_block_stmts: dict[str, tuple[bool, Callable[[TypeContext, ast.Stmt], ast.Stmt]]]
+        | None = None,
+        custom_expr_stmts: dict[str, Callable[[TypeContext, ast.Expr | None], ast.Stmt]]
+        | None = None,
         is_jit: bool = False,
         jit_cell: int = 0,
         generated_tuples: set[int] | None = None,
@@ -434,7 +436,11 @@ class Cache:
         self.pending_realizations = set() if pending_realizations is None else pending_realizations
         self.custom_block_stmts = {} if custom_block_stmts is None else custom_block_stmts
         self.custom_expr_stmts = {} if custom_expr_stmts is None else custom_expr_stmts
-        self.options = options or FrontendOptions(jit=is_jit, pyext=python_ext, pynum=python_compat)
+        self.options = (
+            options
+            if options is not None
+            else FrontendOptions(jit=is_jit, pyext=python_ext, pynum=python_compat)
+        )
         version = self.options.get_early_defines()
         if not CODON:
             from .plugins import PluginManager
@@ -454,10 +460,13 @@ class Cache:
         )
         self.py_module = py_module
         self._timings = {}
-        if self.module is None:
-            from .ir import Module
+        if CODON:
+            self.module = None
+        else:
+            if self.module is None:
+                from .ir import Module
 
-            self.module = Module(self)
+                self.module = Module(self)
 
     def get_temporary_var(self, prefix: str = "", sigil: str = "%") -> str:
         """
@@ -928,7 +937,7 @@ class Filesystem:
 
     def add_search_path(self, value: str):
         path = Path(value)
-        if path.exists:
+        if path.exists():
             self.search_paths.append(self.canonical(path))
 
     def get_stdlib_paths(self):

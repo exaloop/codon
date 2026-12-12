@@ -1,9 +1,8 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
+from dataclasses import dataclass
 
 from . import ast
-from .bridge import List, dataclass
 
 
 @dataclass(init=False)
@@ -45,9 +44,9 @@ class ErrorMessage:
 
 @dataclass(init=False)
 class Backtrace:
-    trace: List[ErrorMessage]
+    trace: list[ErrorMessage]
 
-    def __init__(self, trace: List[ErrorMessage] | None = None):
+    def __init__(self, trace: list[ErrorMessage] | None = None):
         self.trace = [] if trace is None else trace
 
     def __iter__(self):
@@ -59,9 +58,9 @@ class Backtrace:
 
 @dataclass(init=False)
 class ParserErrors:
-    errors: List[Backtrace]
+    errors: list[Backtrace]
 
-    def __init__(self, messages=None, errors: List[Backtrace] | None = None):
+    def __init__(self, messages=None, errors: list[Backtrace] | None = None):
         self.errors = []
         if isinstance(messages, ErrorMessage):
             self.errors.append(Backtrace([messages]))

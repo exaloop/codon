@@ -301,7 +301,7 @@ def logger(method):
     """
 
     def logger_wrapper(self, *args):
-        if not ENABLE_VERBOSE and not self._verbose:
+        if not self._verbose:
             return method(self, *args)
 
         method_name = method.__name__
@@ -314,7 +314,7 @@ def logger(method):
         print(f"{fill}... {method_name}({argsr}) --> {tree!s:.200}")
         return tree
 
-    return logger_wrapper
+    return logger_wrapper if ENABLE_VERBOSE else method
 
 
 def memoize(method):
@@ -1063,11 +1063,19 @@ class Parser(BaseParser):
             **locations,
         )
 
-    def make_class(self, name, generics, arguments, suite, **locations):
+    def make_class(
+        self,
+        name: str,
+        generics: List[ast.Param] | None,
+        arguments: List[ast.CallExpr.Arg] | None,
+        suite: ast.SuiteStmt,
+        **locations,
+    ):
         bases: List[ast.Expr] = []
-        for arg in arguments or []:
-            assert not arg.name, "class got invalid base"
-            bases.append(arg.value)
+        if arguments is not None:
+            for arg in arguments:
+                assert not arg.name, "class got invalid base"
+                bases.append(arg.value)
         params: List[ast.Param] = []
         body = []
         for statement in suite.items:
@@ -1084,7 +1092,9 @@ class Parser(BaseParser):
                     )
                     continue
             body.append(statement)
-        params.extend(generics)
+        if generics is not None:
+            for param in generics:
+                params.append(param)
         return ast.ClassStmt(
             name=name,
             items=params,
