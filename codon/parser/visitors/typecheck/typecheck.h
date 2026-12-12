@@ -448,6 +448,7 @@ public:
   Expr *transformStaticFnArgHasType(CallExpr *);
   Expr *transformStaticFnArgGetType(CallExpr *);
   Expr *transformStaticFnArgs(CallExpr *);
+  Expr *transformStaticFnArgKind(CallExpr *);
   Expr *transformStaticFnHasDefault(CallExpr *);
   Expr *transformStaticFnGetDefault(CallExpr *);
   Expr *transformStaticFnWrapCallArgs(CallExpr *);
@@ -550,6 +551,8 @@ public:
   static bool isCanonicalName(const std::string &name);
   static types::FuncType *extractFunction(types::Type *t);
 
+  void validatePythonExportOverloads(const std::vector<std::string> &overloads,
+                                     types::ClassType *parentClass = nullptr);
   ir::PyType cythonizeClass(const std::string &name);
   ir::PyType cythonizeIterator(const std::string &name);
   ir::PyFunction cythonizeFunction(const std::string &name);

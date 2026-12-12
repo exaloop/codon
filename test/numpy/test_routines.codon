@@ -90,6 +90,122 @@ def test_array(a,
 
 test_array(np.array([1, 2, 3.0]), np.array([1., 2., 3.]))
 test_array([[1, 2], [3, 4]], np.array([[1, 2], [3, 4]]))
+
+@test
+def test_nested_array_construction():
+    empty = List[int]()
+    assert np.array([]).dtype is float
+    assert np.array([[], []]).shape == (2, 0)
+    assert np.array(empty).shape == (0,)
+    assert np.array([empty, empty]).shape == (2, 0)
+    assert np.shape(List[List[int]]()) == (0, 0)
+    for ragged in ([[1], [2, 3]], [empty, [1]]):
+        try:
+            np.array(ragged)
+            assert False
+        except ValueError:
+            pass
+
+    values = np.arange(6)
+    assert (np.array([values[::2], values[1::2]]) == [[0, 2, 4], [1, 3, 5]]).all()
+    assert (np.array([values], dtype=float) == np.arange(6, dtype=float)).all()
+
+test_nested_array_construction()
+
+@test
+def test_literal_array_construction():
+    calls = []
+    def item(n: int):
+        calls.append(n)
+        if n < 0:
+            raise ValueError("element")
+        return n
+
+    def make(item):
+        x = 1
+        return np.array([[item(x), (x := item(2))], [item(x), item(4)]])
+
+    a, b = make(item), make(item)
+    assert calls == [1, 2, 2, 4] * 2
+    assert a.shape == (2, 2) and a.strides == (16, 8)
+    a[1, 0] = -1
+    assert b.tolist() == [[1, 2], [2, 4]]
+
+    calls.clear()
+    try:
+        np.array([[item(1), item(-1)], [item(3), item(4)]])
+        assert False
+    except ValueError as e:
+        assert str(e) == "element" and calls == [1, -1]
+
+    calls.clear()
+    assert np.array([item(1)], copy=bool(item(2)))[0] == 1
+    assert calls == [1, 2]
+    try:
+        np.array([item(3)], order='invalid')
+        assert False
+    except ValueError:
+        assert calls == [1, 2, 3]
+
+    row = [1, 2]
+    assert np.array([[*row], [3, 4]]).tolist() == [[1, 2], [3, 4]]
+    assert np.array([[1, 2], [3, 4]], order='F').strides == (8, 16)
+    assert np.array([1, 2], ndmin=2).shape == (1, 2)
+    assert np.array([1, 2], dtype=float).tolist() == [1., 2.]
+    try:
+        np.array([[1], [2, 3]])
+        assert False
+    except ValueError:
+        pass
+
+test_literal_array_construction()
+
+@test
+def test_nullable_array_construction():
+    xs: List[Optional[int]] = [3, None]
+    for arr in (np.array(xs), np.array(xs, dtype=Optional[int])):
+        assert arr.dtype is Optional[int] and arr.shape == (2,)
+        assert arr[0] == 3 and arr[1] is None
+    assert np.array([xs], dtype=Optional[int])[0, 1] is None
+    assert np.array((None,), dtype=Optional[int])[0] is None
+    floats = np.array(xs, dtype=Optional[float])
+    assert floats[0] == 3. and floats[1] is None
+    assert np.array(xs[:1], dtype=float)[0] == 3.
+    for missing in (xs, [None]):
+        try:
+            np.array(missing, dtype=float)
+            assert False
+        except TypeError:
+            pass
+
+    def check_missing_row(row, D: type):
+        try:
+            np.array([row], dtype=D)
+            assert False
+        except TypeError as e:
+            assert str(e) == "None is not a numeric array element"
+
+    row = np.array(xs)
+    for r in (xs, row, row[::-1]):
+        check_missing_row(r, bool)
+        check_missing_row(r, float)
+    assert np.array([row], dtype=Optional[float])[0, 1] is None
+    assert np.array([row[:1]], dtype=float)[0, 0] == 3.
+
+test_nullable_array_construction()
+
+@test
+def test_wide_array_cast():
+    u = UInt[256](1) << 100
+    a = np.array([u, u + (u >> 24) + UInt[256](1)])
+    assert np.array([a], dtype=float)[0, 0] == 2. ** 100
+    assert float(np.array([a[::-1]], dtype=float32)[0, 0]) == 2. ** 100 + 2. ** 77
+    b = np.array([Int[256](-65519), Int[256](-65520)])
+    halves = b.astype(float16)
+    assert float(halves[0]) == -65504. and float(halves[1]) == -inf
+
+test_wide_array_cast()
+
 test_array([1, 2, 3], np.array([1. + 0.j, 2. + 0.j, 3. + 0.j]), dtype=complex)
 test_array([1, 2, 3], np.array([[1, 2, 3]]), ndmin=2)
 

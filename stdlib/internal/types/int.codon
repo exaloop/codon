@@ -1,6 +1,7 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 from internal.attributes import commutative, associative, distributive
+from internal.ops import _int_to_float
 
 @extend
 class Int:
@@ -86,11 +87,8 @@ class Int:
     def __hash__(self, /) -> int:
         return int(self)
 
-    @pure
-    @llvm
     def __float__(self, /) -> float:
-        %0 = sitofp i{=N} %self to double
-        ret double %0
+        return _int_to_float(self, float, 52, 11)
 
     @pure
     @llvm
@@ -533,11 +531,8 @@ class UInt:
     def __hash__(self) -> int:
         return int(self)
 
-    @pure
-    @llvm
     def __float__(self) -> float:
-        %0 = uitofp i{=N} %self to double
-        ret double %0
+        return _int_to_float(self, float, 52, 11)
 
     @pure
     @llvm

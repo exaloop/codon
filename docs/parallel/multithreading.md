@@ -30,7 +30,9 @@ for i in range(10):
     loop
 -   `schedule` (str): either *static*, *dynamic*, *guided*, *auto* or
     *runtime*
--   `chunk_size` (int): chunk size when partitioning loop iterations
+-   `chunk_size` (int): chunk size when partitioning loop iterations. The
+    default static schedule assigns each worker a contiguous block; use
+    `chunk_size=1` to distribute iterations round-robin.
 -   `ordered` (bool): enables ordered regions within the loop; code wrapped
     with `@omp.ordered` follows iteration order, while other work can remain parallel
 -   `collapse` (int): number of loop nests to collapse into a single

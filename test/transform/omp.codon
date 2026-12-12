@@ -1141,7 +1141,35 @@ def test_threadlocal():
         assert x == i**2
         assert values == [i, i + 1]
 
+@noinline
+def check_wide_capture(x, seed: int):
+    T = type(x)
+    result = [T(0)] * 8
+    @par(num_threads=2)
+    for i in range(len(result)):
+        result[i] = x + T(seed + i)
+    expected = [x + T(seed + i) for i in range(len(result))]
+    assert result == expected
+
+    def indices(n):
+        for i in range(n):
+            yield i
+
+    @par(num_threads=2)
+    for i in indices(len(result)):
+        result[i] = x - T(seed + i)
+    assert result == [x - T(seed + i) for i in range(len(result))]
+
+@test
+def test_wide_captures():
+    check_wide_capture(-(Int[128](17) << 90), 3)
+    check_wide_capture(UInt[128](19) << 97, 5)
+    check_wide_capture(UInt[192](23) << 151, 7)
+    check_wide_capture(Int[256](29) << 207, 11)
+    check_wide_capture(Int[512](31) << 470, 13)
+
 test_omp_api()
+test_wide_captures()
 test_omp_schedules()
 test_omp_ranges()
 test_omp_reductions()

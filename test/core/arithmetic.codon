@@ -204,6 +204,77 @@ def test_conversions():
 test_conversions()
 
 @test
+def test_wide_int_to_float():
+    # Binary64: just below, on, and just above an even midpoint, then an odd tie.
+    U = UInt[256]
+    one = U(1)
+    base = one << 200
+    half = one << 147
+    p = 2.0 ** 200
+    ulp = 2.0 ** 148
+    for offset, expected in [(half - one, p), (half, p), (half + one, p + ulp),
+                             (U(3) * half, p + 2.0 * ulp)]:
+        assert float(base + offset) == expected
+        assert (-Int[256](base + offset)).__float__() == -expected
+
+    # Check the cutoff at i128, carry into the exponent, and the signed minimum.
+    assert float(UInt[128](-1)) == 2.0 ** 128
+    assert float(UInt[129](-1)) == 2.0 ** 129
+    minimum = Int[129](1) << 128
+    assert float(minimum) == -(2.0 ** 128)
+    assert float(U(0)) == 0.0
+    top = UInt[1025](1) << 1024
+    midpoint = top - (UInt[1025](1) << 970)
+    assert float(midpoint - UInt[1025](1)) == 1.7976931348623157e308
+    assert float(midpoint) == float("inf")
+    assert float(Int[1025](top)) == -float("inf")
+
+    # An intermediate double would lose the low bit and round the wrong way.
+    base = one << 100
+    above_half = -Int[256](base + (one << 76) + one)
+    assert float(float32(above_half)) == -(2.0 ** 100 + 2.0 ** 77)
+    assert float(bfloat16(base + (one << 92) + one)) == 2.0 ** 100 + 2.0 ** 93
+    assert float(float16(U(65519))) == 65504.0
+    assert float(float16(Int[256](-65520))) == -float("inf")
+
+    # Positional and keyword integer constructors round once, to the destination.
+    for sign in (1, -1):
+        x = i128(sign * ((1 << 53) + 1))
+        assert int(float128(what=x)) == int(x)
+        assert int(float128(x)) == int(x)
+        y = i128(sign * ((1 << 60) + (1 << 36) + 1))
+        rounded = sign * ((1 << 60) + (1 << 37))
+        assert int(float32(what=y)) == rounded
+        assert int(float32(y)) == rounded
+
+    @noinline
+    def to_bfloat(x: i128):
+        return bfloat16(what=x)
+
+    above_midpoint = (i128(1) << 90) + (i128(1) << 82) + i128(1)
+    assert float(to_bfloat(above_midpoint)) == 2. ** 90 + 2. ** 83
+    assert float(to_bfloat(-above_midpoint)) == -(2. ** 90 + 2. ** 83)
+
+    @pure
+    @llvm
+    def quad_bits(value: float128) -> u128:
+        %bits = bitcast fp128 %value to i128
+        ret i128 %bits
+
+    # Binary128 has 112 fraction bits, more than double can retain.
+    q = (one << 200) + (one << 87) + one
+    expected_bits = (u128(16383 + 200) << 112) + u128(1)
+    assert quad_bits(float128(q)) == expected_bits
+    assert quad_bits(float128(-Int[256](q))) == (expected_bits | (u128(1) << 127))
+
+    # Both integer and floating format directives instantiate the numeric writer.
+    assert "{:#x}".format(minimum) == "-0x1" + "0" * 32
+    assert "%d" % minimum == "-340282366920938463463374607431768211456"
+    assert "%.0f" % U(9007199254740995) == "9007199254740996"
+
+test_wide_int_to_float()
+
+@test
 def test_int_pow():
     @nonpure
     def f(n):

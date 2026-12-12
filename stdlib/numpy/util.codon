@@ -2277,6 +2277,13 @@ def cast(x, T: type):
             return cast(x.value, T)
     elif T is X or T is NoneType:
         return x
+    elif isinstance(T, Optional):
+        if X is NoneType:
+            return T()
+        elif isinstance(X, Optional):
+            return T() if x is None else T(cast(unwrap(x), T.T))
+        else:
+            return T(cast(x, T.T))
     elif T is bool:
         return bool(x)
     elif isinstance(T, datetime64) or isinstance(T, timedelta64):
@@ -2347,13 +2354,13 @@ def cast(x, T: type):
             return cast(x.real, T)
         else:
             return T(x)
+    elif isint(X) and (T is float or T is float32 or T is float16):
+        if X.N > 128:
+            return T(x)
+        return sitofp(x, T) if isinstance(X, Int) else uitofp(x, T)
     elif T is float:
         if X is bool:
             return 1. if x else 0.
-        elif isinstance(X, Int):
-            return sitofp(x, T)
-        elif isinstance(X, UInt):
-            return uitofp(x, T)
         elif X is float:
             return x
         elif X is float16:
@@ -2369,10 +2376,6 @@ def cast(x, T: type):
     elif T is float16:
         if X is bool:
             return float16(1. if x else 0.)
-        elif isinstance(X, Int):
-            return sitofp(x, T)
-        elif isinstance(X, UInt):
-            return uitofp(x, T)
         elif X is float:
             return float16(x)
         elif X is float16:
@@ -2388,10 +2391,6 @@ def cast(x, T: type):
     elif T is float32:
         if X is bool:
             return float32(1. if x else 0.)
-        elif isinstance(X, Int):
-            return sitofp(x, T)
-        elif isinstance(X, UInt):
-            return uitofp(x, T)
         elif X is float:
             return float32(x)
         elif X is float16:

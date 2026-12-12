@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.14)
 project(
   Codon
-  VERSION "0.20.7"
+  VERSION "0.20.8"
   HOMEPAGE_URL "https://github.com/exaloop/codon"
   DESCRIPTION "high-performance, extensible Python compiler")
-set(CODON_JIT_PYTHON_VERSION "0.5.7")
+set(CODON_JIT_PYTHON_VERSION "0.5.8")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/config.h.in"
                "${PROJECT_SOURCE_DIR}/codon/config/config.h")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/config.py.in"
@@ -101,6 +101,7 @@ include(${CMAKE_SOURCE_DIR}/cmake/deps.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/CMakeRC.cmake)
 
 include(${CMAKE_SOURCE_DIR}/cmake/UnicodeTables.cmake)
+include(${CMAKE_SOURCE_DIR}/cmake/HostConstants.cmake)
 
 add_executable(peg2cpp codon/util/peg2cpp.cpp)
 target_include_directories(peg2cpp PRIVATE ${peglib_SOURCE_DIR})
@@ -294,12 +295,11 @@ elseif(WIN32)
             # stdlib/os/_win32.codon calls _dosmaperr, which only the static CRT
             # provides (ucrtbase.dll does not export it).
             -Wl,/EXPORT:_dosmaperr=seq_win_dosmaperr
-            # test/types.cpp and test/stdlib/json_test.codon call GC_gcollect
-            # directly. It comes from the static gc archive, which
-            # WINDOWS_EXPORT_ALL_SYMBOLS does not re-export, so expose it here and
-            # keep everything on codonrt's single GC instance.
+            # Tests call these GC functions directly. Re-export them from the
+            # static gc archive so JIT/AOT code uses codonrt's collector instance.
             -Wl,/INCLUDE:GC_gcollect -Wl,/EXPORT:GC_gcollect
             -Wl,/EXPORT:GC_get_total_bytes
+            -Wl,/EXPORT:GC_get_kind_and_size
             )
 else()
   add_dependencies(codonrt openblas_64)
@@ -566,6 +566,7 @@ set(CODON_CPPFILES
   codon/cir/transform/numpy/expr.cpp
   codon/cir/transform/numpy/forward.cpp
   codon/cir/transform/numpy/indexing.cpp
+  codon/cir/transform/numpy/literal.cpp
   codon/cir/transform/numpy/numpy.cpp
   codon/util/common.cpp)
 add_library(codonc SHARED ${CODON_HPPFILES})
@@ -634,9 +635,9 @@ cmrc_add_resource_library(
   NAMESPACE codon
   ${CODON_STDLIB_RESOURCES}
 )
-cmrc_add_resources(codon-stdlib WHENCE "${CMAKE_BINARY_DIR}" ${CODON_UNICODE_GENERATED_FILES})
+cmrc_add_resources(codon-stdlib WHENCE "${CMAKE_BINARY_DIR}" ${CODON_UNICODE_GENERATED_FILES} ${CODON_HOST_CONSTANTS_FILE})
 set_property(TARGET codon-stdlib PROPERTY POSITION_INDEPENDENT_CODE ON)
-add_dependencies(codon-stdlib unicode_data)
+add_dependencies(codon-stdlib unicode_data host_constants)
 
 if(WIN32)
   target_link_libraries(codonc PRIVATE ${LLVM_LIBS} fmt codonrt codon-stdlib)
@@ -754,6 +755,7 @@ set(CODON_TEST_CPPFILES
     test/cir/parse_code.cpp
     test/cir/transform/enumerate.cpp
     test/cir/transform/format.cpp
+    test/cir/transform/str.cpp
     test/cir/transform/manager.cpp
     test/cir/type.cpp
     test/cir/util/matching.cpp
@@ -884,10 +886,10 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/include/codon DESTINATION include)
 install(DIRECTORY ${LLVM_INCLUDE_DIRS}/llvm DESTINATION include)
 install(DIRECTORY ${LLVM_INCLUDE_DIRS}/llvm-c DESTINATION include)
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/stdlib DESTINATION lib/codon)
-foreach(unicode_file IN LISTS CODON_UNICODE_GENERATED_FILES)
-  file(RELATIVE_PATH unicode_relative "${CMAKE_BINARY_DIR}" "${unicode_file}")
-  get_filename_component(unicode_directory "${unicode_relative}" DIRECTORY)
-  install(FILES "${unicode_file}" DESTINATION "lib/codon/${unicode_directory}")
+foreach(generated_file IN LISTS CODON_UNICODE_GENERATED_FILES CODON_HOST_CONSTANTS_FILE)
+  file(RELATIVE_PATH generated_relative "${CMAKE_BINARY_DIR}" "${generated_file}")
+  get_filename_component(generated_directory "${generated_relative}" DIRECTORY)
+  install(FILES "${generated_file}" DESTINATION "lib/codon/${generated_directory}")
 endforeach()
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/jit/ DESTINATION python
   PATTERN "build" EXCLUDE

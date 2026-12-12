@@ -15,7 +15,7 @@ RUN yum -y update && \
     yum -y install https://linux.mellanox.com/public/repo/doca/2.2.0/centos7.6/aarch64/ninja-build-1.10.2-3.el7.aarch64.rpm && \
     git clone https://github.com/pyenv/pyenv.git ~/.pyenv && \
     CPPFLAGS="-I/usr/include/openssl11" LDFLAGS="-L/usr/lib64/openssl11 -lssl -lcrypto" ~/.pyenv/bin/pyenv install -s 3.11 && \
-    curl -L https://github.com/exaloop/llvm-project/releases/download/codon-20.1.7/llvm-codon-20.1.7-manylinux2014-aarch64.tar.bz2 | tar jxf - -C /opt && \
+    curl -fL https://github.com/exaloop/llvm-project/releases/download/codon/llvm-codon-manylinux2014-aarch64.tar.bz2 | tar jxf - -C /opt && \
     echo -ne "[safe]\ndirectory = *" > /root/.gitconfig
 
 COPY entrypoint.sh /entrypoint.sh

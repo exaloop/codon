@@ -59,8 +59,9 @@ def test_clip_fusion():
 
 def check_clip_dtype(dtype: type):
     array = np.array([0, 1, 127, 128, 255], dtype=dtype)
-    check_clip_result(np.clip(array, 0.75, 130.75) * dtype(2),
-                      clip_reference(array, 0.75, 130.75) * dtype(2))
+    # The fractional bound must fit int8 after truncation and still clip 127.
+    check_clip_result(np.clip(array, 0.75, 126.75) * dtype(2),
+                      clip_reference(array, 0.75, 126.75) * dtype(2))
     check_clip_result(np.clip(array, 10., 2.) * dtype(1),
                       clip_reference(array, 10., 2.) * dtype(1))
 

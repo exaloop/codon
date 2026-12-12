@@ -65,7 +65,6 @@ class range:
     def count(self, n: int, /) -> int:
         return int(n in self)
 
-    @overload
     def __iter__(self, /) -> Generator[int]:
         start, stop, step = self.start, self.stop, self.step
         i = start
@@ -78,7 +77,6 @@ class range:
                 yield i
                 i += step
 
-    @overload
     def __len__(self, /) -> int:
         start, stop, step = self.start, self.stop, self.step
         if step > 0 and start < stop:
@@ -96,7 +94,6 @@ class range:
         n = self.__len__()
         return range(start + (n - 1) * step, start - step, -step).__iter__()
 
-    @overload
     def __repr__(self, /) -> str:
         if self.step == 1:
             return f"range({self.start}, {self.stop})"

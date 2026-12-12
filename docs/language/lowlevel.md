@@ -79,6 +79,13 @@ y = float128(-1.0)
 z = bfloat16(0.5)
 ```
 
+Converting an `Int[N]` or `UInt[N]` to one of these types rounds directly
+to the destination format, without first converting to a 64-bit `float`.
+For example, `float128(i128(9007199254740993))` represents the integer
+exactly, whereas `float128(float(i128(9007199254740993)))` does not.
+For integers wider than 128 bits, ties round to even and overflow yields
+infinity with the integer's sign.
+
 They all also support the usual arithmetic operators:
 
 ``` python

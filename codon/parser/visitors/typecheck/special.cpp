@@ -1310,8 +1310,8 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr) {
   return transform(N<BoolExpr>(false));
 }
 
-/// Transform staticlen method to a static integer expression. This method supports
-/// only static strings and tuple types.
+/// Return the length of a static string, the number of union members, or the
+/// number of fields in a record as a static integer.
 Expr *TypecheckVisitor::transformStaticLen(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::Int;
@@ -1627,8 +1627,9 @@ Expr *TypecheckVisitor::transformStaticFnArgHasType(CallExpr *expr) {
       expr->begin()->getExpr()->getType()->prettyString());
   auto idx = extractFuncGeneric(expr->getExpr()->getType())->getIntStatic();
   seqassert(idx, "expected a static integer");
-  return transform(N<BoolExpr>(idx->value >= 0 && idx->value < fn->size() &&
-                               (*fn)[idx->value]->canRealize()));
+  if (idx->value < 0 || idx->value >= fn->size())
+    return transform(N<BoolExpr>(false));
+  return transform(N<BoolExpr>((*fn)[idx->value]->canRealize()));
 }
 
 Expr *TypecheckVisitor::transformStaticFnArgGetType(CallExpr *expr) {
@@ -1658,6 +1659,40 @@ Expr *TypecheckVisitor::transformStaticFnArgs(CallExpr *expr) {
     v.push_back(N<StringExpr>(n));
   }
   return transform(N<TupleExpr>(v));
+}
+
+Expr *TypecheckVisitor::transformStaticFnArgKind(CallExpr *expr) {
+  if (auto unbound = expr->getType()->getUnbound())
+    unbound->staticKind = LiteralKind::String;
+
+  auto function = extractFunction(expr->begin()->getExpr()->getType());
+  if (!function)
+    E(Error::CUSTOM, getSrcInfo(), "expected a function, got '{}'",
+      expr->begin()->getExpr()->getType()->prettyString());
+  auto index = extractFuncGeneric(expr->getExpr()->getType())->getIntStatic();
+  seqassert(index, "expected a static integer");
+  int64_t argumentIndex = 0;
+  for (const auto &argument : *function->ast) {
+    if (argument.isGeneric())
+      continue;
+    if (argumentIndex++ != index->value)
+      continue;
+    auto stars = argument.getNameWithStars().first;
+    std::string kind;
+    if (stars == 2)
+      kind = "var_keyword";
+    else if (stars == 1)
+      kind = "var_positional";
+    else if (argument.kind == Param::PositionalOnly)
+      kind = "positional_only";
+    else if (argument.kind == Param::KeywordOnly)
+      kind = "keyword_only";
+    else
+      kind = "positional_or_keyword";
+    return transform(N<StringExpr>(kind));
+  }
+  E(Error::CUSTOM, getSrcInfo(), "argument out of bounds");
+  return nullptr;
 }
 
 Expr *TypecheckVisitor::transformStaticFnHasDefault(CallExpr *expr) {
@@ -1924,8 +1959,7 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
   return nullptr;
 }
 
-/// Transform staticlen method to a static integer expression. This method supports
-/// only static strings and tuple types.
+/// Return the native platform used by the standard library.
 Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
   if (auto u = expr->getType()->getUnbound())
     u->staticKind = LiteralKind::String;
@@ -1937,6 +1971,8 @@ Expr *TypecheckVisitor::transformStaticPlatform(CallExpr *expr) {
       "linux"
 #elif defined(__APPLE__) && defined(__MACH__)
       "darwin"
+#elif defined(__FreeBSD__)
+      "freebsd"
 #elif defined(__unix__)
       "unix"
 #else

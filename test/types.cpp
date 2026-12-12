@@ -63,6 +63,23 @@ TEST(ASTFormattingTest, FloatValues) {
   }
 }
 
+TEST(NumpyTypeTest, RejectsStaticallyInvalidNestedArrays) {
+  for (const auto &[expr, diagnostic] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"np.array((1, None), dtype=int)", "None is not a numeric array element"},
+           {"np.array(((1,), 2))", "array dimensions mismatch"},
+           {"np.shape((np.ones(2), np.ones((1, 2))))", "array dimensions mismatch"},
+           {"np.array(((1,), (2, 3)))", "array dimensions mismatch"}}) {
+    auto options = codon::Options::getDefault("build/codon_test");
+    codon::Compiler compiler(*options);
+    auto error =
+        compiler.parseCode("invalid_array.codon", "import numpy as np\n" + expr + "\n");
+    ASSERT_TRUE(bool(error)) << expr;
+    EXPECT_NE(llvm::toString(std::move(error)).find(diagnostic), std::string::npos)
+        << expr;
+  }
+}
+
 TEST(TypeCoreTest, NewFunctionRealizationIsIncomplete) {
   auto realization =
       std::make_shared<codon::ast::Cache::Function::FunctionRealization>();
@@ -469,6 +486,50 @@ def make() -> int:
   }
 }
 
+TEST(PythonExtensionTest, ReportsIncompleteParameterType) {
+  auto options = codon::Options::getDefault("build/codon_test");
+  options->pyext = true;
+  codon::Compiler compiler(*options);
+  auto error = compiler.parseCode("extension_types.codon",
+                                  "def names(rows: list[dict]):\n  return len(rows)\n");
+  ASSERT_TRUE(bool(error));
+  EXPECT_NE(
+      llvm::toString(std::move(error))
+          .find("type of Python extension argument 'rows' is not fully specified"),
+      std::string::npos);
+}
+
+TEST(PythonExtensionTest, ReportsIncompleteMethodParameterType) {
+  auto options = codon::Options::getDefault("build/codon_test");
+  options->pyext = true;
+  {
+    codon::Compiler compiler(*options);
+    auto error = compiler.parseCode("extension_method_types.codon", R"(
+@dataclass(python=True)
+class Bag:
+    x: int
+    def names(self, rows: list[dict]):
+        return len(rows)
+)");
+    ASSERT_TRUE(bool(error));
+    EXPECT_NE(
+        llvm::toString(std::move(error))
+            .find("type of Python extension argument 'rows' is not fully specified"),
+        std::string::npos);
+  }
+  {
+    codon::Compiler compiler(*options);
+    auto error = compiler.parseCode("extension_method_self.codon", R"(
+@dataclass(python=True)
+class Bag:
+    x: int
+    def count(self, items: list[Self]):
+        return len(items)
+)");
+    ASSERT_FALSE(bool(error)) << llvm::toString(std::move(error));
+  }
+}
+
 TEST(FieldInitializationTest, ReusesSharedHelperSummaries) {
   // Each level has two edges to the same helper, but the graph has only 25 helpers.
   // Without completed summaries, analysis repeats exponentially despite having no
@@ -726,7 +787,9 @@ TEST(JITOptionsTest, RejectsInvalidOptions) {
   for (const auto *settings :
        {"[]", "{", R"({"fastmath": 1})", R"({"native": null})", R"({"mcpu": true})",
         R"({"disabled": "folding"})", R"({"mattrs": [1]})", R"({"jit": false})",
-        R"({"standalone": true})", R"({"unknown": true})",
+        R"({"standalone": true})", R"({"unknown": true})", R"({"quick": 1})",
+        R"({"quick": true, "debug": true})", R"({"threads": -1})",
+        R"({"threads": 1.5})", R"({"threads": true})", R"({"threads": 4294967296})",
         R"({"defines": ["missing-value"]})", R"({"defines": ["name=1", "name=2"]})"}) {
     auto result = jit_validate_options(settings);
     EXPECT_EQ(result.result, nullptr);
@@ -739,6 +802,7 @@ TEST(JITOptionsTest, AppliesOptionsBeforeInitialization) {
   auto result =
       jit_init_with_options("build/codon_test",
                             R"({"pynum": false, "fastmath": true, "capture": true,
+           "quick": true, "threads": 1,
            "native": false, "gpuName": "sm_80", "mattrs": [],
          "defines": ["JIT_SCALE=7", "JIT_LABEL=str:configured"],
            "disabled": ["not-a-pass"]})");
@@ -747,6 +811,8 @@ TEST(JITOptionsTest, AppliesOptionsBeforeInitialization) {
   auto *options = jit->getCompiler()->getOptions();
   EXPECT_TRUE(options->jit);
   EXPECT_FALSE(options->debug);
+  EXPECT_TRUE(options->quick);
+  EXPECT_EQ(options->threads, 1u);
   EXPECT_FALSE(options->pynum);
   EXPECT_TRUE(options->fastmath);
   EXPECT_FALSE(options->native);
