@@ -131,11 +131,12 @@ def optimize_openmp_thread_ids(module):
             module.builder.clear_insert_point()
 
 
-def optimize(module, *, debug, ctor, fast_math, native=True, auto_free=False):
+def optimize(module, *, debug, ctor, fast_math, native=True, auto_free=False, quick=False):
     device = gpu.prepare(module, fast_math)
     try:
         run_optimization_passes(
-            module, debug, ctor, fast_math, native, auto_free, rounds=1 if debug else 2,
+            module, debug, ctor, fast_math, native, auto_free,
+            rounds=1 if debug or quick else 2, quick=quick,
         )
         if device:
             run_optimization_passes(device, debug, ctor, fast_math, False, auto_free, rounds=2)
@@ -146,7 +147,7 @@ def optimize(module, *, debug, ctor, fast_math, native=True, auto_free=False):
             device.close()
 
 
-def run_optimization_passes(module, debug, ctor, fast_math, native, auto_free, *, rounds):
+def run_optimization_passes(module, debug, ctor, fast_math, native, auto_free, *, rounds, quick=False):
     lib = module.lib
     machine = lib.target_machine() if native else None
     options = lib.function("CreatePassBuilderOptions", P)()
@@ -166,7 +167,7 @@ def run_optimization_passes(module, debug, ctor, fast_math, native, auto_free, *
                 run(b"default<O0>")
             else:
                 # LLVM-C runs pipelines without exposing PassBuilder callbacks.
-                # Apply the Codon passes before each default O3 pipeline.
+                # Apply the Codon passes before each default release pipeline.
                 inline_resumes(module, run)
                 optimize_openmp_thread_ids(module)
                 for function, allocations in allocation_sites(module, ALLOCATORS):
@@ -179,7 +180,7 @@ def run_optimization_passes(module, debug, ctor, fast_math, native, auto_free, *
                     for function, allocations in allocation_sites(module, ALLOCATORS):
                         free_noncaptured_allocations(module, function, allocations)
                 optimize_loops(module)
-                run(b"default<O3>")
+                run(b"default<O2>" if quick else b"default<O3>")
             cleanup_guards(module)
             prepare_debug(module, debug, ctor)
     finally:

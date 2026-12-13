@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ...bridge import List, Set, dataclass
+from dataclasses import dataclass
+from ...bridge import List, Set
 from ..base import Node, cast
 from ..flow import SeriesFlow
 from ..func import BodiedFunc, Func

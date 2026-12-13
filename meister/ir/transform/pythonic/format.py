@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from ....bridge import List, dataclass
+from dataclasses import dataclass
+from ....ast.types import Stdlib
+from ....bridge import List
 from ... import (
     ExtractInstr,
     FlowInstr,
@@ -386,7 +388,7 @@ def resolve_part(part, element_types, module):
             continue
         if access.kind == FieldAccess.INTEGER_ELEMENT:
             record = cast(RecordType, resolved.type)
-            if record and record.name == "Tuple":
+            if record and record.name == Stdlib.Tuple:
                 resolved.type = record.get_member_type(f"item{access.index + 1}")
                 if resolved.type is None:
                     return None

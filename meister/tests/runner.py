@@ -16,7 +16,7 @@ from .transforms import register_test_passes
 
 
 def compile_cir(cache, defines, case, *, fixture_passes=False):
-    file = str(case.path)
+    file = str(case.path.resolve())
     cache.fs.set_module0(file)
     node = parser.parse(file=file, code=case.code, line_offset=case.line)
     checked = typecheck_program(

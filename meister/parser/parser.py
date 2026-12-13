@@ -1,4 +1,5 @@
 import itertools
+from typing import cast
 
 from ..ast import nodes as ast
 from ..bridge import *

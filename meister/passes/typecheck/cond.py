@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast
 from ...error import TypecheckError
 from . import infer, utils
@@ -105,26 +106,30 @@ def typecheck_if(self: TypeVisitor, node: ast.IfStmt) -> ast.Stmt:
     See @c wrapExpr for more details.
     """
 
-    # Keep the argument cell: normalization replaces its expression before removing generics.
-    typ_arg = (
-        node.cond.items[1]
-        if isinstance(node.cond, ast.CallExpr) and len(node.cond.items) > 1
-        else None
-    )
     node.cond.expected_type = utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
     node.cond = self.visit_expr(node.cond)
+
+    target = None
+    if isinstance(node.cond, ast.CallExpr):
+        if len(node.cond.items) == 1 and node.cond.has(ast.Attr.ExprOrderedCall):
+            # Reordering removes the type operand and binds it to the first generic.
+            fn = node.cond.expr.type.func if node.cond.expr.type else None
+            if fn and fn.func_generics and fn.func_generics[0].type.can_realize():
+                target = ast.IdExpr(fn.func_generics[0].type.realized_name())
+        elif len(node.cond.items) == 2:
+            target = node.cond.items[1].value
 
     match node.cond:
         case ast.CallExpr(
             expr=ast.IdExpr() as fn_expr,
             items=[ast.CallExpr.Arg(value=ast.IdExpr(value=name)) as obj_arg, *_],
         ) if (
-            typ_arg
+            target
             and fn_expr.type
             and (fn := fn_expr.type.func)
             and fn.func_name.startswith(
                 (
-                    ast.types.mangle(cls="RTTIType", func="_isinstance"),
+                    ast.types.mangle(cls=Stdlib.RTTIType, func="_isinstance"),
                     ast.types.mangle(cls="Any", func="_isinstance"),
                 )
             )
@@ -137,10 +142,10 @@ def typecheck_if(self: TypeVisitor, node: ast.IfStmt) -> ast.Stmt:
             if node.if_suite:
                 renames = dict(node.if_suite.get(ast.Attr.LocalRenames, dict, {}))
                 source_name = utils.get_unmangled_name(self.ctx, original_name)
-                for alias, target in list(renames.items()):
+                for alias, prior_target in list(renames.items()):
                     # Previous aliases of an Optional-unwrapped match subject must be
                     # narrowed along with that subject before accessing subclass fields.
-                    if target in {source_name, original_name}:
+                    if prior_target in {source_name, original_name}:
                         renames[alias] = name
                 renames[source_name] = name
                 node.if_suite.set(ast.Attr.LocalRenames, renames)
@@ -154,7 +159,7 @@ def typecheck_if(self: TypeVisitor, node: ast.IfStmt) -> ast.Stmt:
                             ast.AssignStmt(
                                 ast.IdExpr(name),
                                 rhs=ast.CallExpr(
-                                    ast.IdExpr(getter), items=[obj_arg.value, typ_arg.value]
+                                    ast.IdExpr(getter), items=[obj_arg.value, target]
                                 ),
                             ),
                             node.if_suite,
@@ -194,7 +199,11 @@ def typecheck_if(self: TypeVisitor, node: ast.IfStmt) -> ast.Stmt:
         self.ctx, node.cond, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
     )
     with self.ctx.substitute("block_level", self.ctx.block_level + 1):
-        node.if_suite = ast.SuiteStmt.wrap(self.visit_stmt(node.if_suite))
+        if isinstance(node.cond, ast.IdExpr) and node.cond.value == "std.typing.TYPE_CHECKING":
+            with self.ctx.substitute("type_only_imports", True), self.ctx.substitute("return_early", False):
+                node.if_suite = ast.SuiteStmt.wrap(self.visit_stmt(node.if_suite))
+        else:
+            node.if_suite = ast.SuiteStmt.wrap(self.visit_stmt(node.if_suite))
         node.else_suite = (
             ast.SuiteStmt.wrap(self.visit_stmt(node.else_suite)) if node.else_suite else None
         )
@@ -275,7 +284,7 @@ def typecheck_pattern(self, var, pattern, suite):
 
     def instance(value, typ):
         # Convenience function to generate `isinstance(e, typ)` calls
-        return ast.CallExpr(ast.IdExpr("isinstance"), [value.clone(), ast.IdExpr(typ)])
+        return ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), [value.clone(), ast.IdExpr(typ)])
 
     # See the above examples for transformation details
     match pattern:
@@ -283,14 +292,14 @@ def typecheck_pattern(self, var, pattern, suite):
             return ast.IfStmt(ast.BinaryExpr(var, "is", pattern), suite)
         # Bool and int patterns
         case ast.IntExpr() | ast.BoolExpr():
-            typ = ast.types.Stdlib.Bool if isinstance(pattern, ast.BoolExpr) else "int"
+            typ = Stdlib.Bool if isinstance(pattern, ast.BoolExpr) else Stdlib.Int
             return ast.IfStmt(
                 instance(var, typ), ast.IfStmt(ast.BinaryExpr(var, "==", pattern), suite)
             )
         # Range pattern
         case ast.RangeExpr(start=start, stop=stop):
             return ast.IfStmt(
-                instance(var, "int"),
+                instance(var, Stdlib.Int),
                 ast.IfStmt(
                     ast.BinaryExpr(var, ">=", start),
                     ast.IfStmt(ast.BinaryExpr(var.clone(), "<=", stop), suite),
@@ -366,7 +375,7 @@ def typecheck_pattern(self, var, pattern, suite):
                     attribute = utils.get_temporary_var(self.ctx, "match_attr")
                     suite = ast.IfStmt(
                         ast.CallExpr(
-                            ast.IdExpr("hasattr"), [var.clone(), ast.StringExpr(arg.name)]
+                            ast.IdExpr(Stdlib.HasAttr), [var.clone(), ast.StringExpr(arg.name)]
                         ),
                         ast.TryStmt(
                             ast.AssignStmt(
@@ -406,29 +415,29 @@ def typecheck_pattern(self, var, pattern, suite):
                             ),
                             ast.IfStmt(
                                 ast.CallExpr(
-                                    ast.IdExpr("isinstance"), [ast.IdExpr(temporary), head.clone()]
+                                    ast.IdExpr(Stdlib.IsInstance), [ast.IdExpr(temporary), head.clone()]
                                 ),
                                 optional_suite,
                             ),
                         ),
                     ),
-                    ast.IfStmt(ast.CallExpr(ast.IdExpr("isinstance"), [var, head]), suite),
+                    ast.IfStmt(ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), [var, head]), suite),
                 )
 
     pattern = self.visit_expr(pattern)
     # transform to check for pattern errors
     if isinstance(pattern, ast.EllipsisExpr):
-        pattern = ast.CallExpr(ast.IdExpr("ellipsis"))
+        pattern = ast.CallExpr(ast.IdExpr(Stdlib.Ellipsis))
 
     # Fallback (`__match__`) pattern
     has_match = ast.CallExpr(
-        ast.IdExpr("hasattr"), items=[var.clone(), ast.StringExpr("__match__"), pattern.clone()]
+        ast.IdExpr(Stdlib.HasAttr), items=[var.clone(), ast.StringExpr("__match__"), pattern.clone()]
     )
     match_call = ast.CallExpr(
         ast.DotExpr(var.clone().clone(), "__match__"), items=[pattern.clone()]
     )
     same_type = ast.CallExpr(
-        ast.IdExpr("isinstance"),
+        ast.IdExpr(Stdlib.IsInstance),
         items=[
             ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Type), items=[var.clone()]),
             ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Type), items=[pattern.clone()]),

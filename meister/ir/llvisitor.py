@@ -5,6 +5,7 @@ from collections import Counter
 from copy import copy
 from types import SimpleNamespace
 
+from ..ast.types import Stdlib
 from .. import ir
 from ..ast.nodes import Node
 from . import llvm
@@ -19,6 +20,8 @@ class LLVMVisitor(ConstVisitor):
     layout: llvm.DataLayout
     debug: bool
     standalone: bool
+    session: object | None
+    typeinfo_updates: list[tuple[llvm.Value, tuple[llvm.Value, ...]]]
     fn: llvm.Function | None
     block: llvm.BasicBlock | None
     vars: dict[int, llvm.Value]
@@ -453,8 +456,14 @@ class LLVMVisitor(ConstVisitor):
         result.set_subprogram(scope)
         src = self.source(fn)
         loc = self.db.location(src.line, src.col, scope)
+        heap_access = irtools.has_attribute(fn, irtools._attribute_name("llvm_heap_access"))
+        heap_alignment = self.layout.heap_alignment()
         for block in result.blocks():
             for instr in block.instructions():
+                if heap_access and (
+                    instr._call("IsALoadInst", llvm.P, ()) or instr._call("IsAStoreInst", llvm.P, ())
+                ):
+                    instr.set_alignment(min(instr._call("GetAlignment", llvm.U, ()), heap_alignment))
                 if not instr.debug_location:
                     instr.set_debug_location(loc)
         return result
@@ -541,6 +550,7 @@ class LLVMVisitor(ConstVisitor):
         coro_id = m.intrinsic("llvm.coro.id")
         coro_begin = m.intrinsic("llvm.coro.begin")
         coro_size = m.intrinsic("llvm.coro.size", (self.i64,))
+        coro_align = m.intrinsic("llvm.coro.align", (self.i64,))
         coro_end = m.intrinsic("llvm.coro.end")
         coro_alloc = m.intrinsic("llvm.coro.alloc")
         coro_free = m.intrinsic("llvm.coro.free")
@@ -561,7 +571,19 @@ class LLVMVisitor(ConstVisitor):
 
         b.set_insert_point(alloc_block)
         size = b.create_call(coro_size)
-        alloc = b.create_call(self.alloc_func(False), (size,))
+        # The promise and spills can over-align a frame. coro.align folds after splitting.
+        one = self.i64.const_int(1)
+        align = b.create_call(coro_align)
+        over_aligned = b.create_icmp(llvm.Predicate.UGT, align, self.i64.const_int(self.layout.heap_alignment()))
+        padding = b.create_select(over_aligned, b.create_sub(align, one), self.i64.null())
+        raw = b.create_call(self.alloc_func(False), (b.create_add(size, padding),))
+        # The GC traces interior pointers, and coroutine frames are never explicitly freed.
+        index_type = m.int_type(8 * self.layout.pointer_size())
+        offset = padding if index_type == self.i64 else b.create_trunc(padding, index_type)
+        ptrmask = m.intrinsic("llvm.ptrmask", (self.ptr, index_type))
+        alloc = b.create_call(
+            ptrmask, (b.create_gep(self.i8, raw, (offset,)), b.create_xor(offset, index_type.const_int(-1))),
+        )
         b.create_br(start)
 
         b.set_insert_point(start)
@@ -892,7 +914,10 @@ class LLVMVisitor(ConstVisitor):
         if isinstance(typ, ir.RefType):
             exact = node.get_attribute(ir.ExactTypeAttribute)
             addr = self.field_address(value, typ, node.field, exact.type if exact else None)
-            return self.b.create_load(self.get_llvm_type(node.type), addr)
+            llvm_type = self.get_llvm_type(node.type)
+            load = self.b.create_load(llvm_type, addr)
+            load.set_alignment(min(self.layout.abi_alignment(llvm_type), self.layout.heap_alignment()))
+            return load
         idx = typ.get_member_index(node.field)
         assert idx >= 0
         return self.b.create_extract_value(value, idx)
@@ -904,7 +929,8 @@ class LLVMVisitor(ConstVisitor):
         self.b.set_insert_point(self.block)
         exact = node.get_attribute(ir.ExactTypeAttribute)
         addr = self.field_address(lhs, node.lhs.type, node.field, exact.type if exact else None)
-        self.b.create_store(rhs, addr)
+        store = self.b.create_store(rhs, addr)
+        store.set_alignment(min(self.layout.abi_alignment(rhs.type), self.layout.heap_alignment()))
         return lhs
 
     # C++: codon/cir/llvm/llvisitor.cpp:4113
@@ -1140,6 +1166,7 @@ class LLVMVisitor(ConstVisitor):
             self.b.create_unreachable()
             self.block = active
         self.b.set_insert_point(self.block)
+        self.set_debug_info_for_node(node)
         self.call(throw, (self.b.create_call(exc_alloc, (obj,)),))
 
     # C++: codon/cir/llvm/llvisitor.cpp:3785
@@ -1456,7 +1483,7 @@ class LLVMVisitor(ConstVisitor):
                     ir.BFloat16Type,
                 ),
             )
-            or info.base_name == "NoneType"
+            or info.base_name == Stdlib.NoneType
         )
         inline = self.layout.pointer_size() == 8 and size <= 8 and allow_inline
         fields = (

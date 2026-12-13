@@ -17,13 +17,16 @@ class AnyValue(Value):
         return self.module.get_int_type()
 
 
-def match(first, second, check_names=False):
+def match(first, second, check_names=False, var_id_match=False):
     """C++: codon/cir/util/matching.cpp. Compare CIR structure and node names."""
     active = set()
 
     def same_values(left, right):
         left, right = list(left), list(right)
         return len(left) == len(right) and all(compare(x, y) for x, y in zip(left, right))
+
+    def compare_vars(first, second):
+        return first.type.is_type(second.type) and (not var_id_match or first.id == second.id)
 
     def compare(first, second):
         if first is None or second is None:
@@ -48,7 +51,7 @@ def match(first, second, check_names=False):
         match first:
             case BodiedFunc():
                 return (
-                    first.type.is_type(second.type)
+                    compare_vars(first, second)
                     and same_values(first.args, second.args)
                     and same_values(first.symbols, second.symbols)
                     and compare(first.body, second.body)
@@ -57,7 +60,7 @@ def match(first, second, check_names=False):
             case ExternalFunc():
                 return (
                     first.unmangled_name == second.unmangled_name
-                    and first.type.is_type(second.type)
+                    and compare_vars(first, second)
                     and same_values(first.args, second.args)
                 )
             case InternalFunc():
@@ -65,14 +68,14 @@ def match(first, second, check_names=False):
                     first.parent_type is second.parent_type
                     and first.intrinsic == second.intrinsic
                     and first.intrinsic_type is second.intrinsic_type
-                    and first.type.is_type(second.type)
+                    and compare_vars(first, second)
                     and same_values(first.args, second.args)
                 )
             case LLVMFunc():
                 return (
                     first.llvm_declares == second.llvm_declares
                     and first.llvm_body == second.llvm_body
-                    and first.type.is_type(second.type)
+                    and compare_vars(first, second)
                     and same_values(first.args, second.args)
                     and len(first.llvm_literals) == len(second.llvm_literals)
                     and all(
@@ -84,11 +87,11 @@ def match(first, second, check_names=False):
             case Func():
                 return False
             case Var():
-                return first.type.is_type(second.type)
+                return compare_vars(first, second)
             case VarValue():
-                return first.var.type.is_type(second.var.type)
+                return compare_vars(first.var, second.var)
             case PointerValue():
-                return first.var.type.is_type(second.var.type) and first.fields == second.fields
+                return compare_vars(first.var, second.var) and first.fields == second.fields
             case CustomConst() | CustomFlow() | CustomInstr():
                 return first.match(second)
             case Const():

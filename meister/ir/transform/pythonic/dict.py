@@ -42,7 +42,10 @@ class DictArithmeticOptimization(OperatorPass):
             default = cast(Const, get.args[2])
         elif get_func_.unmangled_name != "__getitem__" or len(get.args) != 2:
             return
-        if not (match(dictionary, get.args[0]) and match(key, get.args[1])):
+        if not (
+            match(dictionary, get.args[0], var_id_match=True)
+            and match(key, get.args[1], var_id_match=True)
+        ):
             return
 
         second = operation.back()

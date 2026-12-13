@@ -2,8 +2,10 @@
 
 import io
 from abc import abstractmethod
+from builtins import SyntaxError
 from collections.abc import Iterator, Callable
-from typing import Any, Literal, Optional
+from enum import Enum
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple
 Generator = Iterator
 
 

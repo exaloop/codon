@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from ....ast.types import Stdlib
 from ....ast.types import mangle
 from ... import (
     AssignInstr, BodiedFunc, BreakInstr, CallInstr, ExtractInstr, FlowInstr, ForFlow,
@@ -359,7 +360,7 @@ class GeneratorLoopFusion(OperatorPass):
         tuple_ = cast(CallInstr, uses.assignment.rhs) if uses.valid() else None
         constructor = get_func(tuple_.callee) if tuple_ else None
         record = cast(RecordType, constructor.parent_type) if constructor else None
-        if not record or record.name != "Tuple" or constructor.unmangled_name != "__new__":
+        if not record or record.name != Stdlib.Tuple or constructor.unmangled_name != "__new__":
             return False
         index = cast(RecordType, extract.val.type).get_member_index(extract.field)
         if not 0 <= index < len(tuple_.args):

@@ -398,7 +398,10 @@ class Param(Node):
 
         if self.status is Param.Status.Value:
             match self.type:
-                case IdExpr(value="type" | "TypeTrait") | IndexExpr(expr=IdExpr(value="TypeTrait")):
+                case (
+                    IdExpr(value="type" | "TypeTrait" | types.Stdlib.Type | types.Stdlib.TypeTrait)
+                    | IndexExpr(expr=IdExpr(value="TypeTrait" | types.Stdlib.TypeTrait))
+                ):
                     self.status = Param.Status.Generic
                 case type if type:
                     static_kind = get_static_generic(type)
@@ -800,7 +803,7 @@ class GeneratorExpr(Expr):
         TupleGenerator = 3
         DictGenerator = 4
 
-    @dataclass
+    @dataclass(init=False)
     class _Comprehension(Expr):
         """Parser-only carrier used until a GeneratorExpr loop nest is built."""
 
@@ -808,6 +811,13 @@ class GeneratorExpr(Expr):
         iter: Expr
         ifs: list[Expr]
         is_async: bool = False
+
+        def __init__(self, target: Expr, iter: Expr, ifs: list[Expr], is_async: bool = False):
+            super().__init__()
+            self.target = target
+            self.iter = iter
+            self.ifs = ifs
+            self.is_async = is_async
 
     kind: GeneratorExpr.Kind = Kind.Generator
     loops: ForStmt
@@ -1079,7 +1089,7 @@ class CallExpr(Expr, ItemIterator):
                 if isinstance(i, CallExpr.Arg):
                     self.items.append(CallExpr.Arg(i.value, name=i.name, info=i.info))
                 elif isinstance(i, Expr):
-                    self.items.append(CallExpr.Arg(i, **kwargs))
+                    self.items.append(CallExpr.Arg(i, info=self.info))
                 else:
                     raise NodeError(i, "invalid CallExpr argument")
         self.expr = expr
@@ -2255,8 +2265,8 @@ class ClassStmt(Stmt, ItemIterator):
     def is_class_var(param: Param):
         match param.type:
             case None:
-                return True
-            case IndexExpr(expr=IdExpr(value="ClassVar")):
+                return param.default is not None  # deduced fields have neither.
+            case IndexExpr(expr=IdExpr(value="ClassVar" | types.Stdlib.ClassVar)):
                 return True
             case _:
                 return False
@@ -2345,7 +2355,7 @@ class ClassStmt(Stmt, ItemIterator):
             self.has(Attr.Tuple)
             or self.has(Attr.Internal)
             or self.has(Attr.Dataclass)
-            or self.items
+            or any(not param.is_generic() for param in self.items)
         ):
             self.set(Attr.ClassDeduce)
         if not self.has(Attr.Tuple):
@@ -2529,8 +2539,14 @@ class CommentStmt(Stmt):
 
 def get_static_generic(expr: Expr | None):
     match expr:
+        case IdExpr(value=types.Stdlib.LiteralInt):
+            return types.Type.Behaviour.Int
+        case IdExpr(value=types.Stdlib.LiteralStr):
+            return types.Type.Behaviour.String
+        case IdExpr(value=types.Stdlib.LiteralBool):
+            return types.Type.Behaviour.Bool
         case IndexExpr(expr=IdExpr(value="Static" | "Literal"), index=IdExpr(value=v)):
-            return types.Type.Behaviour.literal_from_string(v)
+            return types.Type.Behaviour.literal_from_string(v.removeprefix("."))
         case _:
             return types.Type.Behaviour.Runtime
 
@@ -2681,7 +2697,7 @@ def dump(
             if key not in formatted_types:
                 formatted_types[key] = node.to_string(mode=2)
             return formatted_types[key], True
-        elif isinstance(node, Node):  # , Node.Attribute, StringExpr.FormatSpec)):
+        elif isinstance(node, Node) or (not CODON and isinstance(node, Node.Attribute)):
             if isinstance(node, SuiteStmt):
                 node = cast(SuiteStmt, node)
                 if not node.items:

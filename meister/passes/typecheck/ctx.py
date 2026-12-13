@@ -5,7 +5,9 @@ import copy
 from sys import intern
 
 from ... import ast, cache
-from ...bridge import Dict, List, Set, contextmanager, dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass
+from ...bridge import Dict, List, Set
 from ...cache import Import
 
 
@@ -291,6 +293,9 @@ class TypeContext:
     _module_identifier: str
     # Set if the standard library is currently being loaded.
     is_stdlib_loading: bool = False
+    type_only_imports: bool = False
+    defer_type_realization: bool = False
+    class_headers: dict[tuple[str, int, int, str], Item]
     # The current type-checking level (for type instantiation and generalization).
     typecheck_level: int = 0
     changed_nodes: int = 0
@@ -351,6 +356,9 @@ class TypeContext:
         self.bases = [Base()] if bases is None else bases
         self.module = module or Import.File(Import.File.Status.External)
         self.is_stdlib_loading = is_stdlib_loading
+        self.type_only_imports = False
+        self.defer_type_realization = False
+        self.class_headers = {}
         self.typecheck_level = typecheck_level
         self.changed_nodes = changed_nodes
         self.realization_depth = realization_depth
@@ -514,17 +522,26 @@ class TypeContext:
         """
         Return a topmost object with a given identifier or None if it does not exist.
         """
+        forward = None
         values = self.map.get(name)
         if values:
-            is_mangled = "." in name
+            if "." in name:
+                return values[0]
             base = in_base if in_base is not None else self.base_name
             for item in values:
-                if not is_mangled and not base.startswith(item.base):
+                same_base = item.base == base
+                if not same_base and not base.startswith(item.base):
                     continue
-                if is_mangled or item.base != base or time == 0 or item.module != self.module_name:
-                    return item  # avoid middle realizations
-                if item.time <= time:
-                    return item
+                if same_base and time and item.module == self.module_name and item.time > time:
+                    continue
+                # Forward names are for annotations. Existing items retain runtime precedence.
+                if (
+                    not self.defer_type_realization and in_base is None and name != item.canonical
+                    and item.is_type and item.canonical in self.cache.incomplete_classes
+                ):
+                    forward = forward or item
+                    continue
+                return item
 
         # Item is not found in the current module. Time to look in the standard library!
         # Note: the standard library items cannot be dominated.
@@ -534,8 +551,8 @@ class TypeContext:
         # Maybe we are looking for a canonical identifier?
         type_ctx = self.cache.type_ctx
         if type_ctx and type_ctx is not self:
-            return type_ctx.get(name)
-        return None
+            return type_ctx.get(name) or forward
+        return forward
 
     def generate_canonical_name(
         self, name: str, include_base: bool = False, no_suffix: bool = False
@@ -545,12 +562,17 @@ class TypeContext:
         if "." in name:
             return name
         include_base = include_base and not name.startswith("%")
+        if (
+            not include_base and self.module.module == "internal.core" and self.is_global
+            and name and not name.startswith("%")
+        ):
+            new_name = "." + new_name
         if include_base:
             base = self.base_name or self.module_name
             if base == "std.internal.core":
                 no_suffix = True
-                base = ""
-            new_name = ("" if not base else f"{base}.") + new_name
+                base = "."
+            new_name = (base if base in ("", ".") else base + ".") + new_name
         number = self.cache.identifier_count.get(new_name, 0)
         self.cache.identifier_count[new_name] = number + 1
         if not no_suffix:

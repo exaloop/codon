@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast, cache
 from ...error import TypecheckError
 from . import utils
@@ -24,12 +25,12 @@ def typecheck_assert(self: TypeVisitor, node: ast.AssertStmt) -> ast.Stmt:
 
     message = ast.StringExpr("")
     if node.message:
-        message = ast.CallExpr(ast.IdExpr("str"), items=[node.message])
+        message = ast.CallExpr(ast.IdExpr(Stdlib.String), items=[node.message])
     base = self.ctx.base
     is_test = self.ctx.in_function and base and base.func and base.func.has(ast.Attr.Test)
     call = ast.CallExpr(
         ast.DotExpr(
-            ast.IdExpr("__internal__"),
+            ast.IdExpr(Stdlib.Internal),
             member="seq_assert_test" if is_test else "seq_assert",
         ),
         items=[ast.StringExpr(node.info.file), ast.IntExpr(node.info.line), message],
@@ -99,7 +100,7 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
         exception_class = (
             None if catch.exc is None else utils.extract_class_type(self.ctx, catch.exc)
         )
-        if exception_class and exception_class == "pyobj":
+        if exception_class and exception_class == Stdlib.PyObject:
             if not node.has(ast.Attr.TryPyVar):
                 # Transform python.Error exceptions
                 node.set(ast.Attr.TryPyVar, utils.get_temporary_var(self.ctx, "pyexc"))
@@ -114,7 +115,7 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
             catch.suite = ast.SuiteStmt(
                 ast.IfStmt(
                     ast.CallExpr(
-                        ast.IdExpr("isinstance"),
+                        ast.IdExpr(Stdlib.IsInstance),
                         items=[ast.DotExpr(ast.IdExpr(py_var), member="pytype"), catch.exc],
                     ),
                     if_suite=ast.SuiteStmt(catch.suite, ast.BreakStmt()),

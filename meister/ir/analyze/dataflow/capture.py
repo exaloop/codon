@@ -9,7 +9,7 @@ from ...util.operator import Operator
 from ...util.side_effect import (
     DERIVES_ATTR, NO_CAPTURE_ATTR, NO_SIDE_EFFECT_ATTR, PURE_ATTR, SELF_CAPTURES_ATTR,
 )
-from ...util.visitor import ConstVisitor
+from ...util.visitor import ConstVisitor, Visitor
 from ..analysis import Analysis
 from .cfg import AssignKind, CFBlock, CFGraph, SyntheticAssignInstr
 from .dominator import DominatorResult
@@ -106,19 +106,33 @@ class RDManager:
         return self.rd.is_invalid(var)
 
 
+@dataclass
+class Causes:
+    values: list[Value] = field(default_factory=list)
+    ids: set[int] = field(default_factory=set)
+
+    def insert(self, cause):
+        cause = cause.get_actual()
+        if cause.id not in self.ids:
+            self.ids.add(cause.id)
+            self.values.append(cause)
+
+
 @dataclass(init=False, eq=False)
 class DerivedSet:
     func: Func
     root: Var | None
     args: list[int]
     derived_values: set[int]
-    derived_vars: dict[int, dict[int, Value]]
+    derived_vars: dict[int, Causes]
+    backward_progress: dict[tuple[int, int, int], int]
     result: CaptureInfo
 
     def __init__(self, func, root=None):
         self.func, self.root = func, root
         self.args = [arg.id for arg in func.args] if root else []
         self.derived_values, self.derived_vars = set(), {}
+        self.backward_progress = {}
         self.result = CaptureInfo()
 
     def set_extern_captured(self):
@@ -134,7 +148,7 @@ class DerivedSet:
         if var.global_ or rd.is_invalid(var):
             return True
         reached = rd.get_reaching_definitions(var, location)
-        return any(reached & rd.get_reaching_definitions(var, cause) for cause in causes.values())
+        return any(reached & rd.get_reaching_definitions(var, cause) for cause in causes.values)
 
     def set_var_derived(self, var, cause, should_arg_capture=True):
         if not should_track(var):
@@ -146,14 +160,16 @@ class DerivedSet:
             for index, argument in enumerate(self.args):
                 if argument == identifier and index not in self.result.arg_captures:
                     self.result.arg_captures.append(index)
-        self.derived_vars.setdefault(identifier, {}).setdefault(cause.id, cause)
+        if identifier not in self.derived_vars:
+            self.derived_vars[identifier] = Causes()
+        self.derived_vars[identifier].insert(cause)
 
     def set_derived(self, value):
         if should_track(value):
             self.derived_values.add(value.id)
 
     def size(self):
-        return len(self.derived_values) + sum(map(len, self.derived_vars.values()))
+        return len(self.derived_values) + sum(len(causes.values) for causes in self.derived_vars.values())
 
 
 @dataclass(init=False, eq=False)
@@ -171,7 +187,8 @@ class ExtractVars(ConstVisitor):
 
     def visit_VarValue(self, value):
         if should_track(value.var):
-            self.variables[value.var.id] = value.var
+            # Some variables, such as argv and CFG temporaries, have no module ID entry.
+            self.variables[value.var.id] = value.var.get_actual()
 
     visit_PointerValue = visit_VarValue
 
@@ -184,11 +201,12 @@ class ExtractVars(ConstVisitor):
             return
         summary = self.context.get(fn)
         for index, arg in enumerate(value):
-            if should_track(arg):
-                # Variadic C calls may supply more arguments than the signature.
-                info = summary[index] if index < len(summary) else CaptureInfo.unknown(fn, arg.type)
-                if info.return_captures:
-                    self.visit(arg)
+            # Variadic C calls may supply more arguments than the signature.
+            if should_track(arg) and (
+                summary[index].return_captures if index < len(summary)
+                else should_track(get_return_type(fn))
+            ):
+                self.visit(arg)
 
     def visit_YieldInInstr(self, value):
         # The value injected into a generator can be externally reachable.
@@ -212,22 +230,25 @@ def extract_vars(context, value):
 
 
 @dataclass(init=False, eq=False)
-class CaptureTracker(Operator):
+class CaptureTracker(Visitor):
     context: "CaptureContext"
     cfg: CFGraph
     rd: RDManager
     order: OrderCache
     dsets: list[DerivedSet]
+    remaining_cursors: int
+    extracted_vars: dict[int, tuple[list[Var], bool]]
 
     def __init__(self, context, fn, value=None):
-        super().__init__()
         self.context = context
         self.cfg = context.reaching.cfg_result.graphs[fn.id]
         self.rd = RDManager(context.reaching.results[fn.id])
         self.order = OrderCache(self.cfg)
         self.dsets = []
+        self.remaining_cursors = 0
+        self.extracted_vars = {}
         if value is not None:
-            variables, escapes = extract_vars(context, value)
+            variables, escapes = self.vars_of(value)
             derived = DerivedSet(fn)
             if escapes:
                 derived.set_extern_captured()
@@ -247,6 +268,12 @@ class CaptureTracker(Operator):
                     derived.set_var_derived(arg, assignments[arg.id])
                     self.dsets.append(derived)
 
+    def vars_of(self, value):
+        # Recursive summaries may change after this solve.
+        if value.id not in self.extracted_vars:
+            self.extracted_vars[value.id] = extract_vars(self.context, value)
+        return self.extracted_vars[value.id]
+
     def sets_of_value(self, value):
         if value is not None:
             for derived in self.dsets:
@@ -260,25 +287,39 @@ class CaptureTracker(Operator):
         if from_escapes:
             derived.set_extern_captured()
         for to_var in to_vars:
-            for to_cause in list(derived.derived_vars.get(to_var.id, {}).values()):
-                if isinstance(to_cause, (AssignInstr, SyntheticAssignInstr)):
-                    continue
-                if self.order.happens_before(to_cause, cause):
-                    continue
-                if to_var.global_ or self.rd.is_invalid(to_var) or (
-                    self.rd.get_reaching_definitions(to_var, cause)
-                    & self.rd.get_reaching_definitions(to_var, to_cause)
-                ):
-                    for var in from_vars:
-                        derived.set_var_derived(var, to_cause)
+            causes = derived.derived_vars.get(to_var.id)
+            if not causes:
+                continue
+            to_causes = causes.values
+            for from_var in from_vars:
+                start = 0
+                if len(to_causes) > 4:
+                    key = cause.id, to_var.id, from_var.id
+                    if key in derived.backward_progress:
+                        start = derived.backward_progress[key]
+                        derived.backward_progress[key] = len(to_causes)
+                    elif self.remaining_cursors:
+                        derived.backward_progress[key] = len(to_causes)
+                        self.remaining_cursors -= 1
+                for index in range(start, len(to_causes)):
+                    to_cause = to_causes[index]
+                    if isinstance(to_cause, (AssignInstr, SyntheticAssignInstr)):
+                        continue
+                    if self.order.happens_before(to_cause, cause):
+                        continue
+                    if to_var.global_ or self.rd.is_invalid(to_var) or (
+                        self.rd.get_reaching_definitions(to_var, cause)
+                        & self.rd.get_reaching_definitions(to_var, to_cause)
+                    ):
+                        derived.set_var_derived(from_var, to_cause)
 
     def link(self, source, target, cause):
-        from_vars, from_escapes = extract_vars(self.context, source)
+        from_vars, from_escapes = self.vars_of(source)
         is_var = isinstance(target, Var)
         if is_var:
             to_vars, to_escapes = [target], False
         else:
-            to_vars, to_escapes = extract_vars(self.context, target)
+            to_vars, to_escapes = self.vars_of(target)
 
         for derived in self.sets_of_value(source):
             if to_escapes:
@@ -291,26 +332,26 @@ class CaptureTracker(Operator):
         for derived in target_sets:
             self.backward_link(derived, cause, to_vars, from_vars, from_escapes)
 
-    def handle_VarValue(self, value):
+    def visit_VarValue(self, value):
         for derived in self.sets_of_var(value.var, value):
             derived.set_derived(value)
 
-    handle_PointerValue = handle_VarValue
+    visit_PointerValue = visit_VarValue
 
-    def handle_AssignInstr(self, value):
+    def visit_AssignInstr(self, value):
         self.link(value.rhs, value.lhs, value)
 
-    def handle_ExtractInstr(self, value):
+    def visit_ExtractInstr(self, value):
         if should_track(value):
             for derived in self.sets_of_value(value.val):
                 derived.set_derived(value)
 
-    def handle_InsertInstr(self, value):
+    def visit_InsertInstr(self, value):
         self.link(value.rhs, value.lhs, value)
         for derived in self.sets_of_value(value.lhs):
             derived.result.modified = True
 
-    def handle_CallInstr(self, value):
+    def visit_CallInstr(self, value):
         fn = get_func(value.callee)
         if fn:
             summary = self.context.get(fn)
@@ -331,7 +372,7 @@ class CaptureTracker(Operator):
                 if info.modified:
                     derived.result.modified = True
 
-    def handle_ForFlow(self, value):
+    def visit_ForFlow(self, value):
         if not should_track(value.var):
             return
         for derived in self.sets_of_value(value.iter):
@@ -344,31 +385,40 @@ class CaptureTracker(Operator):
             for assignment in assignments:
                 derived.set_var_derived(value.var, assignment)
 
-    def handle_TernaryInstr(self, value):
+    def visit_TernaryInstr(self, value):
         for operand in (value.true_value, value.false_value):
             for derived in self.sets_of_value(operand):
                 derived.set_derived(value)
 
-    def handle_FlowInstr(self, value):
+    def visit_FlowInstr(self, value):
         for derived in self.sets_of_value(value.value):
             derived.set_derived(value)
 
-    def handle_ReturnInstr(self, value):
+    def visit_ReturnInstr(self, value):
         for derived in self.sets_of_value(value.value):
             derived.result.return_captures = True
 
-    handle_YieldInstr = handle_ReturnInstr
-    handle_AwaitInstr = handle_ReturnInstr
+    visit_YieldInstr = visit_ReturnInstr
+    visit_AwaitInstr = visit_ReturnInstr
 
-    def handle_ThrowInstr(self, value):
+    def visit_ThrowInstr(self, value):
         for derived in self.sets_of_value(value.value):
             derived.set_extern_captured()
 
     def run_to_completion(self, fn):
+        # Replay the same visit order without rebuilding the traversal's seen set.
+        nodes = []
+
+        class Order(Operator):
+            def pre_hook(self, node):
+                nodes.append(node)
+
+        Order().process(fn)
+        self.remaining_cursors = len(nodes)
         while True:
             previous = sum(derived.size() for derived in self.dsets)
-            self.process(fn)
-            self.reset()
+            for node in nodes:
+                self.visit(node)
             if sum(derived.size() for derived in self.dsets) == previous:
                 return
 
@@ -380,7 +430,6 @@ def no_capture_info(fn, derives):
 @dataclass
 class CaptureContext:
     reaching: RDResult
-    dominating: DominatorResult
     known_results: dict[int, list[CaptureInfo]] | None = None
     results: dict[int, list[CaptureInfo]] = field(default_factory=dict)
 
@@ -388,6 +437,11 @@ class CaptureContext:
         identifier = fn.id
         if self.known_results is not None and identifier in self.known_results:
             return self.known_results[identifier]
+        if identifier not in self.results:
+            self.results[identifier] = self.analyze(fn)
+        return self.results[identifier]
+
+    def analyze(self, fn):
         if isinstance(fn, (ExternalFunc, LLVMFunc)):
             derives = has_attribute(fn, DERIVES_ATTR)
             if has_attribute(fn, SELF_CAPTURES_ATTR):
@@ -406,16 +460,14 @@ class CaptureContext:
             return no_capture_info(fn, fn.intrinsic_derives_from_arguments())
 
         assert isinstance(fn, BodiedFunc), "unknown function type"
-        if identifier not in self.results:
-            # Seed recursive calls conservatively until the body is analyzed.
-            self.results[identifier] = [CaptureInfo.unknown(fn, arg.type) for arg in fn.args]
-            tracker = CaptureTracker(self, fn)
-            tracker.run_to_completion(fn)
-            derived = iter(tracker.dsets)
-            self.results[identifier] = [
-                next(derived).result if should_track(arg) else CaptureInfo() for arg in fn.args
-            ]
-        return self.results[identifier]
+        if not any(should_track(arg) for arg in fn.args):
+            return [CaptureInfo() for _ in fn.args]
+        # Seed recursive calls conservatively until the body is analyzed.
+        self.results[fn.id] = [CaptureInfo.unknown(fn, arg.type) for arg in fn.args]
+        tracker = CaptureTracker(self, fn)
+        tracker.run_to_completion(fn)
+        derived = iter(tracker.dsets)
+        return [next(derived).result if should_track(arg) else CaptureInfo() for arg in fn.args]
 
 
 @dataclass
@@ -439,18 +491,17 @@ class CaptureAnalysis(Analysis):
     def run(self, module):
         reaching = self.get_analysis_result(self.rd_analysis_key)
         dominating = self.get_analysis_result(self.dom_analysis_key)
-        context = CaptureContext(reaching, dominating)
-        return CaptureResult(reaching, dominating, {
-            fn.id: context.get(fn)
-            for node in (module.main_func, *module)
-            if (fn := cast(Func, node)) is not None
-        })
+        context = CaptureContext(reaching)
+        for node in (module.main_func, *module):
+            if (fn := cast(Func, node)) is not None:
+                context.get(fn)
+        return CaptureResult(reaching, dominating, context.results)
 
 
 def escapes(fn, value, captures):
     if not should_track(value):
         return CaptureInfo()
-    context = CaptureContext(captures.rd_result, captures.dom_result, captures.results)
+    context = CaptureContext(captures.rd_result, captures.results)
     tracker = CaptureTracker(context, fn, value)
     tracker.run_to_completion(fn)
     return tracker.dsets[0].result

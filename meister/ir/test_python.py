@@ -78,14 +78,19 @@ class PythonPortTests(unittest.TestCase):
 
         self.assertIs(get_dispatch(SimpleNamespace(ctx=Context()), "f"), current)
 
-    def test_isinstance_narrowing_reuses_transformed_target(self):
+    def test_isinstance_narrowing_uses_ordered_call_generic(self):
         from ..passes.typecheck import cond, utils
 
         cc = Cache("codon")
         raw = codon_ast.DotExpr(codon_ast.IdExpr("X"), "T")
-        target = codon_ast.IdExpr("type[int]", done=True)
+        target = codon_ast.types.Class("Target", cache=cc)
         fn = codon_ast.types.Function(
-            codon_ast.FunctionStmt(codon_ast.types.mangle(cls="RTTIType", func="_isinstance")),
+            codon_ast.FunctionStmt(
+                codon_ast.types.mangle(
+                    cls=codon_ast.types.Stdlib.RTTIType, func="_isinstance"
+                )
+            ),
+            [codon_ast.types.Generic("T", target)],
             cache=cc,
         )
         original = codon_ast.CallExpr(codon_ast.IdExpr("isinstance"), [codon_ast.IdExpr("x"), raw])
@@ -93,13 +98,11 @@ class PythonPortTests(unittest.TestCase):
             codon_ast.IdExpr("isinstance", type=fn), [codon_ast.IdExpr("x")]
         )
 
-        def visit_expr(node):
-            original.items[1].value = target
-            return normalized
+        normalized.set(codon_ast.Attr.ExprOrderedCall)
 
         visitor = SimpleNamespace(
             ctx=SimpleNamespace(cache=cc, generate_canonical_name=lambda name: name + ".1"),
-            visit_expr=visit_expr,
+            visit_expr=lambda node: normalized,
             visit_stmt=lambda node: node,
         )
         with (
@@ -110,7 +113,7 @@ class PythonPortTests(unittest.TestCase):
                 visitor, codon_ast.IfStmt(original, if_suite=codon_ast.SuiteStmt())
             )
         getter = result.items[1].if_suite.items[0].rhs
-        self.assertIs(getter.items[1].value, target)
+        self.assertEqual(getter.items[1].value.value, target.realized_name())
 
     def test_call_arguments_bind_function_generics_without_instantiating(self):
         from ..passes.typecheck import call, utils
@@ -164,17 +167,12 @@ class PythonPortTests(unittest.TestCase):
         types = codon_ast.types
         cc = Cache("codon")
         first, second = types.Class("First", cache=cc), types.Class("Second", cache=cc)
-        original = types.Class(
-            "Box", [types.Generic("T", first)], [types.Generic("Hidden", first)], cache=cc
-        )
+        original = types.Class("Box", [types.Generic("T", first)], cache=cc)
         copied = types.Class(base=original)
         self.assertIsNot(copied.generics[0], original.generics[0])
-        self.assertIsNot(copied.hidden_generics[0], original.hidden_generics[0])
         self.assertIs(copied.generics[0].type, first)
         copied.generics[0].type = second
-        copied.hidden_generics[0].type = second
         self.assertIs(original.generics[0].type, first)
-        self.assertIs(original.hidden_generics[0].type, first)
 
     def test_pointer_argument_uses_head_of_statement_expression(self):
         from ..passes.typecheck import special, utils
@@ -418,17 +416,19 @@ class PythonPortTests(unittest.TestCase):
         self.assertEqual(release.execution_order, [
             "core-pythonic-dict-arithmetic-opt",
             "core-pythonic-list-addition-opt",
-            "core-pythonic-str-addition-opt",
             "core-pythonic-generator-argument-opt",
             "core-pythonic-enumerate-opt",
-            "core-pythonic-io-cat-opt",
             "core-pythonic-formatting-opt",
+            "core-numpy-array-literal",
             "core-pipeline-lowering",
             "core-imperative-for-lowering",
             "core-missing-return-lowering",
             "core-throw-lowering",
             "core-numpy-inline",
             "core-folding-pass-group",
+            "core-pythonic-str-append-opt",
+            "core-pythonic-str-addition-opt",
+            "core-pythonic-io-cat-opt",
             "core-numpy-fusion",
             "core-pythonic-generator-loop-fusion",
             "core-numpy-lifetime",

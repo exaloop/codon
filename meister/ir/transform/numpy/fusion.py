@@ -32,7 +32,7 @@ def is_basic_index_type(typ, types):
     if typ.is_type(types.i64) or typ.is_type(types.none):
         return True
     slice_ = typ.name.startswith(Stdlib.Slice + "[")
-    if not slice_ and not typ.name.startswith("Tuple["):
+    if not slice_ and not typ.name.startswith(Stdlib.Tuple + "["):
         return False
     generics = typ.get_generics()
     return bool(generics) and all(
@@ -67,7 +67,7 @@ def is_safe_fusion_leaf(value, types, effects):
         safe = all(
             (typ := NumPyType.get(arg.type, types)) and not typ.is_array() for arg in args
         )
-    safe |= len(args) == 1 and fn.name.startswith("Int.__suffix_j__:") and args[0].type.is_type(types.i64)
+    safe |= len(args) == 1 and fn.name.startswith(Stdlib.Int + ".__suffix_j__:") and args[0].type.is_type(types.i64)
     safe |= (
         array_method and name == "__getitem__" and len(args) == 2
         and NumPyType.get(args[0].type, types).is_array()
@@ -477,7 +477,7 @@ def get_full_slice_destination(call_, callee):
         empty_fn = get_func(empty.callee) if empty else None
         if (
             not empty_fn or not bound.type.is_type(optional_int)
-            or not empty_fn.name.startswith("Optional[Int[64]]:Optional.__new__:")
+            or not empty_fn.name.startswith(f"{Stdlib.Optional}[{Stdlib.Int64}]:{Stdlib.Optional}.__new__:")
             or empty.args
         ):
             return None

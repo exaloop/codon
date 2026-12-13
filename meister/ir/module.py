@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..bridge import Dict, List, dataclass
+from dataclasses import dataclass
+from ..bridge import Dict, List
 from .base import Node, cast
 from .const import BoolConst, BytesConst, FloatConst, IntConst, StringConst
 from .func import BodiedFunc, InternalFunc, Intrinsic
@@ -353,16 +354,22 @@ class Module(Node):
 
     # C++: codon/cir/module.cpp:274
     def get_pointer_type(self, base=None):
-        return self.get_or_realize_type("Ptr", [base or self.get_int_type(8, False)])
+        from ..ast.types import Stdlib
+
+        return self.get_or_realize_type(Stdlib.Ptr, [base or self.get_int_type(8, False)])
 
     # C++: codon/cir/module.cpp:280
     def get_generator_type(self, base):
-        return self.get_or_realize_type("Generator", [base])
+        from ..ast.types import Stdlib
+
+        return self.get_or_realize_type(Stdlib.Generator, [base])
 
     # C++: codon/cir/module.cpp:284
     def get_optional_type(self, base):
         """Canonicalize optional and NoneType layers through the typechecker."""
-        return self.get_or_realize_type("Optional", [base])
+        from ..ast.types import Stdlib
+
+        return self.get_or_realize_type(Stdlib.Optional, [base])
 
     # C++: codon/cir/module.cpp:288
     def get_func_type(self, return_type, arg_types, variadic=False):
@@ -383,11 +390,13 @@ class Module(Node):
 
     # C++: codon/cir/module.cpp:304
     def get_int_type(self, length=64, sign=True):
+        from ..ast.types import Stdlib
+
         # Check for core 'int' type.
         return (
             self.unsafe_get_int_type(length, sign)
             if length == 64 and sign
-            else self.get_or_realize_type("Int" if sign else "UInt", [length])
+            else self.get_or_realize_type(Stdlib.Int if sign else Stdlib.UInt, [length])
         )
 
     # C++: codon/cir/module.cpp:311
@@ -404,7 +413,9 @@ class Module(Node):
 
     # C++: codon/cir/module.cpp:333
     def get_none_type(self):
-        return self.get_or_realize_type("NoneType")
+        from ..ast.types import Stdlib
+
+        return self.get_or_realize_type(Stdlib.NoneType)
 
     # C++: codon/cir/module.cpp:335
     def get_int(self, value):

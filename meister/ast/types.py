@@ -54,45 +54,79 @@ class Stdlib:
     Any = mangle(cls="Any")
     Array = mangle(cls="Array")
     BaseException = mangle(cls="BaseException", module="std.internal.types.error")
-    Bool = mangle(cls="bool")
-    Callable = mangle(cls="Callable")
-    Capsule = mangle(cls="Capsule")
-    CObj = mangle(cls="cobj")
+    Bool = ".bool"
+    Callable = ".Callable"
+    Capsule = ".Capsule"
     Complex = mangle(cls="complex", module="std.internal.types.complex")
     Complex64 = mangle(cls="complex64", module="std.internal.types.complex")
-    Coroutine = mangle(cls="Coroutine")
+    Coroutine = ".Coroutine"
     Dict = mangle(var="Dict")
-    Float = mangle(cls="float")
-    Float16 = mangle(cls="float16")
-    Function = mangle(cls="Function")
-    Generator = mangle(cls="Generator")
-    Int = mangle(cls="Int")
+    Float = ".float"
+    Float16 = ".float16"
+    Function = ".Function"
+    Generator = ".Generator"
+    Int = ".Int"
     List = mangle(cls="List", module="std.internal.types.collections.list")
-    FixedDict = mangle(cls="FixedDict")
+    FixedDict = ".FixedDict"
+    LiteralTuple = ".LiteralTuple"
     NDArray = mangle(cls="ndarray", module="std.numpy.ndarray")
-    NoneType = mangle(cls="NoneType")
-    Object = mangle(cls="object")
-    Optional = mangle(cls="Optional")
-    Ptr = mangle(cls="Ptr")
+    NoneType = ".NoneType"
+    Object = ".object"
+    Optional = ".Optional"
+    Ptr = ".Ptr"
     PyError = mangle(cls="PyError", module="std.internal.python")
     Range = mangle(cls="range", module="std.internal.types.range")
     Set = mangle(cls="Set", module="std.internal.types.collections.set")
     Slice = mangle(cls="Slice", module="std.internal.types.slice")
-    String = mangle(cls="str")
+    String = ".str"
     ThreadLocal = mangle(cls="ThreadLocal", module="std.threading")
-    Tuple = mangle(cls="Tuple")
-    Type = mangle(cls="type")
-    TypeWrap = mangle(cls="TypeWrap")
-    UInt = mangle(cls="UInt")
-    Union = mangle(cls="Union")
-    UnrealizedType = mangle(cls="unrealized_type")
+    Tuple = ".Tuple"
+    Type = ".type"
+    TypeWrap = ".TypeWrap"
+    UInt = ".UInt"
+    Union = ".Union"
+    UnrealizedType = ".unrealized_type"
     Vec = mangle(cls="Vec", module="std.simd")
-    CallableTrait = "CallableTrait"
-    TypeTrait = "TypeTrait"
+    CallableTrait = ".CallableTrait"
+    TypeTrait = ".TypeTrait"
 
     Argv = mangle(var="__argv__")
     Argc = mangle(var="__argc__")
     OptionalUnwrap = mangle(func="unwrap", module="std.internal.types.optional")
+    Float32 = ".float32"
+    Float128 = ".float128"
+    BFloat16 = ".bfloat16"
+    Int64 = ".Int[64]"
+    UInt8 = ".UInt[8]"
+    AsyncGenerator = ".AsyncGenerator"
+    ByRef = ".ByRef"
+    Bytes = ".bytes"
+    ByVal = ".ByVal"
+    ClassVar = ".ClassVar"
+    Ellipsis = ".ellipsis"
+    HasAttr = ".hasattr"
+    HasAttrDynamic = ".hasattr_dynamic"
+    GetAttr = "._getattr"
+    SetAttr = ".setattr"
+    CompileError = ".compile_error"
+    Import = ".Import"
+    Internal = ".__internal__"
+    InternalArray = ".__array__"
+    IsInstance = ".isinstance"
+    Literal = ".Literal"
+    LiteralBool = ".Literal.bool"
+    LiteralInt = ".Literal.Int[64]"
+    LiteralStr = ".Literal.str"
+    Magic = ".__magic__"
+    NTuple = ".__NTuple__"
+    Overload = ".overload"
+    Partial = ".Partial"
+    PtrOf = ".__ptr__"
+    PyObject = ".pyobj"
+    RTTIType = ".RTTIType"
+    Super = ".super"
+    SuperF = ".superf"
+    SuperType = ".Super"
 
 
 @dataclass(init=False)
@@ -112,7 +146,7 @@ class Type:
 
         @staticmethod
         def literal_from_string(value: str):
-            if value in {"int", "Int"}:
+            if value in {"int", "Int", "Int[64]"}:
                 return Type.Behaviour.Int
             if value == "str":
                 return Type.Behaviour.String
@@ -128,6 +162,15 @@ class Type:
             if self is Type.Behaviour.Bool:
                 return "bool"
             return "runtime"
+
+        def literal_name(self):
+            if self is Type.Behaviour.Int:
+                return Stdlib.LiteralInt
+            if self is Type.Behaviour.String:
+                return Stdlib.LiteralStr
+            if self is Type.Behaviour.Bool:
+                return Stdlib.LiteralBool
+            return ""
 
     @dataclass(init=False)
     class UnifyContext:
@@ -761,8 +804,8 @@ class Class(Type):
 
     name: str = ""
     generics: list[Generic]
-    hidden_generics: list[Generic]
     is_tuple: bool = False
+    literal_tuple: bool = False
     _cached_name: str = ""
     # Fully generalized concrete types should be reused.
     immutable: bool = False
@@ -771,8 +814,8 @@ class Class(Type):
         self,
         name: str = "",
         generics: list[Generic] | None = None,
-        hidden_generics: list[Generic] | None = None,
         is_tuple: bool = False,
+        literal_tuple: bool = False,
         _cached_name: str = "",
         immutable: bool = False,
         **kwargs,
@@ -785,14 +828,14 @@ class Class(Type):
             self.name = base.name
             # C++ copies the Generic values, retaining their shared Type pointers.
             self.generics = [copy.copy(g) for g in base.generics]
-            self.hidden_generics = [copy.copy(g) for g in base.hidden_generics]
             self.is_tuple = base.is_tuple
+            self.literal_tuple = base.literal_tuple
             self._cached_name = base._cached_name
         else:
             self.name = intern(name)
             self.generics = [] if generics is None else generics
-            self.hidden_generics = [] if hidden_generics is None else hidden_generics
             self.is_tuple = is_tuple
+            self.literal_tuple = literal_tuple
             self._cached_name = _cached_name
         self.immutable = immutable
 
@@ -801,7 +844,7 @@ class Class(Type):
             return True
         # Do not freeze mutable function signatures, unions, NTuple expansion, or
         # stored templates.
-        if type(self) is not Class or self.name in {Stdlib.UnrealizedType, "__NTuple__"}:
+        if type(self) is not Class or self.name in {Stdlib.UnrealizedType, Stdlib.NTuple}:
             return False
 
         def stable(generic):
@@ -815,7 +858,7 @@ class Class(Type):
             child = generic.type.cls
             return bool(child and child.freeze())
 
-        if not all(stable(g) for g in [*self.generics, *self.hidden_generics]):
+        if not all(stable(g) for g in self.generics):
             return False
         self.immutable = True
         return True
@@ -840,6 +883,8 @@ class Class(Type):
         if not what.cls:
             return -1
         what = what.require_cls
+        if self.literal_tuple != what.literal_tuple:
+            return -1
         # A defaulted None also resolves the original optional slot.
         if (
             self.name == Stdlib.Optional
@@ -858,7 +903,7 @@ class Class(Type):
             right = what[0].instantiate(0, Type.InstantiateContext(self.cache))
             return left.unify(right, undo)
         score = 3
-        if self.name == what.name == "__NTuple__":
+        if self.name == what.name == Stdlib.NTuple:
             self_n, what_n = self[0], what[0]
             self_i, what_i = self_n.int, what_n.int
             if self_i is not None and what_i is not None:
@@ -876,9 +921,9 @@ class Class(Type):
                         return part
                     score += part
                 return score
-        elif what.name == "__NTuple__":
+        elif what.name == Stdlib.NTuple:
             return what.unify(self, undo)
-        elif self.name == "__NTuple__" and what.name == Stdlib.Tuple:
+        elif self.name == Stdlib.NTuple and what.name == Stdlib.Tuple:
             self_n = self[0]
             if (count := self_n.int) is not None:
                 self_t = self[1].require_cls
@@ -917,10 +962,8 @@ class Class(Type):
         if len(self.generics) != len(what.generics):
             return -1
         for left, right in zip(self.generics, what.generics):
-            if (part := left.type.unify(right.type, undo)) < 0:
-                return part
-            score += part
-        for left, right in zip(self.hidden_generics, what.hidden_generics):
+            if self.literal_tuple and left.static_kind != right.static_kind:
+                return -1
             if (part := left.type.unify(right.type, undo)) < 0:
                 return part
             score += part
@@ -928,7 +971,7 @@ class Class(Type):
 
     def generalize(self, level: int):
         if self.immutable or (
-            not self.generics and not self.hidden_generics and type(self) is Class
+            not self.generics and type(self) is Class
         ):
             return self
         # A plain monomorphic leaf has no inference variables or generic slots to
@@ -939,15 +982,15 @@ class Class(Type):
         return Class(
             self.name,
             [g.generalize(level) for g in self.generics],
-            [g.generalize(level) for g in self.hidden_generics],
             self.is_tuple,
+            self.literal_tuple,
             cache=self.cache,
             info=self.info,
         )
 
     def instantiate(self, level: int, ctx: Type.InstantiateContext):
         if self.immutable or (
-            not self.generics and not self.hidden_generics and type(self) is Class
+            not self.generics and type(self) is Class
         ):
             return self
         # Share unrealized links as in generalize(), rather than copying their graphs.
@@ -956,8 +999,8 @@ class Class(Type):
         return Class(
             self.name,
             [g.instantiate(level, ctx) for g in self.generics],
-            [g.instantiate(level, ctx) for g in self.hidden_generics],
             self.is_tuple,
+            self.literal_tuple,
             cache=self.cache,
             info=self.info,
         )
@@ -967,7 +1010,7 @@ class Class(Type):
             return False
         return any(
             generic.type.has_unbounds(include_generics)
-            for generic in [*self.generics, *self.hidden_generics]
+            for generic in self.generics
             if generic.type
         )
 
@@ -975,19 +1018,21 @@ class Class(Type):
         result: list[Link] = []
         if self.name == Stdlib.UnrealizedType:
             return result
-        for generic in [*self.generics, *self.hidden_generics]:
+        for generic in self.generics:
             if generic.type:
                 result[0:0] = generic.type.get_unbounds(include_generics)
         return result
 
     def can_realize(self):
+        if self.cache is not None and self.name in self.cache.incomplete_classes:
+            return False
         if self.name == Stdlib.Type and not self.has_unbounds(include_generics=False):
             return True
         if self.name == Stdlib.UnrealizedType:
             return bool(self[0].cls)
         return all(
             generic.type.can_realize()
-            for generic in [*self.generics, *self.hidden_generics]
+            for generic in self.generics
             if generic.type
         )
 
@@ -996,14 +1041,14 @@ class Class(Type):
             return bool(self[0].cls)
         return all(
             generic.type.is_instantiated()
-            for generic in [*self.generics, *self.hidden_generics]
+            for generic in self.generics
             if generic.type
         )
 
     def to_string(self, mode: int) -> str:
         if canonical := self.canonical_optional():
             return canonical.to_string(mode)
-        if self.name == "Partial" and self[3].cls and mode != 2:
+        if self.name == Stdlib.Partial and self[3].cls and mode != 2:
             # Name: function[full_args](instantiated_args...)
             known = self.partial_mask
             function = self.partial_func
@@ -1032,7 +1077,8 @@ class Class(Type):
                     )
                     gi += 1
             # unused *args (by default always 0 in mask)
-            if positional and positional[-1] != Stdlib.Tuple:
+            last = self[1].require_cls.generics[-1].type.cls if positional else None
+            if positional and not (last and last.name == Stdlib.Tuple and not last.generics):
                 values.append(positional[-1])
             if keywords := self[2].cls:
                 shape, fields = keywords[0].int, keywords[1].cls
@@ -1045,13 +1091,16 @@ class Class(Type):
                 fn_name = self.cache.rev(fn_name)
             return f"{fn_name}({','.join(values)})"
         else:
-            values = [g.to_string(mode) for g in self.generics if g.name]
-            if mode == 2:
-                values += [f"-{g.to_string(mode)}" for g in self.hidden_generics if g.name]
+            values = [
+                g.to_string(2 if self.literal_tuple and not g.is_runtime else mode)
+                for g in self.generics if g.name
+            ]
             name = self.name
             # Special formatting for Functions and Tuples
             if mode == 0:
                 name = self.cache.rev(name)
+            if self.literal_tuple:
+                name = "LiteralTuple" if mode == 0 else Stdlib.LiteralTuple
             result = name if not values else f"{name}[{','.join(values)}]"
             return "int" if result == "Int[64]" else result
 
@@ -1060,7 +1109,7 @@ class Class(Type):
             return canonical.realized_name()
         if self._cached_name:
             return self._cached_name
-        if self.name == "Partial":
+        if self.name == Stdlib.Partial:
             result = self.to_string(1)
         else:
             values = []
@@ -1069,8 +1118,14 @@ class Class(Type):
                     "|".join(sorted({g.realized_name() for g in self[0].require_cls.generics}))
                 ]
             else:
-                values = [g.realized_name() for g in self.generics if g.name]
-            result = self.name if not values else f"{self.name}[{','.join(values)}]"
+                values = [
+                    g.to_string(2) if self.literal_tuple and not g.is_runtime else g.realized_name()
+                    for g in self.generics if g.name
+                ]
+            if self.literal_tuple:
+                result = f"{Stdlib.LiteralTuple}[{','.join(values)}]"
+            else:
+                result = self.name if not values else f"{self.name}[{','.join(values)}]"
         if self.can_realize():
             self._cached_name = result
         return result
@@ -1087,7 +1142,7 @@ class Class(Type):
 
     @property
     def partial(self):
-        if self.name == "Partial" and self[3].require_cls[0].func:
+        if self.name == Stdlib.Partial and self[3].require_cls[0].func:
             return self
         return None
 
@@ -1153,7 +1208,7 @@ class IntLiteral(Literal):
     def __init__(self, value: int = 0, **kwargs):
         super().__init__(**kwargs)
         self.name = Stdlib.Int
-        self._cached_name = "Int[64]"
+        self._cached_name = Stdlib.Int64
         self.value = (value + (1 << 63)) % (1 << 64) - (1 << 63)
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
@@ -1174,7 +1229,7 @@ class IntLiteral(Literal):
 
     @property
     def runtime_type(self):
-        return self.cache.find_class("Int[64]")
+        return self.cache.find_class(Stdlib.Int64)
 
     def to_string(self, mode: int):
         return f"{self.value}" if mode < 2 else f"Literal[{self.value}]"
@@ -1193,7 +1248,7 @@ class StrLiteral(Literal):
 
     def __init__(self, value: str = "", **kwargs):
         super().__init__(**kwargs)
-        self.name = "str"
+        self.name = Stdlib.String
         self.value = value
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
@@ -1245,7 +1300,7 @@ class BoolLiteral(Literal):
 
     def __init__(self, value: bool = False, **kwargs):
         super().__init__(**kwargs)
-        self.name = "bool"
+        self.name = Stdlib.Bool
         self.value = value
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
@@ -1336,7 +1391,6 @@ class Function(Class):
             None if self.func_parent is None else self.func_parent.generalize(level),
             name=self.name,
             generics=[g.generalize(level) for g in self.generics],
-            hidden_generics=[g.generalize(level) for g in self.hidden_generics],
             is_tuple=self.is_tuple,
             cache=self.cache,
             info=self.info,
@@ -1354,7 +1408,6 @@ class Function(Class):
             None if self.func_parent is None else self.func_parent.instantiate(level, ctx),
             name=self.name,
             generics=[g.instantiate(level, ctx) for g in self.generics],
-            hidden_generics=[g.instantiate(level, ctx) for g in self.hidden_generics],
             is_tuple=self.is_tuple,
             cache=self.cache,
             info=self.info,
@@ -1557,7 +1610,8 @@ class Union(Class):
             return super().to_string(mode)
         values = sorted({g.to_string(mode) for g in self[0].require_cls.generics})
         joined = "|".join(values)
-        return self.name if not joined else f"{self.name}[{joined}]"
+        name = self.cache.rev(self.name) if mode == 0 else self.name
+        return name if not joined else f"{name}[{joined}]"
 
     def realized_name(self) -> str:
         assert self.can_realize(), f"cannot realize {self.to_string(2)}"
@@ -1660,7 +1714,7 @@ class TypeTrait(Trait):
     type: Type
 
     def __init__(self, type: Type, **kwargs):
-        super().__init__(**kwargs)
+        super().__init__(cache=kwargs["cache"] if "cache" in kwargs else type.cache, **kwargs)
         self.type = type
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:

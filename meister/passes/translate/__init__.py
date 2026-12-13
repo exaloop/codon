@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from ...ast.types import Stdlib
 from ... import ast, cache, ir
-from ...bridge import Set, dataclass
+from dataclasses import dataclass
+from ...bridge import Set
 from ..typecheck import special, utils
 from .ctx import TranslateContext, TranslateItem
 
@@ -39,7 +41,7 @@ class TranslateVisitor:
     # C++: codon/parser/visitors/translate/translate.cpp:28
     @staticmethod
     def apply(cc, stmts):
-        none = cc.classes["NoneType"].realizations["NoneType"].ir
+        none = cc.classes[Stdlib.NoneType].realizations[Stdlib.NoneType].ir
         if cc.options.jit:
             name = f"_jit_{cc.jit_cell}"
             main = cc.module.nr(ir.BodiedFunc, name)
@@ -200,9 +202,9 @@ class TranslateVisitor:
     # C++: codon/parser/visitors/translate/translate.cpp:197
     def visit_NoneExpr(self, expr):
         name = (
-            expr.type.realized_name() + ":" + ast.types.mangle(cls="Optional", func="__new__")
+            expr.type.realized_name() + ":" + ast.types.mangle(cls=Stdlib.Optional, func="__new__")
             if expr.type == ast.types.Stdlib.Optional
-            else ast.types.mangle(cls="NoneType", func="__new__")
+            else ast.types.mangle(cls=Stdlib.NoneType, func="__new__")
         )
         item = self.ctx.force_find(name)
         self.result = self.make(ir.CallInstr, expr, self.make(ir.VarValue, expr, item.func), [])
@@ -221,7 +223,7 @@ class TranslateVisitor:
 
     # C++: codon/parser/visitors/translate/translate.cpp:220
     def visit_StringExpr(self, expr):
-        cls = ir.BytesConst if expr.type == "bytes" else ir.StringConst
+        cls = ir.BytesConst if expr.type == Stdlib.Bytes else ir.StringConst
         self.result = self.make(cls, expr, expr.value, self.get_type(expr.type))
 
     # C++: codon/parser/visitors/translate/translate.cpp:227
@@ -233,7 +235,7 @@ class TranslateVisitor:
             )
         else:
             # Just use NoneType, which is {} (same as type).
-            constructor = self.ctx.force_find(ast.types.mangle(cls="NoneType", func="__new__"))
+            constructor = self.ctx.force_find(ast.types.mangle(cls=Stdlib.NoneType, func="__new__"))
             self.result = self.make(
                 ir.CallInstr, expr, self.make(ir.VarValue, expr, constructor.func), []
             )
@@ -287,7 +289,7 @@ class TranslateVisitor:
         from ...ir.util.irtools import virtual_call
 
         identifier = expr.expr.value if isinstance(expr.expr, ast.IdExpr) else ""
-        if identifier == ast.types.mangle(func="__ptr__"):
+        if identifier == ast.types.mangle(func=Stdlib.PtrOf):
             head = expr.items[0].value
             pre = ir.cast(ir.FlowInstr, self.transform(head))
             while isinstance(head, ast.StmtExpr):
@@ -307,7 +309,7 @@ class TranslateVisitor:
             else:
                 self.result = pointer
             return
-        if identifier == ast.types.mangle(cls="__array__", func="__new__"):
+        if identifier == ast.types.mangle(cls=Stdlib.InternalArray, func="__new__"):
             fn = expr.expr.type.require_func
             size = fn.func_generics[0].type.require_int
             typ = fn.func_parent.require_cls[0]
@@ -315,7 +317,7 @@ class TranslateVisitor:
             pointer.ast_type = expr.type
             self.result = self.make(ir.StackAllocInstr, expr, pointer, size)
             return
-        if identifier.startswith(ast.types.mangle(cls="Generator", func="_yield_in_no_suspend")):
+        if identifier.startswith(ast.types.mangle(cls=Stdlib.Generator, func="_yield_in_no_suspend")):
             self.result = self.make(ir.YieldInInstr, expr, self.get_type(expr.type), False)
             return
         fn = expr.expr.type.func
@@ -330,15 +332,7 @@ class TranslateVisitor:
                 items.extend(self.transform(item.value) for item in arg.value.items)
             else:
                 items.append(self.transform(arg.value))
-        thunk = 0
-        identifier = expr.get(ast.Attr.ExprVirtual, int)
-        if identifier is not None and identifier != -1:
-            thunk = identifier
-        elif identifier is not None and utils.is_polymorphic(self.ctx.cache.type_ctx, fn):
-            signature = special.vtable_signature(self.ctx.cache.type_ctx, fn)
-            assert signature in self.ctx.cache.thunk_ids, f"not a valid thunk: {signature}"
-            thunk = self.ctx.cache.thunk_ids[signature]
-        if thunk:
+        if thunk := special.get_virtual_call_id(self.ctx.cache, expr):
             self.result = virtual_call(callee, items, thunk, self.ctx.base)
             self.result.info = expr.info
         else:
@@ -452,7 +446,7 @@ class TranslateVisitor:
     def visit_ExprStmt(self, stmt):
         match stmt.expr:
             case ast.CallExpr(expr=ast.IdExpr(value=name)) as call if name == ast.types.mangle(
-                cls="Generator", func="_yield_final"
+                cls=Stdlib.Generator, func="_yield_final"
             ):
                 self.result = self.make(
                     ir.YieldInstr, stmt, self.transform(call.items[0].value), True

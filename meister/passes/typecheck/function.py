@@ -6,7 +6,9 @@ import copy
 from typing import TYPE_CHECKING
 
 from ... import ast, cache
-from ...bridge import List, cast
+from ...ast.types import Stdlib
+from typing import cast
+from ...bridge import List
 from ...error import TypecheckError
 from ..scope import Bindings
 from . import classes, infer, utils
@@ -49,17 +51,25 @@ def typecheck_lambda(self: TypeVisitor, node: ast.LambdaExpr) -> ast.Expr:
     """
 
     name = utils.get_temporary_var(self.ctx, "lambda")
+    bindings = node.get(ast.Attr.Bindings, Bindings)
+    if bindings and self.ctx.in_function and any(
+        mode is not Bindings.Scope.Global
+        and (item := self.ctx.find_at(capture, self.ctx.time))
+        and item.func and not item.is_global()
+        for capture, mode in bindings.captures.items()
+    ):
+        # Use the enclosing base so lookup skips intermediate realizations.
+        name = f"{self.ctx.base_name}.{name}"
     fn = ast.FunctionStmt(
         name,
         items=[copy.copy(param) for param in node.items],
         suite=ast.ReturnStmt(expr=node.expr),
     )
-    # TODO: just copy BindingsAttribute from expr instead?
     self.ctx.cache.scope(ast.SuiteStmt(fn))
+    if bindings:
+        fn.set(ast.Attr.Bindings, copy.deepcopy(bindings))
     fn.set(ast.Attr.ExprTime, self.ctx.time)  # to handle captures properly
     fn = self.visit_stmt(fn)
-    if bindings := node.get(ast.Attr.Bindings, Bindings):
-        fn.set(ast.Attr.Bindings, copy.deepcopy(bindings))
     self.ctx.prepend_stmts[-1].append(fn)
     return self.visit_expr(ast.IdExpr(name))
 
@@ -75,7 +85,7 @@ def typecheck_yieldexpr(self: TypeVisitor, node: ast.YieldExpr) -> ast.Expr:
     base = self.ctx.base
     assert node.type and base.return_type
     base.return_type |= utils.instantiate(
-        self.ctx, utils.get_stdlib_type(self.ctx, "Generator"), [node.type]
+        self.ctx, utils.get_stdlib_type(self.ctx, Stdlib.Generator), [node.type]
     )
     if infer.realize(self.ctx, node.type):
         node.done = True
@@ -131,7 +141,7 @@ def typecheck_return(self: TypeVisitor, node: ast.ReturnStmt) -> ast.Stmt:
 
     if node.has(ast.Attr.Internal):
         node.expr = self.visit_expr(
-            ast.CallExpr(ast.IdExpr(ast.types.mangle(cls="NoneType", func="__new__")))
+            ast.CallExpr(ast.IdExpr(ast.types.mangle(cls=Stdlib.NoneType, func="__new__")))
         )
         node.done = True
         return node
@@ -212,7 +222,7 @@ def typecheck_yield(self: TypeVisitor, node: ast.YieldStmt) -> ast.Stmt:
     self.ctx.base.return_type |= utils.instantiate(
         self.ctx,
         utils.get_stdlib_type(
-            self.ctx, "AsyncGenerator" if self.ctx.base.func.async_ else "Generator"
+            self.ctx, Stdlib.AsyncGenerator if self.ctx.base.func.async_ else Stdlib.Generator
         ),
         [node.expr.type],
     )
@@ -272,7 +282,7 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                 node.set(ast.Attr.Inline)
             elif attr_name == ast.types.mangle("std.internal.attributes", func="no_arg_reorder"):
                 node.set(ast.Attr.NoArgReorder)
-            elif attr_name == ast.types.mangle(func="overload"):
+            elif attr_name == ast.types.mangle(func=Stdlib.Overload):
                 # TODO: handle static inherits and auto-generated cases
                 node.set(ast.Attr.Overload)
             fn_attrs: dict[str, str] = node.get(ast.Attr.FunctionAttributes, dict[str, str], {})
@@ -298,6 +308,25 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
             has_decorators = True
 
     is_class_member = self.ctx.in_class
+    decorated_method = is_class_member and has_decorators
+    deduced_class = None
+    if is_class_member and node.name == "__init__":
+        candidate = utils.get_class(self.ctx, self.ctx.base.name)
+        if candidate.ast.has(ast.Attr.ClassDeduce):
+            root = candidate.methods.get("__init__")
+            if root and utils.get_overloads(self.ctx, root):
+                raise TypecheckError(
+                    node, f"class '{utils.get_user_facing_name(self.ctx, self.ctx.base.name)}' "
+                    "with deduced fields must have a single __init__",
+                )
+            deduced_class = candidate
+
+    def deduced_capture_type(name):
+        if deduced_class and name.startswith("$"):
+            if capture := self.ctx.find_at(name[1:], self.ctx.time):
+                return capture.type
+        return None
+
     if node.has(ast.Attr.ForceRealize) and (not self.ctx.is_global or is_class_member):
         raise TypecheckError(node, "builtin function must be a top-level statement")
 
@@ -331,6 +360,9 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
     canonical = root_name
     self.ctx.cache.overloads.setdefault(root_name, [])
     canonical += f":{len(utils.get_overloads(self.ctx, root_name))}"
+    # The original gets a private name so only the wrapper participates in dispatch.
+    if decorated_method:
+        canonical += ".decorated"
     self.ctx.cache.reverse_identifier_lookup[canonical] = node.name
 
     if is_class_member:
@@ -344,10 +376,49 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
     # Handle captures. Add additional argument to the function for every capture.
     # Make sure to account for **kwargs if present
     if bindings := node.get(ast.Attr.Bindings, Bindings):
+        # Captured functions stay lexical aliases. Forward the hidden arguments
+        # their calls need, including those of functions they capture in turn.
+        pending = sorted(bindings.captures)
+        while pending:
+            name = pending.pop()
+            if bindings.captures[name] is Bindings.Scope.Global:
+                continue
+            item = self.ctx.find_at(name, self.ctx.time)
+            fn = item.type.func if item and not item.is_global() else None
+            if not fn or not fn.ast:
+                continue
+            fn_bindings = fn.ast.get(ast.Attr.Bindings, Bindings)
+            for param in fn.ast.items:
+                capture = utils.get_unmangled_name(self.ctx, param.get_name_with_stars()[1])
+                if not capture.startswith("$"):
+                    continue
+                capture = capture[1:]
+                mode = bindings.captures.get(capture)
+                if mode is Bindings.Scope.Global:
+                    continue
+                if (
+                    capture == node.name and self.ctx.in_function and not has_decorators
+                    and item.base == self.ctx.base_name
+                    and all(p.get_name_with_stars()[1] != capture for p in node.items)
+                ):
+                    # The current function can supply its own name to a nested call.
+                    bindings.local_renames[capture] = root_name
+                    continue
+                if capture in bindings.bindings and mode is None:
+                    continue
+                inherited = fn_bindings.captures.get(capture) if fn_bindings else None
+                if mode is None:
+                    bindings.captures[capture] = inherited or Bindings.Scope.Read
+                    pending.append(capture)
+                elif mode is Bindings.Scope.Read and inherited is Bindings.Scope.Nonlocal:
+                    bindings.captures[capture] = inherited
+
         insert_idx = len(node.items)
         if node.items and node.items[-1].name.startswith("**"):
             insert_idx -= 1
         for captured_name, capture_type in sorted(bindings.captures.items()):
+            if captured_name in bindings.local_renames:
+                continue
             capture_arg = f"${captured_name}"
             if (
                 (captured_item := self.ctx.find_at(captured_name, self.ctx.time))
@@ -369,14 +440,12 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                                 ast.Param(capture_arg, type=ast.IdExpr(ast.types.Stdlib.Type)),
                             )
                         elif not captured_item.type.is_runtime:
-                            type_name = str(captured_item.type.static_kind)
+                            type_name = captured_item.type.static_kind.literal_name()
                             node.items.insert(
                                 insert_idx,
                                 ast.Param(
                                     capture_arg,
-                                    type=ast.IndexExpr(
-                                        ast.IdExpr("Literal"), index=ast.IdExpr(type_name)
-                                    ),
+                                    type=ast.IdExpr(type_name),
                                 ),
                             )
                         elif capture_type is Bindings.Scope.Nonlocal:
@@ -398,6 +467,8 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                 node.items.insert(insert_idx, ast.Param(capture_arg))
                 insert_idx += 1
 
+    original_params = [param.clone() for param in node.items] if decorated_method else []
+    original_return = node.ret.clone() if decorated_method and node.ret else None
     args = []
     suite = None
     ret = None
@@ -427,7 +498,7 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                 case None, _:
                     pass
                 case ast.NoneExpr(), ast.IdExpr(
-                    value=ast.types.Stdlib.Type | ast.types.Stdlib.TypeTrait
+                    value="type" | "TypeTrait" | Stdlib.Type | Stdlib.TypeTrait
                 ):
                     # Special case: `arg: type = None` -> `arg: type = NoneType
                     default = ast.IdExpr(ast.types.Stdlib.NoneType)
@@ -504,6 +575,16 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
 
             # Add generics & static types to the context
             if not param.is_value():
+                promoted = deduced_class.deduced_init_generics.get(var_name) if deduced_class else None
+                if promoted:
+                    generic_type = utils.extract_type(self.ctx, promoted).require_link
+                    value = generic_type if not generic_type.is_runtime else utils.instantiate_type_var(self.ctx, generic_type)
+                    self.ctx.add_item(var_name, param_name, value).generic = True
+                    generalized = generic_type.generalize(self.ctx.typecheck_level)
+                    explicits.append(ast.types.Generic(
+                        param_name, generalized, generic_type.id, generalized.static_kind,
+                    ))
+                    continue
                 generic_type = utils.instantiate_unbound(self.ctx)
                 type_id = generic_type.id
                 generic_type.generic_name = var_name
@@ -527,16 +608,20 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                             trait_expr = self.visit_expr(
                                 type_expr, enforce_type=True, simple_types=True
                             )
-                            assert trait_expr.type
+                            trait_type = utils.extract_type(self.ctx, trait_expr)
                             generic_type.trait = (
-                                trait_expr.type.link.trait
-                                if trait_expr.type.link and trait_expr.type.link.trait
-                                else ast.types.TypeTrait(trait_expr.type)
+                                trait_type.link.trait
+                                if trait_type.link and trait_type.link.trait
+                                else ast.types.TypeTrait(trait_type)
                             )
-                    generic_item = self.ctx.add_item(var_name, param_name, generic_type)
+                    generic_item = self.ctx.add_item(
+                        var_name, param_name, utils.instantiate_type_var(self.ctx, generic_type)
+                    )
                     generic_item.generic = True
                     if default_type:
                         generic_type.default_type = default_type
+                if capture_type := deduced_capture_type(var_name):
+                    generic_type |= utils.extract_type(self.ctx, capture_type)
                 generalized = generic_type.generalize(self.ctx.typecheck_level)
                 var_name = var_name.removeprefix("$")
                 explicits.append(
@@ -577,19 +662,13 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                 if not param.is_value():
                     continue
                 arg_generic = arg_tuple[arg_idx]
-                # Mark __init__ generics as AllowPassThrough
-                if (
-                    parent_class
-                    and param_idx == 0
-                    and node.has(ast.Attr.HasSelf)
-                    and utils.get_class(self.ctx, parent_class).ast.has(ast.Attr.ClassDeduce)
-                    and node.has(ast.Attr.ClassDeduce)
-                    and node.name == "__init__"
-                ):
-                    for unbound in parent_class.get_unbounds(True):
-                        node.set(ast.Attr.AllowPassThrough)
-                        unbound.pass_through = True
-                if param.type is None:
+                name = param.get_name_with_stars()[1]
+                promoted = deduced_class.deduced_init_generics.get(name) if deduced_class else None
+                if promoted:
+                    arg_generic |= utils.extract_type(self.ctx, promoted)
+                elif capture_type := deduced_capture_type(name):
+                    arg_generic |= utils.get_underlying_static_type(self.ctx, capture_type)
+                elif param.type is None:
                     generic_types.append(arg_generic)
                 elif param.name.startswith("*"):
                     # Special case: `*args: type` and `**kwargs: type`. Do not add this type to the
@@ -668,7 +747,7 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
     fn_type = fn_type.generalize(self.ctx.typecheck_level)
     fn_data.type = fn_type
     overloads = self.ctx.cache.overloads[root_name]
-    if root_name == "Tuple.__new__":
+    if root_name == Stdlib.Tuple + ".__new__":
         insert_idx = len(overloads)
         for idx, overload_name in enumerate(overloads):
             overload = utils.get_function(self.ctx, overload_name)
@@ -680,15 +759,16 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                 insert_idx = idx
                 break
         overloads.insert(insert_idx, canonical)
-    else:
+    elif not decorated_method:
         overloads.append(canonical)
-    self.ctx.add_item(node.name, root_name, fn_type)
+    if not decorated_method:
+        self.ctx.add_item(node.name, root_name, fn_type)
     self.ctx.add_item(canonical, canonical, fn_type)
-    if node.has(ast.Attr.Overload) or is_class_member:
+    if not decorated_method and (node.has(ast.Attr.Overload) or is_class_member):
         self.ctx.remove(node.name)  # first overload will handle it!
 
     # Special method handling
-    if is_class_member:
+    if is_class_member and not decorated_method:
         assert parent_class
         method_root = utils.get_class_method(
             self.ctx, parent_class, utils.get_unmangled_name(self.ctx, canonical)
@@ -702,7 +782,7 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
                 found = True
                 break
         assert found, f"cannot find matching class method for {canonical}"
-    else:
+    elif not is_class_member:
         # Hack so that we can later use same helpers for class overloads
         cls_data = utils.get_class(self.ctx, cache.VAR_CLASS_TOPLEVEL)
         assert cls_data
@@ -743,21 +823,37 @@ def typecheck_function(self: TypeVisitor, node: ast.FunctionStmt) -> ast.Node:
             utils.register_global(self.ctx, decorated_name)
             assign.set_update()
             assign_lhs.value = decorated_name
+            has_self = (
+                not node.has(ast.Attr.StaticMethod) and original_params
+                and original_params[0].name == "self"
+                and isinstance(original_params[0].type, ast.IdExpr)
+                and original_params[0].type.value == "Self"
+            )
             call_args = []
-            for arg in node.items:
-                if arg.name.startswith("**"):
-                    call_args.append(ast.KeywordStarExpr(expr=ast.IdExpr(arg.name)))
-                elif arg.name.startswith("*"):
-                    call_args.append(ast.StarExpr(ast.IdExpr(arg.name)))
+            for arg in original_params:
+                stars, name = arg.get_name_with_stars()
+                # A decorated method must infer Self.
+                if has_self and arg.is_generic() and name == "Self":
+                    continue
+                value = ast.IdExpr(name)
+                if stars == 2:
+                    call_args.append(ast.KeywordStarExpr(expr=value))
+                elif stars == 1:
+                    call_args.append(ast.StarExpr(value))
+                elif arg.kind is ast.Param.Kind.KeywordOnly:
+                    call_args.append(ast.CallExpr.Arg(value, name=name))
                 else:
-                    call_args.append(ast.IdExpr(arg.name))
+                    call_args.append(value)
             wrapper_fn = ast.FunctionStmt(
                 node.name,
-                ret=None if node.ret is None else node.ret.clone(),
-                items=[arg.clone() for arg in node.items],
+                ret=original_return,
+                items=original_params,
                 suite=ast.ReturnStmt(expr=ast.CallExpr(ast.IdExpr(decorated_name), call_args)),
                 async_=node.async_,
             )
+            for attr in (ast.Attr.HasSelf, ast.Attr.Method, ast.Attr.StaticMethod, ast.Attr.Property):
+                if node.has(attr):
+                    wrapper_fn.set(attr)
             wrapper_fn = self.visit_stmt(wrapper_fn)
             assign = self.visit_stmt(assign)
             return ast.SuiteStmt(fn_ast, ast.SuiteStmt(assign, wrapper_fn))
@@ -796,7 +892,7 @@ def transform_python_definition(
     transformed = ast.SuiteStmt(
         ast.ExprStmt(
             ast.CallExpr(
-                ast.DotExpr(ast.IdExpr("pyobj"), member="_exec"),
+                ast.DotExpr(ast.IdExpr(Stdlib.PyObject), member="_exec"),
                 items=[ast.StringExpr(code)],
             )
         ),
@@ -804,7 +900,7 @@ def transform_python_definition(
             ast.IdExpr("python"),
             ast.DotExpr(ast.IdExpr("__main__"), member=name),
             args=imported_args,
-            ret=ret.clone() if ret else ast.IdExpr("pyobj"),
+            ret=ret.clone() if ret else ast.IdExpr(Stdlib.PyObject),
         ),
     )
     return self.visit_stmt(transformed)

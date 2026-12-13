@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from ... import AssignInstr, Instr, PointerValue, Value
 from ..analysis import Analysis
+from .parallel import analyze_graphs
 from .cfg import AssignKind, CFBlock, CFGraph, CFResult, SyntheticAssignInstr
 
 
@@ -173,7 +174,6 @@ class RDAnalysis(Analysis):
         cfg_result = self.get_analysis_result(self.cf_analysis_key)
         result = RDResult(cfg_result)
         for identifier, graph in cfg_result.graphs.items():
-            inspector = RDInspector(graph)
-            inspector.analyze()
-            result.results[identifier] = inspector
+            result.results[identifier] = RDInspector(graph)
+        analyze_graphs(list(result.results.values()), getattr(self.get_options(), "threads", 4))
         return result

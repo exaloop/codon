@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..bridge import Dict, List, dataclass
+from dataclasses import dataclass
+from ..bridge import Dict, List
 from .base import ReplaceableNode, cast
 
 

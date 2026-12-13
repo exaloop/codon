@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from ... import Value
 from ..analysis import Analysis
 from .cfg import CFBlock, CFGraph, CFResult
+from .parallel import analyze_graphs
 
 
 @dataclass(init=False, eq=False)
@@ -73,7 +74,6 @@ class DominatorAnalysis(Analysis):
         cfg_result = self.get_analysis_result(self.cf_analysis_key)
         result = DominatorResult(cfg_result)
         for identifier, graph in cfg_result.graphs.items():
-            inspector = DominatorInspector(graph)
-            inspector.analyze()
-            result.results[identifier] = inspector
+            result.results[identifier] = DominatorInspector(graph)
+        analyze_graphs(list(result.results.values()), getattr(self.get_options(), "threads", 4))
         return result

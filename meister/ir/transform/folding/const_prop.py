@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from ....ast.types import Stdlib
 from ... import BoolConst, CallInstr, FloatConst, IntConst, RecordType, VarValue, cast
 from ...util.cloning import CloneVisitor
 from ...util.irtools import get_func
@@ -20,10 +21,16 @@ class ConstPropPass(OperatorPass):
 
     reaching_def_key: str
     global_vars_key: str
+    num_replacements: int
 
     def __init__(self, reaching_def_key, global_vars_key):
         super().__init__()
         self.reaching_def_key, self.global_vars_key = reaching_def_key, global_vars_key
+        self.num_replacements = 0
+
+    def run(self, module):
+        self.num_replacements = 0
+        super().run(module)
 
     def reaching_value(self, var, location):
         result = self.get_analysis_result(self.reaching_def_key)
@@ -47,6 +54,7 @@ class ConstPropPass(OperatorPass):
             definition = self.reaching_value(var, value)
         if is_foldable_constant(definition):
             value.replace_all(CloneVisitor(value.module).clone(definition))
+            self.num_replacements += 1
 
     def handle_ExtractInstr(self, value):
         # Propagate constant tuple fields through a local variable.
@@ -59,8 +67,9 @@ class ConstPropPass(OperatorPass):
         if not fn or fn.unmangled_name != "__new__":
             return
         tuple_ = cast(RecordType, fn.parent_type)
-        if not tuple_ or tuple_.name != "Tuple":
+        if not tuple_ or tuple_.name != Stdlib.Tuple:
             return
         index = typ.get_member_index(value.field)
         if 0 <= index < len(constructor.args) and is_foldable_constant(constructor.args[index]):
             value.replace_all(CloneVisitor(value.module).clone(constructor.args[index]))
+            self.num_replacements += 1

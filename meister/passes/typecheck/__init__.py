@@ -1,7 +1,10 @@
 """Converted Codon parser package."""
 
+from ...ast.types import Stdlib
 from ... import ast
-from ...bridge import Dict, List, cast, dataclass
+from typing import cast
+from dataclasses import dataclass
+from ...bridge import Dict, List
 from ...cache import Cache
 from ...error import TypecheckError
 
@@ -41,15 +44,19 @@ class TypeVisitor(ast.NodeVisitor):
         if node is None or node.done:
             return node
 
+        # Generated statements inherit the active statement's lookup time.
+        time = node.get(ast.Attr.ExprTime, int, self.ctx.time)
         self.ctx.node_stack.append(node)
         self.ctx.prepend_stmts.append([])
-        with self.ctx.substitute("time", node.get(ast.Attr.ExprTime, int, 0)):
+        with self.ctx.substitute("time", time):
             transformed = cast(ast.Stmt, self.visit(node))
         self.ctx.node_stack.pop()
         prepended = self.ctx.prepend_stmts.pop()
         assert isinstance(transformed, ast.Stmt)
         if not transformed.info.line:
             transformed.info = node.info
+        if time and not transformed.has(ast.Attr.ExprTime):
+            transformed.set(ast.Attr.ExprTime, time)
         if prepended:
             prepended.append(transformed)
             transformed = ast.SuiteStmt(
@@ -74,8 +81,7 @@ class TypeVisitor(ast.NodeVisitor):
             # In annotations, the builtin type describes arbitrary class values
             if (
                 isinstance(node, ast.IdExpr)
-                and node.value == ast.types.Stdlib.Type
-                and (builtin := self.ctx.find_at(ast.types.Stdlib.Type, self.ctx.time))
+                and (builtin := self.ctx.find_at(node.value, self.ctx.time))
                 and builtin.canonical == ast.types.Stdlib.Type
             ):
                 return ast.IdExpr(
@@ -88,7 +94,10 @@ class TypeVisitor(ast.NodeVisitor):
                 )
             if isinstance(node, ast.NoneExpr):
                 node = ast.IdExpr(ast.types.Stdlib.NoneType, info=node.info)
-            with self.ctx.substitute("simple_types", simple_types):
+            with (
+                self.ctx.substitute("simple_types", simple_types),
+                self.ctx.substitute("defer_type_realization", simple_types or self.ctx.defer_type_realization),
+            ):
                 node = self.visit_expr(node)
             assert isinstance(node, ast.Expr) and node.type
             if node.type.static_kind is not ast.types.Type.Behaviour.Runtime:
@@ -120,7 +129,7 @@ class TypeVisitor(ast.NodeVisitor):
                 if node.done:
                     self.ctx.changed_nodes += 1
             if not node.has(ast.Attr.ExprDoNotRealize):
-                if realized := infer.realize(self.ctx, node.type):
+                if realized := infer.realize_expr_type(self.ctx, node.type):
                     node.type |= realized
         return node
 
@@ -342,18 +351,18 @@ def typecheck_program(
     for name, value in (defines or {}).items():
         if value.startswith("str:"):
             defined_value = ast.StringExpr(value[4:])
-            literal_name = "str"
+            literal_name = Stdlib.LiteralStr
         elif value.startswith("bool:"):
             defined_value = ast.BoolExpr(value == "bool:True")
-            literal_name = "bool"
+            literal_name = Stdlib.LiteralBool
         else:
             defined_value = ast.IntExpr(value.removeprefix("int:"))
-            literal_name = "int"
+            literal_name = Stdlib.LiteralInt
         stmts.append(
             ast.AssignStmt(
                 ast.IdExpr(name),
                 rhs=defined_value,
-                type_expr=ast.IndexExpr(ast.IdExpr("Literal"), index=ast.IdExpr(literal_name)),
+                type_expr=ast.IdExpr(literal_name),
             )
         )
     # Set up __name__
@@ -364,6 +373,7 @@ def typecheck_program(
 
     cache.scope(suite, type_ctx.global_shadows)
     with type_ctx.substitute("preamble", preamble):
+        classes.preregister_classes(type_ctx, suite)
         inferred = infer.infer_types(type_ctx, suite, True)
         if not inferred:
             raise TypecheckError(trace=utils.find_typecheck_errors(type_ctx, suite))
@@ -420,18 +430,18 @@ def load_std_library(
     for name, value in early_defines.items():
         if value.startswith("str:"):
             value = ast.StringExpr(value[4:])
-            type_name = "str"
+            type_name = Stdlib.LiteralStr
         elif value.startswith("bool:"):
             value = ast.BoolExpr(value == "bool:True")
-            type_name = "bool"
+            type_name = Stdlib.LiteralBool
         else:
             value = ast.IntExpr(value.removeprefix("int:"))
-            type_name = "int"
+            type_name = Stdlib.LiteralInt
         assign = cache.typecheck(
             ast.AssignStmt(
                 ast.IdExpr(name),
                 rhs=value,
-                type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr(type_name)),
+                type_expr=ast.IdExpr(type_name),
             ),
             ctx=stdlib,
         )
@@ -441,6 +451,7 @@ def load_std_library(
     node = cache.parse(file=stdlib_path.path)
     assert isinstance(node, ast.Stmt)
     cache.scope(node, stdlib.global_shadows)
+    classes.preregister_classes(stdlib, node)
     if node := infer.infer_types(stdlib, node, True):
         preamble.items.append(node)
     stdlib.is_stdlib_loading = False

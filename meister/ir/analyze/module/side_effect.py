@@ -100,7 +100,8 @@ class SideEffectAnalyzer(ConstVisitor):
 
     def visit_BodiedFunc(self, fn):
         status, force = function_status_from_attributes(fn)
-        self.set(fn, status, status)  # Seed recursion before examining the body.
+        # Recursive calls see the provisional status. Callers accumulate the completed status.
+        self.set(fn, status)
         previous = self.func_status
         self.func_status = SideEffectStatus.PURE
         self.functions.append(fn)

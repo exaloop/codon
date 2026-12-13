@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from ...bridge import Dict, List, dataclass
+from dataclasses import dataclass
+from typing import Callable
+from ...bridge import Dict, List
 
 
 @dataclass(init=False, eq=False)
@@ -33,10 +35,12 @@ class PassMetadata:
     pass_: object
     reqs: List[str]
     invalidates: List[str]
+    changed: Callable[[], bool] | None
 
     # C++: codon/cir/transform/manager.h:49
     def __init__(self, pass_, reqs, invalidates):
         self.pass_, self.reqs, self.invalidates = pass_, list(reqs), list(invalidates)
+        self.changed = None
 
 
 @dataclass(init=False, eq=False)
@@ -97,7 +101,7 @@ class PassManager:
         @param key the (unique'd) pass or analysis key
         @return true if the pass or analysis is disabled
         """
-        return key in getattr(self.options, "disabled", ())
+        return key in (getattr(self.options, "disabled", None) or ())
 
     # C++: codon/cir/transform/manager.h:152
     def get_analysis_result(self, key):
@@ -156,8 +160,9 @@ class PassManager:
             for dependency in metadata.reqs:
                 self.run_analysis(module, dependency)
             metadata.pass_.run(module)
-            for invalidated in metadata.invalidates:
-                self.invalidate(invalidated)
+            if metadata.changed is None or metadata.changed():
+                for invalidated in metadata.invalidates:
+                    self.invalidate(invalidated)
             count += 1
             repeat = metadata.pass_.should_repeat(count)
 
@@ -212,23 +217,23 @@ class PassManager:
         from .numpy.fusion import NumPyExpressionAnalysis, NumPyFusionPass
         from .numpy.indexing import NumPyBoundsCheckElisionPass
         from .numpy.inline import NumPyInlinePass
+        from .numpy.literal import NumPyArrayLiteralPass
         from .numpy.lifetime import NumPyLifetimePass
         from .pythonic.dict import DictArithmeticOptimization
         from .pythonic.enumerate import EnumerateOptimization
         from .pythonic.generator import GeneratorArgumentOptimization, GeneratorLoopFusion
         from .pythonic.io import IOCatOptimization
         from .pythonic.list import ListAdditionOptimization
-        from .pythonic.str import StrAdditionOptimization
+        from .pythonic.str import StrAdditionOptimization, StrAppendOptimization
 
         # Pythonic optimizations and lowering.
         for cls in (
             DictArithmeticOptimization,
             ListAdditionOptimization,
-            StrAdditionOptimization,
             GeneratorArgumentOptimization,
             EnumerateOptimization,
-            IOCatOptimization,
             FormattingOptimization,
+            NumPyArrayLiteralPass,
             *lowerings,
         ):
             self.register_pass(cls())
@@ -245,11 +250,23 @@ class PassManager:
 
         analysis_keys = (rd, cfg, globals_, cap)
         self.register_pass(NumPyInlinePass(numpy), reqs=(numpy,), invalidates=(se1, se2, *analysis_keys))
+
+        def add_folding(side_effects, demote):
+            group = FoldingPassGroup(side_effects, rd, globals_, 1 if self.options.quick else 5, demote)
+            key = self.register_pass(
+                group,
+                reqs=(side_effects, rd, globals_),
+                invalidates=(side_effects, rd, cfg, globals_),
+            )
+            if key:
+                self.passes[key].changed = group.changed
+
+        add_folding(se1, False)
         self.register_pass(
-            FoldingPassGroup(se1, rd, globals_, 5, False),
-            reqs=(se1, rd, globals_),
-            invalidates=(se1, *analysis_keys),
+            StrAppendOptimization(rd, dom), reqs=(rd, dom), invalidates=(se1, se2, *analysis_keys),
         )
+        self.register_pass(StrAdditionOptimization(), invalidates=(cfg, globals_))
+        self.register_pass(IOCatOptimization(), invalidates=(cfg, globals_))
         self.register_pass(NumPyFusionPass(numpy, se2), reqs=(numpy, se2), invalidates=(se1, *analysis_keys))
         self.register_pass(GeneratorLoopFusion(), invalidates=(se1, se2, *analysis_keys))
         self.register_pass(NumPyLifetimePass(rd), reqs=(rd,), invalidates=(se1, se2, *analysis_keys))
@@ -263,9 +280,5 @@ class PassManager:
 
         if not self.options.jit:
             # Don't demote globals in JIT mode, since a later input might use them.
-            self.register_pass(
-                FoldingPassGroup(se2, rd, globals_, 5, True),
-                reqs=(se2, rd, globals_),
-                invalidates=(se2, rd, cfg, globals_),
-            )
+            add_folding(se2, True)
         self.register_pass(DevirtualizationPass(rd), reqs=(rd,), invalidates=(cfg, rd, globals_))

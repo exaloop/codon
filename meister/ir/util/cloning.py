@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 
-from ...bridge import Dict, List, dataclass
+from dataclasses import dataclass
+from ...bridge import Dict, List
 from .. import flow, instr, var
 from .operator import Operator
 from .visitor import ConstVisitor

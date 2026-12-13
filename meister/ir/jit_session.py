@@ -173,7 +173,7 @@ class Session:
                     variables.add(var.id)
             module.optimize(
                 debug=options.debug, fast_math=options.fast_math, native=options.native,
-                auto_free=options.auto_free,
+                auto_free=options.auto_free, quick=options.quick,
             )
             engine.add_module(
                 module, initialize_at=f".codon.typeinfo.initialize.{cache.jit_cell}"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..bridge import dataclass
+from dataclasses import dataclass
 from .base import IdMixin, ReplaceableNode
 
 

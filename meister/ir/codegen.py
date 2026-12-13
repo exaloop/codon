@@ -2,6 +2,7 @@
 """Meister's source-to-LLVM and run entry points."""
 
 import argparse
+import json
 import os
 import subprocess
 import sysconfig
@@ -115,6 +116,30 @@ class StageTimings:
         self.switch(name)
 
 
+class CompilationTrace:
+    def __init__(self):
+        self.start = time.perf_counter_ns()
+        self.events = []
+
+    @contextmanager
+    def stage(self, name):
+        start = time.perf_counter_ns()
+        try:
+            yield
+        finally:
+            duration = (time.perf_counter_ns() - start) // 1000
+            if duration >= 500:
+                self.events.append({
+                    "name": name, "ph": "X", "pid": os.getpid(), "tid": 0,
+                    "ts": (start - self.start) // 1000, "dur": duration,
+                })
+
+    def write(self, output):
+        path = output.with_name(output.name + ".trace.json")
+        with path.open("w", encoding="utf-8") as stream:
+            json.dump({"traceEvents": self.events}, stream)
+
+
 def emit_module(cc, library, file, defines, *, standalone=False):
     """Emit and verify an LLVM module. The caller owns the returned module."""
     module = llvm.Module(library, "codon", file, options=cc.options)
@@ -145,7 +170,7 @@ def prepare_compiler(runtime, options):
     for path in paths:
         if path.is_dir() and path not in cache.fs.get_stdlib_paths():
             cache.fs.add_search_path(str(path))
-    for plugin in options.plugins:
+    for plugin in options.plugins or ():
         cache.plugins.load(plugin)
     return cache, options.get_early_defines()
 
@@ -171,6 +196,7 @@ def parse_args(mode, argv):
     for opt in ("debug", "release"):
         optimization.add_argument(f"-{opt}", f"--{opt}", dest="release",
                                   action="store_const", const=opt == "release")
+    optimization.add_argument("-release-quick", "--release-quick", action="store_true")
     parser.add_argument("--library", "--llvm-library", help="path to the shared LLVM library")
     parser.add_argument("--runtime", type=Path, help="path to libcodonrt or its directory")
     parser.add_argument("-D", action="append", default=[], metavar="NAME=VALUE")
@@ -178,6 +204,7 @@ def parse_args(mode, argv):
     parser.add_argument("-auto-python", "--auto-python", action="store_true")
     parser.add_argument("-unordered-dict", "--unordered-dict", action="store_true")
     parser.add_argument("-disable-opt", "--disable-opt", action="append", default=[])
+    parser.add_argument("-cir-analysis-threads", "--cir-analysis-threads", type=int, default=4)
     parser.add_argument("-disable-native", "--disable-native", action="store_true")
     parser.add_argument("-auto-free", "--auto-free", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("-fast-math", "--fast-math", action="store_true")
@@ -195,6 +222,7 @@ def parse_args(mode, argv):
     elif mode != "jit":
         parser.add_argument("-o", "--output", type=Path)
     if mode == "build":
+        parser.add_argument("-compile-trace", "--compile-trace", action="store_true")
         kinds = parser.add_mutually_exclusive_group()
         for kind in (*build.EXTENSIONS, "detect"):
             kinds.add_argument(f"-{kind}", f"--{kind}", dest="kind", action="store_const", const=kind)
@@ -211,6 +239,8 @@ def parse_args(mode, argv):
     if mode == "run":
         parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments to the Codon program")
     args = parser.parse_args(argv)
+    if not 0 <= args.cir_analysis_threads <= 2**32 - 1:
+        parser.error("--cir-analysis-threads must be an unsigned integer")
     if mode == "build":
         if args.pie:
             if args.kind not in {"detect", "exe"}:
@@ -222,6 +252,8 @@ def parse_args(mode, argv):
             args.output = build.output_path(args.file, args.kind)
         if args.kind == "detect":
             args.kind = build.output_kind(args.output)
+        if args.kind == "pyext" and args.global_ctor == "yes":
+            parser.error("--global-ctor=yes is incompatible with --pyext: module initialization must run in PyInit")
         if args.file != "-" and args.output.resolve() == Path(args.file).resolve():
             parser.error("output file must differ from the source file")
     return args
@@ -272,7 +304,9 @@ def compile_source(cc, defines, file, source, definitions, timing):
 def execute(mode, args):
     runtime = runtime_path(args.runtime)
     options = FrontendOptions(
-        debug=not args.release,
+        debug=not (args.release or args.release_quick),
+        quick=args.release_quick,
+        threads=args.cir_analysis_threads,
         jit=mode == "jit",
         pyext=mode == "build" and args.kind == "pyext",
         pynum=args.numerics == "py",
@@ -302,7 +336,8 @@ def execute(mode, args):
     timing = StageTimings() if mode == "run" and args.time else None
     if timing:
         print("Meister timings (exclusive wall time):", file=sys.stderr, flush=True)
-    compile_source(cc, defines, file, source, user_defines(args.D), timing)
+    trace = CompilationTrace() if mode == "build" and args.compile_trace else None
+    compile_source(cc, defines, file, source, user_defines(args.D), timing or trace)
 
     if mode == "build" and args.kind == "cir":
         from .util.format import format_ir
@@ -311,12 +346,15 @@ def execute(mode, args):
             format_ir(cc.module, include_attributes=True, indent=2, types=True),
             encoding="utf-8",
         )
+        if trace:
+            trace.write(args.output)
         return 0
 
     if options.pyext:
         cc.py_module.name = args.module or Path(args.file).stem
     library = llvm.Library(llvm_path(build=runtime.parent, requested=args.library), runtime)
-    construct = timing.stage("llvm construct") if timing else nullcontext()
+    profiler = timing or trace
+    construct = profiler.stage("llvm construct") if profiler else nullcontext()
     with construct:
         from .jit_debug import has_runtime_callback
 
@@ -340,17 +378,20 @@ def execute(mode, args):
             with timing.stage("llvm pass") if timing else nullcontext():
                 return module.run(
                     [args.file, *args.args], debug=options.debug, fast_math=options.fast_math,
-                    native=options.native, auto_free=options.auto_free,
+                    native=options.native, auto_free=options.auto_free, quick=options.quick,
                     on_stage=boundary if timing else None,
                 )
         if mode == "build":
-            build.write(module, args.output, args.kind, options, libraries=args.l,
-                        linker_flags=args.linker_flags, pie=args.pie, ctor=args.global_ctor,
-                        relocation=args.relocation_model, plugins=cc.plugins)
+            with trace.stage("llvm build") if trace else nullcontext():
+                build.write(module, args.output, args.kind, options, libraries=args.l,
+                            linker_flags=args.linker_flags, pie=args.pie, ctor=args.global_ctor,
+                            relocation=args.relocation_model, plugins=cc.plugins)
         elif args.output:
             module.write(args.output, "llvm")
         else:
             sys.stdout.write(str(module))
+    if trace:
+        trace.write(args.output)
     return 0
 
 

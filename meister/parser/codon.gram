@@ -6,6 +6,7 @@
 
 @header"""
 import itertools
+from typing import cast
 
 from ..bridge import *
 from ..ast import nodes as ast

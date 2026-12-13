@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast
 from ...error import TypecheckError
 from . import infer, utils
@@ -21,7 +22,7 @@ def typecheck_none(self: TypeVisitor, node: ast.NoneExpr):
     node.type |= utils.instantiate(self.ctx, ast.types.Stdlib.Optional)
     if infer.realize(self.ctx, node.type):
         # Keep None provisional until inference resolves or defaults its payload.
-        name = "Optional" if node.type == ast.types.Stdlib.Optional else "NoneType"
+        name = ast.types.Stdlib.Optional if node.type == ast.types.Stdlib.Optional else ast.types.Stdlib.NoneType
         infer.realize(
             self.ctx,
             utils.instantiate(
@@ -99,7 +100,7 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr):
     else:
         # Custom suffix: call `int.__suffix_[suffix]__(value)`
         call = ast.CallExpr(
-            ast.DotExpr(ast.IdExpr(value="Int"), f"__suffix_{suffix}__"), items=[holder]
+            ast.DotExpr(ast.IdExpr(Stdlib.Int), f"__suffix_{suffix}__"), items=[holder]
         )
         return self.visit_expr(call)
 
@@ -143,7 +144,7 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr):
 
     if node.is_simple:
         node.type |= (
-            utils.get_stdlib_type(self.ctx, "bytes")
+            utils.get_stdlib_type(self.ctx, Stdlib.Bytes)
             if node.strings[0].prefix == "b"
             else utils.instantiate_static(self.ctx, node.get_value())
         )
@@ -160,7 +161,7 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr):
                 format += ":" + part.format.spec
             format += "}"
             expr = ast.CallExpr(ast.DotExpr(ast.StringExpr(format), "format"), [expr])
-            expr = ast.CallExpr(ast.IdExpr("str"), [expr])
+            expr = ast.CallExpr(ast.IdExpr(Stdlib.String), [expr])
             if part.value:
                 expr = ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(ast.types.Stdlib.String), "cat"),

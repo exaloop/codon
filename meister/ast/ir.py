@@ -1,7 +1,7 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from dataclasses import field
-from typing import ClassVar
+from dataclasses import dataclass, field
+from typing import ClassVar, List
 
 from ..ir import Function, Type
 

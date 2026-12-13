@@ -301,10 +301,10 @@ class CFVisitor(ConstVisitor):
             graph.new_node(SyntheticAssignInstr, value, value.var, None, AssignKind.ADD, value.step)
         )
         update.add_successor(check)
-        self.enter_loop(check, end, value)
+        self.enter_loop(update, end, value)
         check.add_successor(graph.new_block("forBody", True))
         self.process(value.body)
-        graph.current.add_successor(check)
+        graph.current.add_successor(update)
         self.loop_stack.pop()
         graph.current = end
 

@@ -189,12 +189,15 @@ class ScopingVisitor(ast.NodeVisitor):
             self.read_name(node.value, node)
 
     def visit_DotExpr(self, node: ast.DotExpr):
+        assignment = self.ctx.assignment is not None
         # Disable assignment in all cases (to handle a.x, y = b)
-        match node.expr:
-            case ast.IdExpr(value=value) if value == self.ctx.class_deduce[0]:
-                self.ctx.class_deduce[1].add(node.member)
         with self.ctx.substitute("assignment", None):
             self.generic_visit(node)
+        # Only deduce assignments.
+        if assignment and self.ctx.class_deduce[0]:
+            match node.expr:
+                case ast.IdExpr(value=value) if value == self.ctx.class_deduce[0]:
+                    self.ctx.class_deduce[1].add(node.member)
 
     def visit_IndexExpr(self, node: ast.IndexExpr):
         # Disable assignment in all cases (to handle a[x], y = b)
@@ -515,11 +518,15 @@ class ScopingVisitor(ast.NodeVisitor):
         source = source or node
         capture = self.ctx.captures.get(name)
         if capture is Bindings.Scope.Read:
-            raise ScopeError(
-                self.ctx.first_seen[name],
-                f"local variable '{name}' referenced before assignment at {source.info}",
-            )
-        if capture and node:
+            if self.ctx.fn_scope:
+                raise ScopeError(
+                    self.ctx.first_seen[name],
+                    f"local variable '{name}' referenced before assignment at {source.info}",
+                )
+            # Earlier module reads can resolve to a builtin or existing global binding.
+            del self.ctx.captures[name]
+            self.ctx.map.setdefault(name, []).insert(0, ScopeContext.Item(node, self.ctx.get_scope()))
+        elif capture and node:
             self.update_name(name, node, has_used_var=False)
         elif capture is None:
             child = self.ctx.child_captures.get(name)

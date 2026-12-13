@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast, cache
-from ...bridge import List, cast
+from typing import cast
+from ...bridge import List
 from ...error import TypecheckError
 from . import classes, collections, infer, ops, special, utils
 
@@ -47,7 +49,7 @@ def typecheck_ellipsis(self: TypeVisitor, node: ast.EllipsisExpr) -> ast.Node:
     if node.is_pipe() and infer.realize(self.ctx, node.type):
         node.done = True
     elif node.is_standalone():
-        result = self.visit_expr(ast.CallExpr(ast.IdExpr("ellipsis")))
+        result = self.visit_expr(ast.CallExpr(ast.IdExpr(Stdlib.Ellipsis)))
         assert node.type and result.type
         node.type |= result.type
         return result
@@ -120,9 +122,22 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
         if not transform_call_args(self, node, partial):
             return node
 
+    # Operator lowering calls builtin tuple methods directly before binding Self.
+    if (
+        node.items and callee_fn.func_name.startswith(ast.types.Stdlib.Tuple + ".")
+        and callee_fn.ast.items
+        and utils.get_unmangled_name(self.ctx, callee_fn.ast.items[0].name) == "self"
+    ):
+        receiver = node.items[0].value
+        if receiver.cls and receiver.cls.literal_tuple:
+            storage = utils.get_tuple_storage_type(self.ctx, receiver.cls)
+            node.items[0].value = self.visit_expr(
+                utils.cast_tuple_representation(self.ctx, receiver, storage)
+            )
+
     # Early dispatch modifier
     if utils.is_dispatch(callee_fn):
-        if callee_fn.func_name.startswith("Tuple.__new__"):
+        if callee_fn.func_name.startswith(Stdlib.Tuple + ".__new__"):
             classes.generate_tuple(self.ctx, len(node.items))
         matching = None
         head_expr = utils.get_head_expr(node.expr)
@@ -199,6 +214,11 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
         if is_special:
             return special_expr or node
 
+    # Keep the call-site receiver before coercion to an explicit self type.
+    dispatch = node.get(ast.Attr.ExprVirtual, int)
+    receiver = None
+    if dispatch == -1 and node.items:
+        receiver = utils.get_underlying_static_type(self.ctx, node.items[0].value.type).cls
     # Typecheck arguments with the function signature
     done = typecheck_call_args(self, callee_fn, node.items, partial)
     if not partial.is_partial and callee_fn.can_realize():
@@ -259,9 +279,8 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
         # Case: normal function call
         node.type |= callee_fn.ret_type
         if done:
-            thunk = node.get(ast.Attr.ExprVirtual, int, -1)
-            if node.has(ast.Attr.ExprVirtual) and thunk != -1:
-                self.ctx.cache.super_call_signatures[thunk] = callee_fn
+            if dispatch is not None and dispatch != -1:
+                self.ctx.cache.super_call_signatures[dispatch] = callee_fn
             elif (
                 not node.has(ast.Attr.Internal)
                 and utils.get_unmangled_name(self.ctx, callee_fn.func_name) == "__init__"
@@ -271,6 +290,9 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
                 )
                 if realization:
                     realization.check_initialization = True
+            if receiver and callee_fn.can_realize():
+                if identifier := special.register_virtual_call(self.ctx, callee_fn, receiver):
+                    node.set(ast.Attr.ExprVirtual, identifier)
             node.done = True
         return node
 
@@ -328,20 +350,25 @@ def transform_call_args(self: TypeVisitor, expr: ast.CallExpr, part: utils.Parti
             if not tuple_type.is_tuple:
                 raise TypecheckError(star, f"argument after * must be a tuple, not '{tuple_type}'")
             fields = utils.get_class_fields(self.ctx, tuple_type)
-            if not fields and utils.has_side_effect(star.expr):
-                part.empty_expansions.append((arg_idx, star.expr))
             head = star.expr
             lead = None
             if utils.has_side_effect(head):
-                var = utils.get_temporary_var(self.ctx, "star")
-                lead = ast.AssignExpr(ast.IdExpr(var), expr=head)
-                head = ast.IdExpr(var)
+                # Preserve evaluation even when there are no runtime fields to read.
+                if not fields or (tuple_type.literal_tuple and all(t.literal for t in tuple_type)):
+                    part.empty_expansions.append((arg_idx, head))
+                else:
+                    var = utils.get_temporary_var(self.ctx, "star")
+                    lead = ast.AssignExpr(ast.IdExpr(var), expr=head)
+                    head = ast.IdExpr(var)
             inserted = []
             for field_idx, field in enumerate(fields):
-                base = (lead if lead and field_idx == 0 else head).clone()
-                inserted.append(
-                    ast.CallExpr.Arg(self.visit_expr(ast.DotExpr(base, member=field.name)))
-                )
+                literal = tuple_type[field_idx].literal if tuple_type.literal_tuple else None
+                if literal:
+                    value = literal.get_static_expr()
+                else:
+                    value = ast.DotExpr((lead or head).clone(), member=field.name)
+                    lead = None
+                inserted.append(ast.CallExpr.Arg(self.visit_expr(value)))
             expr.items[arg_idx : arg_idx + 1] = inserted
             arg_idx += len(inserted)
         elif isinstance(arg.value, ast.KeywordStarExpr):
@@ -535,7 +562,7 @@ def get_callee_fn(
             # a factory may return another type, in which case its result must not be initialized as T
             stmts.append(
                 ast.IfStmt(
-                    ast.CallExpr(ast.IdExpr("isinstance"), [var.clone(), expr.expr.clone()]), init
+                    ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), [var.clone(), expr.expr.clone()]), init
                 )
                 if custom_new
                 else init
@@ -620,6 +647,7 @@ def call_reorder_arguments(
     args = []  # stores ordered and processed arguments
     type_args = []  # stores type and static arguments (e.g., `T: type`)
     star_idx = -1  # for *args
+    literal_tuple = False
     star_args = []
     kwstar_idx = -1  # for **kwargs
     kwstar_names = []
@@ -725,6 +753,7 @@ def call_reorder_arguments(
                 and expr.items[slot[0]].value.has(ast.Attr.ExprStarArgument)
             ):
                 # Case: *args. Build the tuple that holds them all
+                literal_tuple = utils.is_literal_tuple_param(self.ctx, param)
                 if part.known:
                     star_args.append(ast.StarExpr(get_partial_argument(-1)))
                 for source_idx in slot:
@@ -916,10 +945,32 @@ def call_reorder_arguments(
 
     # Handle *args
     if star_idx != -1:
-        star_expr = ast.TupleExpr(star_args)
-        star_expr.set(ast.Attr.ExprStarArgument)
-        if not (isinstance(expr.expr, ast.IdExpr) and expr.expr.value == "hasattr"):
+        if literal_tuple:
+            # Expand a saved partial pack before a tuple constructor erases static types.
+            expansion = utils.PartialCallData()
+            pack = ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Tuple), star_args)
+            if not transform_call_args(self, pack, expansion):
+                return expr
+            values = [arg.value for arg in pack.items]
+            element_types = [value.type for value in values]
+            if any(not t or (not t.is_runtime and not t.literal) for t in element_types):
+                return expr
+            storage_expr = self.visit_expr(ast.TupleExpr(values))
+            if not storage_expr.cls:
+                return expr
+            target = utils.make_literal_tuple_type(self.ctx, element_types, storage_expr.cls)
+            star_expr = utils.cast_tuple_representation(self.ctx, storage_expr, target)
+            if expansion.empty_expansions:
+                star_expr = ast.StmtExpr(
+                    [ast.ExprStmt(value) for _, value in expansion.empty_expansions], star_expr
+                )
             star_expr = self.visit_expr(star_expr)
+            star_expr.set(ast.Attr.ExprStarArgument)
+        else:
+            star_expr = ast.TupleExpr(star_args)
+            star_expr.set(ast.Attr.ExprStarArgument)
+            if not (isinstance(expr.expr, ast.IdExpr) and expr.expr.value == Stdlib.HasAttr):
+                star_expr = self.visit_expr(star_expr)
         if partial:
             part.args = star_expr
             args[star_idx].value = self.visit_expr(ast.EllipsisExpr(ast.EllipsisExpr.Kind.Partial))
@@ -1032,7 +1083,7 @@ def typecheck_call_args(
             arg = args[signature_idx]
             if param.name.startswith("*") and param.type:
                 # Special case: `*args: type` and `**kwargs: type`
-                if isinstance(arg.value, ast.CallExpr):
+                if isinstance(arg.value, ast.CallExpr) and not utils.is_literal_tuple_param(self.ctx, param):
                     call_expr = arg.value
                     type_expression = self.visit_expr(param.type.clone())
                     expected_type = utils.extract_type(self.ctx, type_expression)
@@ -1057,7 +1108,7 @@ def typecheck_call_args(
                         tuple_id = arg.value.type.require_cls[0].require_int
                         arg.value = self.visit_expr(
                             ast.CallExpr(
-                                ast.IdExpr(ast.types.mangle(cls="FixedDict", func="__new__")),
+                                ast.IdExpr(ast.types.mangle(cls=Stdlib.FixedDict, func="__new__")),
                                 items=[tuple_expr, ast.IntExpr(tuple_id)],
                             )
                         )
@@ -1154,9 +1205,9 @@ def transform_special_call(self: TypeVisitor, expr: ast.CallExpr):
         return False, None
 
     name = identifier.value
-    if name == ast.types.mangle(func="superf"):
+    if name == ast.types.mangle(func=Stdlib.SuperF):
         return True, special.transform_super_f(self, expr)
-    if name == ast.types.mangle(cls="FixedDict", func="_index"):
+    if name == ast.types.mangle(cls=Stdlib.FixedDict, func="_index"):
         function = identifier.type.require_func
         shape, key = (utils.extract_func_generic(function, index) for index in range(2))
         if not shape.can_realize() or not key.can_realize():
@@ -1164,27 +1215,27 @@ def transform_special_call(self: TypeVisitor, expr: ast.CallExpr):
         names = self.ctx.cache.generated_tuple_names[shape.require_int]
         name = key.require_str
         return True, self.visit_expr(ast.IntExpr(names.index(name) if name in names else -1))
-    if name == ast.types.mangle(func="super") and not expr.items:
+    if name == ast.types.mangle(func=Stdlib.Super) and not expr.items:
         return True, special.transform_super(self)
-    if name == ast.types.mangle(func="__ptr__"):
+    if name == ast.types.mangle(func=Stdlib.PtrOf):
         return True, special.transform_ptr(self, expr)
-    if name == ast.types.mangle(cls="__array__", func="__new__"):
+    if name == ast.types.mangle(cls=Stdlib.InternalArray, func="__new__"):
         return True, special.transform_array(self, expr)
-    if name == ast.types.mangle(func="isinstance"):
+    if name == ast.types.mangle(func=Stdlib.IsInstance):
         return True, special.transform_is_instance(self, expr)
     if name == ast.types.mangle("std.internal.static", func="len"):
         return True, special.transform_static_len(self, expr)
-    if name == ast.types.mangle(func="hasattr"):
+    if name == ast.types.mangle(func=Stdlib.HasAttr):
         return True, special.transform_has_attr(self, expr)
-    if name == ast.types.mangle(func="hasattr_dynamic"):
+    if name == ast.types.mangle(func=Stdlib.HasAttrDynamic):
         return True, special.transform_has_attr(self, expr, True)
-    if name == ast.types.mangle(func="_getattr"):
+    if name == ast.types.mangle(func=Stdlib.GetAttr):
         return True, special.transform_get_attr(self, expr)
-    if name == ast.types.mangle(func="setattr"):
+    if name == ast.types.mangle(func=Stdlib.SetAttr):
         return True, special.transform_set_attr(self, expr)
-    if name == ast.types.mangle(cls="type", func="__new__"):
+    if name == ast.types.mangle(cls=Stdlib.Type, func="__new__"):
         return True, special.transform_type_fn(self, expr)
-    if name == ast.types.mangle(func="compile_error"):
+    if name == ast.types.mangle(func=Stdlib.CompileError):
         return True, special.transform_compile_error(expr)
     if name == ast.types.mangle("std.internal.static", func="print"):
         return False, special.transform_static_print_fn(self, expr)
@@ -1202,6 +1253,8 @@ def transform_special_call(self: TypeVisitor, expr: ast.CallExpr):
         return True, special.transform_static_fn_arg_get_type(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="args"):
         return True, special.transform_static_fn_args(self, expr)
+    if name == ast.types.mangle("std.internal.static", cls="function", func="arg_kind"):
+        return True, special.transform_static_fn_arg_kind(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="has_default"):
         return True, special.transform_static_fn_has_default(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="get_default"):
@@ -1247,7 +1300,7 @@ def generate_partial_call(
     if not isinstance(mask, str):
         mask = "".join(str(flag.value) for flag in mask)
     return ast.CallExpr(
-        ast.IdExpr("Partial"),
+        ast.IdExpr(Stdlib.Partial),
         items=[
             ast.CallExpr.Arg(args, name="args"),
             ast.CallExpr.Arg(kwargs, name="kwargs"),

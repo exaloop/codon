@@ -5,8 +5,12 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast, cache
-from ...bridge import Callable, Dict, List, Set, Tuple, cast, contextmanager, dataclass
+from typing import cast
+from contextlib import contextmanager
+from dataclasses import dataclass
+from ...bridge import Callable, Dict, List, Set, Tuple
 from ...error import ErrorMessage, ParserErrors, TypecheckError
 from . import infer
 from .classes import generate_tuple
@@ -290,9 +294,10 @@ def can_call(
                         if key not in supplied:
                             names.append(key)
                             values.append(value)
+                literal_tuple = si == star and is_literal_tuple_param(ctx, param)
                 annotation = (
                     extract_type(ctx, visitor.visit_expr(param.type.clone()))
-                    if param.type
+                    if param.type and not literal_tuple
                     else None
                 )
                 for index in slot:
@@ -306,7 +311,10 @@ def can_call(
                         if not converted:
                             return -1
                         values[index] = converted
-                actual = instantiate(ctx, generate_tuple(ctx, len(values)), values)
+                actual = (
+                    make_literal_tuple_type(ctx, values) if literal_tuple
+                    else instantiate(ctx, generate_tuple(ctx, len(values)), values)
+                )
                 if si == kwstar:
                     from .classes import generate_kw_id
 
@@ -488,6 +496,15 @@ def can_wrap_expr(
     ):
         return True, expected_type, None  # do not wrap
 
+    # An ordinary tuple parameter may forget the literal values in its argument.
+    if (
+        expr_class and expr_class.literal_tuple and expected_class
+        and not expected_class.literal_tuple
+        and expected_class.name in (ast.types.Stdlib.Tuple, "__NTuple__")
+    ):
+        storage = get_tuple_storage_type(ctx, expr_class)
+        return True, storage, lambda expr: cast_tuple_representation(ctx, expr, storage)
+
     # Case: types are wrapped in TypeWrap when type is not expected
     if callee and expr_type == ast.types.Stdlib.Type:
         expr_type = extract_class_type(ctx, expr_type)
@@ -514,7 +531,7 @@ def can_wrap_expr(
         expr_class = expr_type.cls
         wrapped_type = expr_type
 
-    hints = {ast.types.Stdlib.Generator, ast.types.Stdlib.Float, ast.types.Stdlib.Optional, "pyobj"}
+    hints = {Stdlib.Generator, Stdlib.Float, Stdlib.Optional, Stdlib.PyObject}
     # argument type not yet known.
     if expr_class is None and expected_class and expected_class.name in hints:
         return False, None, None  # arg type not yet known.
@@ -532,13 +549,13 @@ def can_wrap_expr(
         def wrap_capsule(value: ast.Expr) -> ast.Expr:
             match value:
                 case ast.CallExpr(expr=expr, items=[item]) if (
-                    is_function_expr(expr, ast.types.mangle(cls="Capsule", func="_get")) and item
+                    is_function_expr(expr, ast.types.mangle(cls=Stdlib.Capsule, func="_get")) and item
                 ):
                     # Do not wrap already wrapped vars
                     return item.value
                 case _:
                     return ast.CallExpr(
-                        ast.IdExpr(ast.types.mangle(cls="Capsule", func="_make")), items=[value]
+                        ast.IdExpr(ast.types.mangle(cls=Stdlib.Capsule, func="_make")), items=[value]
                     )
 
         wrapper = wrap_capsule
@@ -582,9 +599,9 @@ def can_wrap_expr(
         # Note: do not do this in pipelines (TODO: why?)
         wrapped_type = instantiate(ctx, method, expr_class).ret_type
         wrapper = lambda value: ast.CallExpr(ast.DotExpr(value, member="__iter__"), items=[])
-    elif expected_class and expected_class == "float" and expr_class and expr_class == "Int":
+    elif expected_class and expected_class == Stdlib.Float and expr_class and expr_class == Stdlib.Int:
         wrapped_type = instantiate(ctx, expected_class)
-        wrapper = lambda value: ast.CallExpr(ast.IdExpr("float"), items=[value])
+        wrapper = lambda value: ast.CallExpr(ast.IdExpr(Stdlib.Float), items=[value])
     elif (
         callee is None
         and expected_class
@@ -649,21 +666,21 @@ def can_wrap_expr(
             ast.IdExpr(ast.types.Stdlib.OptionalUnwrap),
             items=[inner_wrapper(value) if inner_wrapper else value],
         )
-    elif expected_class and expected_class == "pyobj" and expr_class and expr_class != "pyobj":
+    elif expected_class and expected_class == Stdlib.PyObject and expr_class and expr_class != Stdlib.PyObject:
         # wrap to pyobj
         if not find_method(ctx, expr_class, "__to_py__"):
             return False, None, None
         wrapped_type = instantiate(ctx, expected_class)
         wrapper = lambda value: ast.CallExpr(
-            ast.IdExpr("pyobj"),
+            ast.IdExpr(Stdlib.PyObject),
             items=[ast.CallExpr(ast.DotExpr(value, member="__to_py__"))],
         )
     elif (
         allow_unwrap
         and expected_class
         and expr_class
-        and expr_class == "pyobj"
-        and expected_class != "pyobj"
+        and expr_class == Stdlib.PyObject
+        and expected_class != Stdlib.PyObject
     ):
         # unwrap pyobj
         if not find_method(ctx, expected_class, "__from_py__"):
@@ -698,7 +715,7 @@ def can_wrap_expr(
 
             ret_fn: ast.Expr | None = None
             data_arg: ast.Expr | None = None
-            data_type: ast.Expr | None = None
+            data_type = ast.IndexExpr(ast.IdExpr(Stdlib.Ptr), ast.IdExpr(Stdlib.UInt8))
             if value_partial:
                 value_class = infer.realize(ctx, value_class, force=True)
                 assert value_class
@@ -713,12 +730,10 @@ def can_wrap_expr(
                     ),
                     index=ast.IntExpr(0),
                 )
-                data_type = ast.IdExpr(ast.types.Stdlib.CObj)
             elif value.type.func:
                 fn_name = value.type.require_func.func_name
                 ret_fn = ast.IdExpr(fn_name)
-                data_arg = ast.CallExpr(ast.IdExpr(ast.types.Stdlib.CObj))
-                data_type = ast.IdExpr(ast.types.Stdlib.CObj)
+                data_arg = ast.CallExpr(data_type.clone())
             elif value_class.name == ast.types.Stdlib.Function:
                 value_class = infer.realize(ctx, value_class, force=True)
                 assert value_class
@@ -727,7 +742,6 @@ def can_wrap_expr(
                     ast.IdExpr(value_class.realized_name()),
                     items=[ast.IdExpr("data")],
                 )
-                data_type = ast.IdExpr(ast.types.Stdlib.CObj)
             else:
                 assert False, f"bad type: {value_class!r}"
 
@@ -816,7 +830,7 @@ def can_wrap_expr(
         ):
             wrapped_type = expected_class
             wrapper = lambda value: ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_get")),
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get")),
                 items=[
                     value,
                     ast.IdExpr(expected_class.realized_name()),
@@ -908,7 +922,7 @@ def unpack_tuple_types(
                 or not value[0].can_realize()
             ):
                 return None
-            assert tuple_values.name.startswith("Tuple"), "bad FixedDict argument"
+            assert tuple_values.name.startswith(Stdlib.Tuple), "bad FixedDict argument"
             tuple_id = value[0].require_int
             assert 0 <= tuple_id < len(visitor.ctx.cache.generated_tuple_names)
             names = visitor.ctx.cache.generated_tuple_names[tuple_id]
@@ -965,7 +979,7 @@ def get_class_field_types(ctx: TypeContext, cls: ast.types.Class) -> List[ast.ty
     result = []
     with with_class_generics(ctx, cls):
         for field in get_class_fields(ctx, cls):
-            field_type = instantiate(ctx, field.type, cls)
+            field_type = instantiate_class_field(ctx, field, cls)
             if not field_type.can_realize() and field.type_expr is not None:
                 type_expr = ctx.cache.typecheck(field.type_expr.clone(clean=True), ctx=ctx)
                 field_type |= extract_type(ctx, type_expr)
@@ -973,14 +987,28 @@ def get_class_field_types(ctx: TypeContext, cls: ast.types.Class) -> List[ast.ty
     return result
 
 
+def instantiate_class_field(ctx, field, cls):
+    if field.type:
+        typ = instantiate(ctx, field.type, cls)
+        return get_underlying_static_type(ctx, typ) if cls.literal_tuple else typ
+    # Deduced fields have a separate inference slot for each specialization.
+    if cls.can_realize():
+        realization = get_class(ctx, cls).realizations.get(ast.types.Class.realized_name(cls))
+        if realization:
+            for name, typ in realization.fields:
+                if name == field.name:
+                    return typ
+    return instantiate_unbound(ctx)
+
+
 def extract_type(ctx: TypeContext, value) -> ast.types.Type:
     match value:
-        case (
-            ast.IdExpr(value=ast.types.Stdlib.Type)
-            | ast.InstantiateExpr(expr=ast.IdExpr(value=ast.types.Stdlib.Type))
-        ):
+        case ast.IdExpr(value=ast.types.Stdlib.Type):
             assert value.type
             return value.type
+        case ast.InstantiateExpr(expr=ast.IdExpr(value=ast.types.Stdlib.Type)):
+            # The expression for type[T] is type[type[T]].
+            return value.type.require_cls[0]
         case ast.Expr():
             return extract_type(ctx, value.type)
         case ast.types.Type():
@@ -1096,7 +1124,7 @@ def is_heterogenous(ctx: TypeContext, typ: ast.types.Class):
     if not typ or not typ.is_tuple:
         return False
     fields = []
-    if typ == ast.types.Stdlib.Tuple:
+    if typ == ast.types.Stdlib.Tuple and not typ.literal_tuple:
         fields = [g.type for g in typ.generics if g.type]
     else:
         fields = get_class_field_types(ctx, typ)
@@ -1144,8 +1172,6 @@ def add_class_generics(
                 parent = parent.func_parent
             elif isinstance(parent, ast.types.Class):
                 # Add parent class generics
-                for generic in parent.hidden_generics:
-                    add_generic(generic)
                 for generic in parent.generics:
                     add_generic(generic)
                 break
@@ -1154,8 +1180,6 @@ def add_class_generics(
         for generic in typ.func.func_generics:
             add_generic(generic)
     else:
-        for generic in typ.hidden_generics:
-            add_generic(generic)
         for generic in typ.generics:
             add_generic(generic)
     return added
@@ -1189,28 +1213,48 @@ def get_self_type(ctx, typ):
     # TODO: why?!
     if receiver and receiver.func:
         return ast.types.Class(base=receiver)
+    if receiver and receiver.literal_tuple:
+        return get_tuple_storage_type(ctx, receiver)
     return receiver
 
 
-def is_polymorphic(ctx, fn):
-    if not len(fn) or not fn.ast:
-        return False
-    if get_unmangled_name(ctx, fn.ast.items[0].name) != "self":
-        return False
-    cls = get_class(ctx, fn[0].require_cls)
-    member = get_unmangled_name(ctx, fn.ast.name)
-    virtual = member in cls.virtuals
-    # class_inherited_self: Self can bind the receiver to a subclass while
-    # the virtual method remains declared on its original base class.
-    if any(get_unmangled_name(ctx, g.name) == "Self" for g in fn.func_generics):
-        if parent := fn.ast.get(ast.Attr.ParentClass, str):
-            virtual |= member in get_class(ctx, parent).virtuals
-    return (
-        cls.has_rtti()
-        and virtual
-        and not is_dispatch(fn)
-        and not fn.ast.has(ast.Attr.StaticMethod)
-        and not fn.ast.has(ast.Attr.Property)
+def is_literal_tuple_param(ctx, param):
+    return bool(
+        param.type and param.type.type and param.get_name_with_stars()[0] == 1
+        and extract_type(ctx, param.type) == ast.types.Stdlib.LiteralTuple
+    )
+
+
+def make_literal_tuple_type(ctx, elements, storage=None):
+    from .classes import generate_tuple
+
+    if storage is None:
+        storage = instantiate(ctx, generate_tuple(ctx, len(elements)), elements).require_cls
+    pack = ast.types.Class(base=storage)
+    pack.literal_tuple = True
+    pack._cached_name = ""
+    for index, element in enumerate(elements):
+        if literal := element.literal:
+            pack.generics[index].type = literal
+            pack.generics[index].static_kind = literal.static_kind
+    return pack
+
+
+def get_tuple_storage_type(ctx, tuple_type):
+    storage = ast.types.Class(base=tuple_type)
+    storage.literal_tuple = False
+    storage._cached_name = ""
+    for element in storage.generics:
+        element.type = get_underlying_static_type(ctx, element.type)
+        element.static_kind = ast.types.Type.Behaviour.Runtime
+    return storage
+
+
+def cast_tuple_representation(ctx, value, target):
+    annotation = ast.IdExpr(target.realized_name(), type=instantiate_type_var(ctx, target), done=True)
+    return ast.CallExpr(
+        ast.IdExpr(ast.types.mangle(cls=ast.types.Stdlib.Type, func="_force_value_cast")),
+        [value, annotation],
     )
 
 
@@ -1220,8 +1264,10 @@ def register_global(ctx: TypeContext, name: str):
 
 
 def get_stdlib_type(ctx: TypeContext, type_name: str) -> ast.types.Class:
-    module = get_import_module(ctx, cache.STDLIB_IMPORT)
-    typ = module.ctx[type_name].type
+    item = ctx.cache.type_ctx.get(type_name)
+    if item is None:
+        item = get_import_module(ctx, cache.STDLIB_IMPORT).ctx[type_name]
+    typ = item.type
     if type_name == ast.types.Stdlib.Type:
         return typ.require_cls
     else:
@@ -1249,10 +1295,7 @@ def get_param_type(typ: ast.types.Type | None) -> ast.Expr | None:
     if typ == ast.types.Stdlib.Type:
         return ast.IdExpr(ast.types.Stdlib.Type)
     if not typ.is_runtime:
-        return ast.IndexExpr(
-            ast.IdExpr("Literal"),
-            ast.IdExpr(str(ast.types.Type.Behaviour(typ.static_kind))),
-        )
+        return ast.IdExpr(typ.static_kind.literal_name())
     return None
 
 
@@ -1287,7 +1330,7 @@ def get_underlying_static_type(ctx: TypeContext, typ: ast.types.Type) -> ast.typ
     if literal := typ.literal:
         return literal.runtime_type
     if not typ.is_runtime:
-        return get_stdlib_type(ctx, str(ast.types.Type.Behaviour(typ.static_kind)))
+        return get_stdlib_type(ctx, typ.static_kind.literal_name()[len(Stdlib.Literal) :])
     return typ
 
 
@@ -1351,14 +1394,27 @@ def instantiate[T: ast.types.Type](
         cls_type = get_underlying_static_type(ctx, generics).require_cls
 
     if cls_type:
-        for generic in [*cls_type.hidden_generics, *cls_type.generics]:
-            if generic.type is None:
-                continue
-            if not ((link := generic.type.link) and link.kind is ast.types.Link.Kind.Generic):
-                instantiate_ctx.cache[generic.id] = generic.type
-        # Self binds to the static receiver, including non-polymorphic Tuple types.
-        # Other method generics may precede the implicit Self parameter.
+        def bind_generics(scope):
+            for generic in scope.generics:
+                if generic.type is None:
+                    continue
+                if not ((link := generic.type.link) and link.kind is ast.types.Link.Kind.Generic):
+                    instantiate_ctx.cache[generic.id] = generic.type
+
+        bind_generics(cls_type)
         if fn := typ.func:
+            # Methods belong to the defining class. Bind its specialized generics through the MRO.
+            parent = fn.func_parent
+            while parent and parent.func:
+                parent = parent.func.func_parent
+            enclosing = parent.cls if parent else None
+            if enclosing and enclosing.generics and enclosing.name != cls_type.name:
+                if receiver := get_class(ctx, cls_type):
+                    for base in receiver.mro:
+                        if base.name == enclosing.name:
+                            bind_generics(base.instantiate(ctx.typecheck_level, instantiate_ctx).require_cls)
+                            break
+            # Self binds to the static receiver, including non-polymorphic tuple types.
             for generic in fn.func_generics:
                 if get_unmangled_name(ctx, generic.name) == "Self":
                     instantiate_ctx.cache[generic.id] = get_self_type(ctx, cls_type)
@@ -1401,7 +1457,7 @@ def find_method(
 
     if cls_data := None if typ is None else get_class(ctx, typ):
         for parent in cls_data.mro:
-            parent_name = ast.types.Stdlib.Tuple if parent.name == "__NTuple__" else parent.name
+            parent_name = ast.types.Stdlib.Tuple if parent.name == Stdlib.NTuple else parent.name
             if method_class := get_class(ctx, parent_name):
                 populate(method_class)
     return result

@@ -1,6 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from ..bridge import dataclass
+from dataclasses import dataclass
 from .const import Const
 from .flow import Flow
 from .instr import Instr

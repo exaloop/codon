@@ -70,7 +70,7 @@ def write(
         setup_global_ctor(module)
     module.optimize(
         debug=options.debug, ctor=CTOR, fast_math=options.fast_math, native=options.native,
-        auto_free=options.auto_free,
+        auto_free=options.auto_free, quick=options.quick,
     )
     if kind in {"exe", "lib"}:
         link(module, path, shared=kind == "lib", libraries=libraries, flags=linker_flags,
@@ -119,6 +119,9 @@ def link(module, path, *, shared, libraries, flags, pie, debug, relocation, plug
                 command += ["-g", "-Wl,/debug", f"-Wl,/pdb:{output.with_suffix('.pdb')}"]
         else:
             command.extend((runtime_arg, "-lomp", "-lpthread", "-ldl", "-lz", "-lm", "-lc"))
+            if sys.platform == "darwin":
+                # NumPy code calls Accelerate directly.
+                command.extend(("-framework", "Accelerate"))
             if not shared:
                 command.append("-pie" if pie else "-no-pie")
         command.extend(("-o", str(output)))

@@ -7,8 +7,10 @@ import sys
 import warnings
 from enum import IntEnum
 
+from ....ast.types import Stdlib
 from ....ast.types import mangle
-from ....bridge import Dict, List, Tuple, dataclass
+from dataclasses import dataclass
+from ....bridge import Dict, List, Tuple
 from ... import (
     AssignInstr,
     BodiedFunc,
@@ -188,7 +190,7 @@ class Reduction:
             }
             return module.get_float(values[kind]) if kind in values else None
         if is_a(Float32Type, typ):
-            float32 = module.get_or_realize_type("float32")
+            float32 = module.get_or_realize_type(Stdlib.Float32)
             values = {
                 ReductionKind.ADD: 0.0,
                 ReductionKind.SUB: 0.0,
@@ -1452,12 +1454,15 @@ class OpenMPPass(OperatorPass):
                 util.call(template, [value.start, value.end, util.make_tuple(extras, module)])
             )
         else:
+            # The outline loads {chunk, start, stop, extras}. A flattened payload
+            # can place captures at different offsets if extras has leading padding.
+            packed_extras = util.make_tuple(extras, module)
             args = [
                 types.i32ptr,
                 types.i32ptr,
                 module.get_pointer_type(
                     module.get_tuple_type(
-                        [types.i64, types.i64, types.i64, module.get_tuple_type(extra_types)]
+                        [types.i64, types.i64, types.i64, packed_extras.type]
                     )
                 ),
             ]
@@ -1477,7 +1482,7 @@ class OpenMPPass(OperatorPass):
             )
             # Fork call.
             fork = create_fork_call(
-                module, types, raw, [chunk, value.start, value.end, *extras], schedule
+                module, types, raw, [chunk, value.start, value.end, packed_extras], schedule
             )
             if fork.push_num_threads:
                 self.insert_before(fork.push_num_threads)

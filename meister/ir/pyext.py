@@ -259,9 +259,13 @@ class PythonExtension:
             base, self.string(self.info.name), self.string(self.info.doc), self.i64.const_int(-1),
             self.methods(self.info.functions), self.null, self.null, self.null, self.null,
         )))
-        type_type = module.add_global("PyType_Type", p)
-        if self.windows:
-            type_type._call("SetDLLStorageClass", None, (I,), 1)  # DLL import
+        def python_data(name):
+            value = module.add_global(name, p)
+            if self.windows:
+                value._call("SetDLLStorageClass", None, (I,), 1)  # DLL import
+            return value
+
+        type_type = python_data("PyType_Type")
         types = [(item, self.make_type(item, type_type)) for item in self.info.types]
         by_type = {item.type: value for item, value in types}
 
@@ -274,6 +278,30 @@ class PythonExtension:
         if self.windows:
             init._call("SetDLLStorageClass", None, (I,), 2)  # DLL export
         b.set_insert_point(init.append_block("entry"))
+        # Check the interpreter's actual PyObject header before using generated layouts.
+        get_attr = self.extern("PyObject_GetAttrString", p, p, p)
+        as_size = self.extern("PyLong_AsSsize_t", self.i64, p)
+        set_error = self.extern("PyErr_SetString", self.void, p, p)
+        size = b.create_call(get_attr, (python_data("PyBaseObject_Type"), self.string("__basicsize__")))
+        check_abi, bad_abi, start, error = map(
+            init.append_block, ("check.abi", "incompatible.abi", "init", "error"),
+        )
+        b.create_cond_br(b.create_is_null(size), error, check_abi)
+        b.set_insert_point(check_abi)
+        header_size = b.create_call(as_size, (size,))
+        b.create_call(decref, (size,))
+        expected = self.i64.const_int(module.data_layout.alloc_size(self.object))
+        b.create_cond_br(b.create_icmp(Predicate.EQ, header_size, expected), start, bad_abi)
+        b.set_insert_point(bad_abi)
+        b.create_call(set_error, (
+            b.create_load(p, python_data("PyExc_ImportError")),
+            self.string("Codon extensions require the standard CPython object layout; "
+                        "free-threaded CPython is not supported"),
+        ))
+        b.create_br(error)
+        b.set_insert_point(error)
+        b.create_ret(self.null)
+        b.set_insert_point(start)
         if main := module.function("main"):
             main.set_name(".main.unclash")
             b.create_call(main, (self.zero32, self.null))

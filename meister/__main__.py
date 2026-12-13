@@ -62,6 +62,20 @@ def main(argv):
     from . import ast, cache, parser
     from .passes import typecheck
 
+    def compiler_for(file):
+        from .ir.toolchain import BUILD_NAMES
+
+        cc = cache.Cache(root)
+        # Local builds supply generated tables alongside the source stdlib.
+        for build in BUILD_NAMES:
+            generated = Path(root).parent / build / "stdlib"
+            if generated.is_dir():
+                cc.fs.add_search_path(str(generated))
+                break
+        cc.fs.set_module0(file)
+        sys.setrecursionlimit(max(sys.getrecursionlimit(), cache.MAX_REALIZATION_DEPTH * 100))
+        return cc
+
     if mode == "tokenize":
         from .parser.tokenize import main as tokenize_main
 
@@ -70,7 +84,7 @@ def main(argv):
         try:
             cache = cache.Cache(root)
             node = cache.parse(file=argv[1])
-            node = cache.scope(node)
+            cache.scope(node)
             print(ast.dump(node, indent=2, include_attributes=True))
         except parser.pegen.CodonSyntaxError as error:
             print(f"{error.location}: {error.msg}")
@@ -81,13 +95,15 @@ def main(argv):
                 print(error)
     elif mode == "typecheck":
         try:
-            cache = cache.Cache(root)
-            node = cache.parse(file=argv[1])
-            node = cache.scope(node)
-            node = typecheck.typecheck_program(cache, node, file=argv[1])
+            file = str(Path(argv[1]).resolve())
+            cc = compiler_for(file)
+            node = cc.parse(file=file)
+            node = typecheck.typecheck_program(
+                cc, node, file=file, early_defines=cc.options.get_early_defines()
+            )
 
             print(ast.dump(node, indent=2, include_attributes=True, types=True))
-            for fn_data in cache.functions.values():
+            for fn_data in cc.functions.values():
                 for r in fn_data.realizations.values():
                     if r.ast:
                         print(ast.dump(r.ast, indent=2, include_attributes=True, types=True))
@@ -101,6 +117,8 @@ def main(argv):
         finally:
             pass
     elif mode == "ir":
+        import argparse
+
         from .ir.transform import PassManager
         from .ir.util.format import format_ir
         from .passes.translate import TranslateVisitor
@@ -117,16 +135,8 @@ def main(argv):
         )
         args = args_parser.parse_args(argv[1:])
         args.file = str(Path(args.file).resolve())
-        # Like the native compiler's embedded stdlib, local builds include
-        # generated tables that are not checked into the source stdlib.
-        cc = cache.Cache(root)
+        cc = compiler_for(args.file)
         cc.options.debug = not args.release
-        for build in ("build", "build-rel", "build-linux", "build-rel-linux"):
-            generated = Path(root).parent / build / "stdlib"
-            if generated.is_dir():
-                cc.fs.add_search_path(str(generated))
-                break
-        sys.setrecursionlimit(max(sys.getrecursionlimit(), cache.MAX_REALIZATION_DEPTH * 100))
         node = cc.parse(file=args.file)
         node = typecheck.typecheck_program(
             cc, node, file=args.file, early_defines=cc.options.get_early_defines()

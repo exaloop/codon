@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..bridge import Enum, List, dataclass
+from dataclasses import dataclass
+from ..bridge import Enum, List
 from .base import cast, is_a, replace_in_list
 from .type import FuncType, GeneratorType, PointerType, RecordType, RefType
 from .var import Var

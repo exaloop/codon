@@ -41,7 +41,7 @@ def compiler_environment(build):
     elif libdir and libname:
         env.setdefault("CODON_PYTHON", str(Path(libdir) / libname))
     for key, paths in (
-        ("PYTHONPATH", (str(ROOT), str(ROOT / "test/python"))),
+        ("PYTHONPATH", (str(ROOT), str(ROOT / "test/python"), sysconfig.get_path("purelib"))),
         ("PATH" if sys.platform == "win32" else "LD_LIBRARY_PATH", (str(build),)),
     ):
         env[key] = os.pathsep.join((*paths, *filter(None, (env.get(key),))))

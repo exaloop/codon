@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
+from ....ast.types import Stdlib
 from ... import (
     AssignInstr, BodiedFunc, CallInstr, ExtractInstr, Flow, FlowInstr, ForFlow,
     IfFlow, ImperativeForFlow, Node, RecordType, ReturnInstr, SeriesFlow,
@@ -138,7 +139,7 @@ class LocalLifetime(Operator):
         ret = cast(ReturnInstr, use.parent(1))
         if (
             fn and ret and ret.value is invocation and fn.unmangled_name == "__new__"
-            and fn.parent_type and fn.parent_type.name == "Tuple"
+            and fn.parent_type and fn.parent_type.name == Stdlib.Tuple
         ):
             return True
         if not fn or not invocation.args or invocation.front() is not read:
@@ -191,7 +192,7 @@ class LocalLifetime(Operator):
             return
         safe = isinstance(node, VarValue) and self.safe_read(node)
         for var in node.get_used_variables():
-            if is_array_type(var.type) or var.type.name.startswith("Tuple["):
+            if is_array_type(var.type) or var.type.name.startswith(Stdlib.Tuple + "["):
                 self.uses[var.id].append(Use(node, list(self.node_stack), safe))
 
     def transfer_tuple_ownership(self, reaching, graph):
@@ -210,7 +211,7 @@ class LocalLifetime(Operator):
                 constructor = cast(CallInstr, definitions[0].assignee)
                 fn = get_func(constructor.callee) if constructor else None
                 tuple_type = cast(RecordType, fn.parent_type) if fn else None
-                if not tuple_type or tuple_type.name != "Tuple" or fn.unmangled_name != "__new__":
+                if not tuple_type or tuple_type.name != Stdlib.Tuple or fn.unmangled_name != "__new__":
                     continue
                 index = cast(RecordType, read.type).get_member_index(extract.field)
                 if not 0 <= index < len(constructor.args) or not owns_array_result(

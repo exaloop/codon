@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast
-from ...bridge import List, Tuple, cast
+from typing import cast
+from ...bridge import List, Tuple
 from ...error import TypecheckError
 from . import classes, infer, utils
 
@@ -139,7 +141,7 @@ def typecheck_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr:
     ):
         # Case: unions
         union_expr = ast.InstantiateExpr(
-            ast.IdExpr(ast.types.Stdlib.Union), items=[node.lexpr, node.rexpr]
+            ast.IdExpr(ast.types.Stdlib.Union), items=[node.lexpr, node.rexpr],
         )
         result = self.visit_expr(union_expr)
     elif result := transform_binary_simple(self, node):
@@ -272,7 +274,7 @@ def typecheck_pipe(self: TypeVisitor, node: ast.PipeExpr) -> ast.Expr:
     def iterable_type(typ: ast.types.Type) -> ast.types.Type:
         """Return T if t is of type `Generator[T]`; otherwise just `type(t)`"""
         nonlocal has_generator
-        if typ == "Generator":
+        if typ == Stdlib.Generator:
             has_generator = True
             return typ.require_cls[0]
         return typ
@@ -423,9 +425,10 @@ def typecheck_index(self: TypeVisitor, node: ast.IndexExpr) -> ast.Expr:
             item = ast.InstantiateExpr(ast.IdExpr(ast.types.Stdlib.Tuple), items=list(item.items))
         items[idx] = self.visit_expr(item)
     if utils.is_type_expr(node.expr):
-        methods = utils.find_method(
-            self.ctx, utils.extract_class_type(self.ctx, node.expr), "__getitem__"
-        )
+        cls = utils.extract_type(self.ctx, node.expr).cls
+        if cls is None:
+            return node
+        methods = utils.find_method(self.ctx, cls, "__getitem__")
         # enum_test / class_static_protocols: static __getitem__ is ordinary class
         # subscription; instance __getitem__ methods still allow generic T[...].
         if any(method.ast.has(ast.Attr.StaticMethod) for method in methods):
@@ -495,7 +498,7 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.N
                 tail = ast.InstantiateExpr(
                     ast.IdExpr(ast.types.Stdlib.Tuple), items=list(node.items[1:])
                 )
-                ntuple = ast.InstantiateExpr(ast.IdExpr("__NTuple__"), items=[first, tail])
+                ntuple = ast.InstantiateExpr(ast.IdExpr(Stdlib.NTuple), items=[first, tail])
                 return self.visit_expr(ntuple)
         typ = utils.instantiate(self.ctx, classes.generate_tuple(self.ctx, types_count))
     else:
@@ -588,7 +591,7 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.N
                 union_tuple = typ[0]
                 union_tuple |= tuple_type
                 node.type |= utils.instantiate_type_var(self.ctx, typ)
-            if (realized := infer.realize(self.ctx, node.type)) and result is None:
+            if (realized := infer.realize_expr_type(self.ctx, node.type)) and result is None:
                 result = ast.IdExpr(
                     utils.extract_type(self.ctx, realized).realized_name(), type=realized, done=True
                 )
@@ -600,18 +603,21 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.N
                     utils.extract_type(self.ctx, node.items[idx]),
                     info=node.items[idx].info,
                 )
-                if (t := node.items[idx].type) and t.static_kind is not typ[idx].static_kind:
+                kind = typ[idx].static_kind
+                if node.items[idx].type.static_kind is not kind:
                     # `None` -> `NoneType`
                     if isinstance(node.items[idx], ast.NoneExpr):
                         node.items[idx] = self.visit_expr(node.items[idx], enforce_type=True)
-                    if not utils.is_type_expr(node.items[idx]):
-                        raise TypecheckError(node, "expected type expression")
+                    if kind is not ast.types.Type.Behaviour.Runtime or not utils.is_type_expr(
+                        node.items[idx]
+                    ):
+                        raise TypecheckError(node.items[idx], "expected type expression")
                 param_type |= typ[idx]
             node.type |= utils.instantiate_type_var(self.ctx, typ)
             # Replace realizable subscriptions, but keep trait instantiations provisional.
             # If the type is realizable, use the realized name instead of instantiation
             # (e.g. use Id("Ptr[u8]") instead of Instantiate(Ptr, {u8}))
-            if (realized := infer.realize(self.ctx, node.type)) and result is None:
+            if (realized := infer.realize_expr_type(self.ctx, node.type)) and result is None:
                 result = ast.IdExpr(
                     utils.extract_type(self.ctx, realized).realized_name(), type=realized, done=True
                 )
@@ -644,7 +650,7 @@ def typecheck_slice(self: TypeVisitor, node: ast.SliceExpr) -> ast.Expr:
     `start::step` -> `Slice(start, Optional.__new__(), step)`
     """
 
-    none_call = lambda: ast.CallExpr(ast.IdExpr(ast.types.mangle(cls="Optional", func="__new__")))
+    none_call = lambda: ast.CallExpr(ast.IdExpr(ast.types.mangle(cls=Stdlib.Optional, func="__new__")))
     start = none_call() if node.start is None else node.start
     stop = none_call() if node.stop is None else node.stop
     step = none_call() if node.step is None else node.step
@@ -956,10 +962,17 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
         return None
 
     left_type, right_type = left_type.require_cls, right_type.require_cls
+
+    def storage_name(typ):
+        return (
+            utils.get_tuple_storage_type(self.ctx, typ).realized_name()
+            if typ.literal_tuple else typ.realized_name()
+        )
+
     if not left_type.is_tuple and not right_type.is_tuple:
         # Both reference types: `return type._is(lhs, rhs)`
         result = ast.CallExpr(
-            ast.IdExpr(ast.types.mangle(cls="type", func="_is")), items=[expr.lexpr, expr.rexpr]
+            ast.IdExpr(ast.types.mangle(cls=Stdlib.Type, func="_is")), items=[expr.lexpr, expr.rexpr]
         )
     elif left_type == ast.types.Stdlib.Optional:
         # lhs is optional: `return lhs.__is_optional__(rhs)`
@@ -967,7 +980,7 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
     elif right_type == ast.types.Stdlib.Optional:
         # rhs is optional: `return rhs.__is_optional__(lhs)`
         result = ast.CallExpr(ast.DotExpr(expr.rexpr, member="__is_optional__"), items=[expr.lexpr])
-    elif left_type.realized_name() != right_type.realized_name():
+    elif storage_name(left_type) != storage_name(right_type):
         # tuple names do not match: `return False`
         return wrap_side(ast.BoolExpr(value=False))
     else:
@@ -1038,7 +1051,7 @@ def transform_binary_inplace_magic(
             self.ctx, left_type, f"__atomic_{magic}__", [pointer, expr.rexpr.type]
         )
         if method:
-            expr.lexpr = ast.CallExpr(ast.IdExpr("__ptr__"), items=[expr.lexpr])
+            expr.lexpr = ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[expr.lexpr])
 
     # In-place operations: check if `lhs.__iop__(lhs, rhs)` exists
     if not method and expr.in_place:
@@ -1068,11 +1081,11 @@ def transform_binary_magic(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr 
     if lt.union or rt.union:
         return self.visit_expr(
             ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_binary")),
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_binary")),
                 [expr.lexpr, expr.rexpr, ast.StringExpr(expr.op)],
             )
         )
-    if lt != "pyobj" and rt == "pyobj":
+    if lt != Stdlib.PyObject and rt == Stdlib.PyObject:
         # Special case: `obj op pyobj` -> `rhs.__rmagic__(lhs)` on lhs
         # Assumes that pyobj implements all left and right magics
         l_var = utils.get_temporary_var(self.ctx, "l")
@@ -1213,6 +1226,12 @@ def transform_static_tuple_index(
         )
         return True, self.visit_expr(ast.StringExpr(value))
     if not multiple:
+        literal = tuple_type[start].literal if tuple_type.literal_tuple else None
+        if literal:
+            value = literal.get_static_expr()
+            if utils.has_side_effect(expr):
+                value = ast.StmtExpr(ast.ExprStmt(expr), value)
+            return True, self.visit_expr(value)
         return True, self.visit_expr(ast.DotExpr(expr, member=class_fields[start].name))
 
     # Tuple slicing: generate a sub-tuple

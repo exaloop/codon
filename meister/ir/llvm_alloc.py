@@ -128,7 +128,7 @@ def demotable(alloc, callee, layout):
     size = alloc.operand(0).signed_int()
     if size is None or not 0 < size <= 1024 or alloc.type._call("GetPointerAddressSpace", U, ()):
         return None
-    heap_alignment = 2 * layout.pointer_size()
+    heap_alignment = layout.heap_alignment()
     alignment = return_alignment(alloc, callee)
     stack_alignment = alignment if "atomic" in callee.name else max(alignment, layout.abi_alignment(alloc.type))
     pending = [(alloc, 0, max(heap_alignment, alignment))]

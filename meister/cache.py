@@ -37,6 +37,10 @@ MAX_STATIC_ITER: int = 1024
 class FrontendOptions:
     # true if compiling in debug mode
     debug: bool = True
+    # Prefer a shorter release optimization pipeline for edit/run cycles.
+    quick: bool = False
+    # Maximum workers for independent CIR dataflow analyses (0 uses available cores).
+    threads: int = 4
     # true if compiling in JIT mode
     jit: bool = False
     # true if compiling as a Python extension
@@ -132,10 +136,11 @@ class ClassData:
         # Field name.
         name: str
         # A corresponding generic field type.
-        type: types.Type
+        type: types.Type | None
         # Base class name (if available)
         base_class: str = ""
         type_expr: ast.Expr | None = None
+        auto_deduced: bool = False
 
         def get_type(self):
             return self.type
@@ -199,6 +204,7 @@ class ClassData:
     mro: list[types.Class]
     # Classes whose base is this class
     descendants: set[str]
+    deduced_init_generics: dict[str, str]
     jit_cell: int = 0
 
     def __init__(
@@ -220,6 +226,7 @@ class ClassData:
         self.original_ast = original_ast
         self.methods = {} if methods is None else methods
         self.fields = [] if fields is None else fields
+        self.deduced_init_generics = {}
         self.class_vars = {} if class_vars is None else class_vars
         self.realizations = {} if realizations is None else realizations
         self.virtuals = set() if virtuals is None else virtuals
@@ -299,6 +306,13 @@ class FunctionData:
         self.captures = set() if captures is None else captures
 
 
+@dataclass
+class VirtualCall:
+    signature: types.Function
+    receiver: types.Class
+    active: bool = False
+
+
 @dataclass(init=False)
 class Cache:
     """
@@ -342,8 +356,10 @@ class Cache:
     # Class lookup table that maps a canonical class identifier to the corresponding
     # Class instance.
     classes: dict[str, ClassData]
+    incomplete_classes: set[str]
     class_realization_cnt: int = 0
     thunk_ids: dict[str, int]
+    virtual_calls: dict[int, VirtualCall]
     super_calls: dict[int, types.Function]
     super_call_signatures: dict[int, types.Function]
     # Function lookup table that maps a canonical function identifier to the
@@ -422,8 +438,10 @@ class Cache:
         self.imports = {} if imports is None else imports
         self.globals = {} if globals is None else globals
         self.classes = {} if classes is None else classes
+        self.incomplete_classes = set()
         self.class_realization_cnt = class_realization_cnt
         self.thunk_ids = {} if thunk_ids is None else thunk_ids
+        self.virtual_calls = {}
         self.super_calls = {}
         self.super_call_signatures = {}
         self.functions = {} if functions is None else functions
@@ -649,24 +667,24 @@ class Cache:
         typ = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types)), types)
         return self.realize_type(typ, types)
 
-    def make_function(self, types: list[types.Type]):
+    def make_function(self, signature: list[types.Type]):
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
         assert self.type_ctx
 
-        assert types, "types must have at least one argument"
-        ret = types[0]
-        args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types) - 1), types[1:])
+        assert signature, "signature must have at least one type"
+        ret = signature[0]
+        args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(signature) - 1), signature[1:])
         return self.realize_type(types.Stdlib.Function, [args, ret])
 
-    def make_union(self, types: list[types.Type]):
+    def make_union(self, members: list[types.Type]):
         from .passes.typecheck.classes import generate_tuple
         from .passes.typecheck.utils import instantiate
 
         assert self.type_ctx
 
-        args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(types)), types)
+        args = instantiate(self.type_ctx, generate_tuple(self.type_ctx, len(members)), members)
         return self.realize_type(types.Stdlib.Union, [args])
 
     def get_realization_id(self, typ: types.Class) -> int:

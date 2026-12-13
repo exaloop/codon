@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast
-from ...bridge import List, cast
+from typing import cast
+from ...bridge import List
 from ...error import TypecheckError
 from . import classes, infer, loops, utils
 
@@ -37,7 +39,7 @@ def typecheck_list(self: TypeVisitor, node: ast.ListExpr) -> ast.Node:
 
     node.type = utils.instantiate_unbound(self.ctx)
     result = transform_comprehension(
-        self, ast.types.Stdlib.List, node.items, method="append", expected_type=node.expected_type
+        self, ast.types.Stdlib.List, node.items, method="_append", expected_type=node.expected_type
     )
     if result:
         result.set(ast.Attr.ExprList)
@@ -157,17 +159,14 @@ def transform_fixed_dict(self: TypeVisitor, items: List[ast.Expr]) -> ast.Expr |
 
 
 def typecheck_generator(self: TypeVisitor, node: ast.GeneratorExpr) -> ast.Node:
-    """
-    Transform a tuple generator expression.
-    @example
-    `tuple(expr for i in tuple_generator)` -> `Tuple.N.__new__(expr...)`
-    """
+    """Transform comprehensions and generator expressions."""
 
-    # List comprehension optimization:
-    # Use `iter.__len__()` when creating list if there is a single for loop
-    # without any if conditions in the comprehension
-    optimize = node.kind is ast.GeneratorExpr.Kind.ListGenerator and node.loop_count() == 1
     final = node.final_suite()
+    # Delegate sizing and unchecked writes for a single unfiltered loop to List.
+    optimize = (
+        node.kind is ast.GeneratorExpr.Kind.ListGenerator and node.loop_count() == 1
+        and isinstance(final, ast.ForStmt) and not final.async_
+    )
     if optimize:
         # Turn off this optimization for static items
         match self.visit_expr(final.iter.clone()):
@@ -184,37 +183,29 @@ def typecheck_generator(self: TypeVisitor, node: ast.GeneratorExpr) -> ast.Node:
         node.iter_blocks(expr_fn=lambda _: stmt)
 
     if node.kind is ast.GeneratorExpr.Kind.ListGenerator:
-        # List comprehensions
-        set_final_expr(node, ast.CallExpr(ast.DotExpr(var.clone(), member="append"), items=[expr]))
-        plain = ast.SuiteStmt(
-            ast.AssignStmt(var.clone(), rhs=ast.CallExpr(ast.IdExpr(ast.types.Stdlib.List))),
-            node.loops,
-        )
         if optimize:
-            opt_var = utils.get_temporary_var(self.ctx, "i")
-            opt_for = node.loops.clone()
-            opt_for.iter = ast.IdExpr(opt_var)
-            opt = ast.SuiteStmt(
-                ast.AssignStmt(ast.IdExpr(opt_var), rhs=final.iter.clone()),
-                ast.AssignStmt(
-                    var.clone(),
-                    rhs=ast.CallExpr(
-                        ast.IdExpr(ast.types.Stdlib.List),
-                        items=[ast.CallExpr(ast.DotExpr(ast.IdExpr(opt_var), member="__len__"))],
-                    ),
-                ),
-                opt_for,
+            source = ast.IdExpr(utils.get_temporary_var(self.ctx, "source"))
+            original = final.iter
+            final.iter = source.clone()
+            set_final_expr(
+                node, ast.CallExpr(ast.DotExpr(var.clone(), "_comp_append"), [source.clone(), expr]),
             )
-            result = ast.IfExpr(
-                ast.CallExpr(
-                    ast.IdExpr("hasattr"), items=[final.iter.clone(), ast.StringExpr("__len__")]
+            suite = ast.SuiteStmt(
+                ast.AssignStmt(source.clone(), rhs=original),
+                ast.AssignStmt(
+                    var.clone(), rhs=ast.CallExpr(
+                        ast.DotExpr(ast.IdExpr(ast.types.Stdlib.List), "_comp_new"), [source.clone()],
+                    )
                 ),
-                ifexpr=ast.StmtExpr(opt, expr=var.clone()),
-                elsexpr=ast.StmtExpr(plain, expr=var),
+                final,
             )
         else:
-            result = ast.StmtExpr(plain, expr=var)
-        return self.visit_expr(result)
+            set_final_expr(node, ast.CallExpr(ast.DotExpr(var.clone(), "_append"), [expr]))
+            suite = ast.SuiteStmt(
+                ast.AssignStmt(var.clone(), rhs=ast.CallExpr(ast.IdExpr(ast.types.Stdlib.List))),
+                node.final_suite(),
+            )
+        return self.visit_expr(ast.StmtExpr(suite, expr=var))
 
     if node.kind is ast.GeneratorExpr.Kind.SetGenerator:
         # Set comprehensions
@@ -293,15 +284,16 @@ def transform_comprehension(
     expected_type: ast.types.Type | None = None,
 ) -> ast.Expr | None:
     """
-    Transform a collection of type `type` to a statement expression:
+    Transform a collection of type `type` to a statement expression.
+    Fixed-size lists write directly into preallocated slots.
     `[a1, ..., aN]` -> `cont = [type](); (cont.[fn](a1); ...); cont`
     Any star-expression within the collection will be expanded:
     `[a, *b]` -> `cont.[fn](a); for i in b: cont.[fn](i)`.
     @example
-    `[a, *b, c]`  -> ```cont = List(3)
-    cont.append(a)
-    for i in b: cont.append(i)
-    cont.append(c)```
+    `[a, *b, c]`  -> ```cont = List[T]._literal_new(3)
+    cont._append(a)
+    for i in b: cont._append(i)
+    cont._append(c)```
     `{a, *b, c}`  -> ```cont = Set()
     cont.add(a)
     for i in b: cont.add(i)
@@ -333,7 +325,7 @@ def transform_comprehension(
                 else utils.instantiate(self.ctx, ast.types.Stdlib.Optional, [member])
             )
         # Rule: int derives from float
-        elif typ == "Int" and item_type == "float":
+        elif typ == Stdlib.Int and item_type == Stdlib.Float:
             return item_type
         # Rule: T derives from Optional[T]
         elif typ.name != ast.types.Stdlib.Optional and item_type.name == ast.types.Stdlib.Optional:
@@ -347,7 +339,7 @@ def transform_comprehension(
                 [item_type],
             )
         # Rule: anything derives from pyobj
-        elif typ != "pyobj" and item_type == "pyobj":
+        elif typ != Stdlib.PyObject and item_type == Stdlib.PyObject:
             return item_type
         elif typ.name != item_type.name:
             cls_data = utils.get_class(self.ctx, typ)
@@ -375,11 +367,13 @@ def transform_comprehension(
         declared_unions.append(bool(member and member.union))
         element_types.append(member if declared_unions[-1] else utils.instantiate_unbound(self.ctx))
     done = True
+    has_star = False
     for idx, item in enumerate(items):
         item_type = None
         if not is_dict and isinstance(item, ast.StarExpr):
+            has_star = True
             item.expr = self.visit_expr(ast.CallExpr(ast.DotExpr(item.expr, member="__iter__")))
-            if item.expr and item.expr.type and item.expr.type == "Generator":
+            if item.expr and item.expr.type and item.expr.type == Stdlib.Generator:
                 item_type = item.expr.type.require_cls[0]
         elif is_dict and isinstance(item, ast.KeywordStarExpr):
             item.expr = self.visit_expr(ast.CallExpr(ast.DotExpr(item.expr, member="items")))
@@ -387,7 +381,7 @@ def transform_comprehension(
             if item.expr.cls == ast.types.Stdlib.Tuple and not len(item.expr.cls):
                 continue
             item.expr = self.visit_expr(ast.CallExpr(ast.DotExpr(item.expr, member="__iter__")))
-            if item.expr and item.expr.type and item.expr.type == "Generator":
+            if item.expr and item.expr.type and item.expr.type == Stdlib.Generator:
                 item_type = item.expr.type.require_cls[0]
         else:
             items[idx] = item = self.visit_expr(item)
@@ -418,12 +412,22 @@ def transform_comprehension(
     stmts = []
     var = ast.IdExpr(utils.get_temporary_var(self.ctx, "cont"))
     ctr_args = []
-    # Optimization: pre-allocate the list with the exact number of elements
-    if type_name == ast.types.Stdlib.List and items:
-        ctr_args.append(ast.CallExpr.Arg(ast.IntExpr(len(items))))
     ctr = ast.IdExpr(root.name if is_dict else type_name)
     ctr.type = utils.instantiate_type_var(self.ctx, collection_template)
-    stmts.append(ast.AssignStmt(var.clone(), rhs=ast.CallExpr(ctr, items=ctr_args)))
+    is_list = type_name == ast.types.Stdlib.List
+    if is_list:
+        ctr = ast.DotExpr(ctr, "_literal_new")
+        if items:
+            ctr_args.append(ast.CallExpr.Arg(ast.IntExpr(len(items))))
+    container = ast.CallExpr(ctr, items=ctr_args, type=collection_template)
+    stmts.append(ast.AssignStmt(var.clone(), rhs=container))
+    if is_list and not has_star:
+        for index, item in enumerate(items):
+            item.set(ast.Attr.ExprSequenceItem)
+            stmts.append(ast.ExprStmt(ast.CallExpr(ast.DotExpr(var.clone(), "_set"), [ast.IntExpr(index), item])))
+        if items:
+            stmts.append(ast.AssignStmt(ast.DotExpr(var.clone(), "_len"), rhs=ast.IntExpr(len(items))))
+        return self.visit_expr(ast.StmtExpr(stmts, expr=var))
     for item in items:
         # Unpack star-expression by iterating over it
         # `*star` -> `for i in star: cont.[fn](i)`

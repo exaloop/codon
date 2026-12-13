@@ -20,3 +20,6 @@ class Analysis:
 
     def get_analysis_result(self, key):
         return self.manager.get_analysis_result(key)
+
+    def get_options(self):
+        return self.manager.options if self.manager else None

@@ -1,6 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from ....bridge import dataclass
+from dataclasses import dataclass
 from ... import (
     FlowInstr,
     ForFlow,

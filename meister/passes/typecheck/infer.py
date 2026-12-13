@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...ast.types import Stdlib
 from ... import ast, cache
 from ...error import TypecheckError
 from .. import scope
@@ -144,6 +145,13 @@ def infer_types(
     return result
 
 
+def realize_expr_type(ctx: TypeContext, typ):
+    """Realize an expression type, deferring class values in annotations."""
+    if ctx.defer_type_realization and typ == ast.types.Stdlib.Type:
+        return None
+    return realize(ctx, typ)
+
+
 def realize[T](ctx: TypeContext, typ: T, force: bool = False) -> T | None:
     """
     Realize a type and create IR type stub. If type is a function type, also realize the
@@ -225,7 +233,7 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
     # generalize generics to ensure that they do not get unified later!
     if typ == ast.types.Stdlib.UnrealizedType:
         typ.generics[0].type = typ[0].generalize(0)
-    if typ == "__NTuple__":
+    if typ == Stdlib.NTuple:
         count = max(0, typ[0].require_int)
         generated_generics = []
         generated = utils.instantiate(
@@ -254,6 +262,9 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
         return existing.type
     if not cls_data.ast:
         return None
+    deduce = cls_data.ast.has(ast.Attr.ClassDeduce)
+    if deduce and not cls_data.ast.done:
+        return None  # The constructor may call a method declared later in the class.
     fields = utils.get_class_fields(ctx, typ)
     field_types = utils.get_class_field_types(ctx, typ)
     if len(field_types) != len(fields):
@@ -274,6 +285,18 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
                 if return_type and not return_type.can_realize():
                     return None
 
+    # A base may still have unresolved generics even when the subclass has none.
+    bases = []
+    for parent in cls_data.mro[1:]:
+        # Generics are not yet generalized when parsing methods.
+        instantiated_parent = utils.instantiate(ctx, parent.generalize(0), realized)
+        if not instantiated_parent.can_realize():
+            if instantiated_parent.has_unbounds(True):
+                name = utils.get_user_facing_name(ctx, instantiated_parent.name)
+                raise TypecheckError(ctx.info, f"cannot resolve generic arguments of base class '{name}'")
+            return None
+        bases.append(instantiated_parent)
+
     # Realizations should always be visible, so add them to the toplevel
     # TODO: also make it nicer (remove Class manual override)!
     realized_name = ast.types.Class.realized_name(typ)
@@ -289,16 +312,30 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
     realization = cache.ClassData.Realization(type=generalized)
     ctx.cache.class_realization_cnt += 1
     realization.id = ctx.cache.class_realization_cnt
+    realization.bases = bases
     cls_data.realizations[realized_name] = realization
-    for parent in cls_data.mro[1:]:
-        # need to generalize it first because generics are
-        # not yet generalized when parsing methods
-        instantiated_parent = utils.instantiate(ctx, parent.generalize(0), realized)
-        assert instantiated_parent.can_realize()
-        realization.bases.append(instantiated_parent)
 
     # Create LLVM stub
     ir_type = make_ir_type(ctx, realized)
+    # Publish the field slots before typechecking __init__.
+    for idx, field in enumerate(fields):
+        if not field.type and field.base_class != realized.name:
+            for base in bases:
+                if field.base_class == base.name:
+                    field_types[idx] = utils.instantiate_class_field(ctx, field, base)
+                    break
+        realization.fields.append((field.name, field_types[idx]))
+    if deduce:
+        methods = utils.find_method(ctx, realized, "__init__")
+        assert methods, f"missing __init__ for {realized}"
+        init = utils.instantiate(ctx, methods[0], realized)
+        utils.unify(ctx, init[0], realized)
+        if not realize(ctx, init):
+            raise TypecheckError(ctx.info, f"cannot infer fields of '{realized}' from __init__")
+        for field, field_type in zip(fields, field_types):
+            if not field.type and field.base_class == realized.name and field_type.unbound:
+                utils.unify(ctx, field_type, utils.get_stdlib_type(ctx, ast.types.Stdlib.NoneType))
+
     # These below needed for IR
     ir_field_types = []
     names = []
@@ -309,7 +346,6 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
                 field_type.info,
                 f"type of attribute '{fields[idx].name}' of object '{realized}' cannot be inferred",
             )
-        realization.fields.append((fields[idx].name, field_type))
         names.append(fields[idx].name)
         ir_field_types.append(make_ir_type(ctx, field_type.require_cls))
         member_info[fields[idx].name] = field_type.info
@@ -622,17 +658,17 @@ def make_ir_type(ctx: TypeContext, typ: ast.types.Class):
             handle = module.get_bool_type()
         case ast.types.Stdlib.Float:
             handle = module.get_float_type()
-        case "float32":
+        case Stdlib.Float32:
             handle = module.get_float32_type()
         case ast.types.Stdlib.Float16:
             handle = module.get_float16_type()
-        case "bfloat16":
+        case Stdlib.BFloat16:
             handle = module.get_bfloat16_type()
-        case "float128":
+        case Stdlib.Float128:
             handle = module.get_float128_type()
         case ast.types.Stdlib.String:
             handle = module.get_string_type()
-        case "bytes":
+        case Stdlib.Bytes:
             handle = module.get_bytes_type()
         case ast.types.Stdlib.Int | ast.types.Stdlib.UInt:
             handle = module.unsafe_get_int_type(
@@ -641,7 +677,7 @@ def make_ir_type(ctx: TypeContext, typ: ast.types.Class):
         case ast.types.Stdlib.Ptr:
             assert len(types) == 1, "bad generics/statics"
             handle = module.unsafe_get_pointer_type(types[0])
-        case ast.types.Stdlib.Generator | "AsyncGenerator" | ast.types.Stdlib.Coroutine:
+        case Stdlib.Generator | Stdlib.AsyncGenerator | Stdlib.Coroutine:
             assert len(types) == 1, "bad generics/statics"
             handle = module.unsafe_get_generator_type(types[0])
         case ast.types.Stdlib.Optional:
@@ -687,14 +723,21 @@ def make_ir_type(ctx: TypeContext, typ: ast.types.Class):
             # recursive reference types (e.g. class X: x: Optional[X]).
             if typ.is_tuple:
                 types, names, members = [], [], {}
-                assert typ.name != "__NTuple__", "ntuple not inlined"
+                assert typ.name != Stdlib.NTuple, "ntuple not inlined"
                 fields = utils.get_class_field_types(ctx, typ)
                 for idx, field in enumerate(fields):
-                    if not realize(ctx, field):
+                    realized_field = realize(ctx, field)
+                    if not realized_field:
                         raise TypecheckError(
                             ctx.info,
                             f"type of attribute '{cls.fields[idx].name}' of object '{typ}' cannot be inferred",
                         )
+                    record = realized_field.require_cls
+                    if record.is_tuple:
+                        entries = utils.get_class(ctx, record).realizations
+                        entry = entries.get(ast.types.Class.realized_name(record))
+                        if entry and not entry.ir:
+                            raise TypecheckError(ctx.info, f"recursive value type '{record}'")
                     names.append(cls.fields[idx].name)
                     types.append(make_ir_type(ctx, field.require_cls))
                     members[cls.fields[idx].name] = field.info
@@ -714,6 +757,10 @@ def make_ir_type(ctx: TypeContext, typ: ast.types.Class):
         typ.name,
     )
     info.mro.append(handle)
+    if ir.cast(ir.RefType, handle):
+        # A base class may refer to the derived type through one of its fields.
+        handle.runtime_info = info
+        real.ir = handle
     for base in real.bases:
         base_type = realize(ctx, base).require_cls
         info.mro.append(make_ir_type(ctx, base_type))
@@ -790,14 +837,14 @@ def make_ir_function(ctx: TypeContext, real: cache.FunctionData.Realization):
     # Identify builtins at the frontend boundary; CIR consumers use intrinsic IDs.
     if isinstance(fn, ir.InternalFunc):
         method = real.type.func_name
-        if method == ast.types.mangle(cls="type", func="_ref_alloc"):
+        if method == ast.types.mangle(cls=Stdlib.Type, func="_ref_alloc"):
             fn.set_intrinsic(ir.Intrinsic.ALLOCATE, signature.return_type)
         elif method in {
-            ast.types.mangle(cls="type", func=member)
+            ast.types.mangle(cls=Stdlib.Type, func=member)
             for member in ("_force_cast", "_ref_raw", "_force_value_cast")
         }:
             target = signature.return_type
-            if method != ast.types.mangle(cls="type", func="_force_value_cast"):
+            if method != ast.types.mangle(cls=Stdlib.Type, func="_force_value_cast"):
 
                 def pointer_like(typ):
                     if optional := ir.cast(ir.OptionalType, typ):
@@ -812,7 +859,7 @@ def make_ir_function(ctx: TypeContext, real: cache.FunctionData.Realization):
                         real.ast, "pointer cast requires pointer-like source and destination types"
                     )
             fn.set_intrinsic(ir.Intrinsic.REPRESENTATION_CAST, target)
-        elif method == ast.types.mangle(cls="type", func="_ref_size"):
+        elif method == ast.types.mangle(cls=Stdlib.Type, func="_ref_size"):
             fn.set_intrinsic(
                 ir.Intrinsic.ALLOCATION_SIZE,
                 make_ir_type(ctx, utils.extract_func_generic(real.type).require_cls),
@@ -828,8 +875,8 @@ def make_ir_function(ctx: TypeContext, real: cache.FunctionData.Realization):
             fn.set_intrinsic(ir.Intrinsic.TYPEINFO_METHOD_LOOKUP)
         elif (
             name == "__new__" and ir.is_a(ir.RecordType, fn.parent_type)
-        ) or method == ast.types.mangle(cls="Partial", func="__new__"):
+        ) or method == ast.types.mangle(cls=Stdlib.Partial, func="__new__"):
             fn.set_intrinsic(ir.Intrinsic.RECORD_NEW, signature.return_type)
-        elif method == ast.types.mangle(cls="Generator", func="__promise__"):
+        elif method == ast.types.mangle(cls=Stdlib.Generator, func="__promise__"):
             fn.set_intrinsic(ir.Intrinsic.GENERATOR_PROMISE, fn.parent_type)
     return fn

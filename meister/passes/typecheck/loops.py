@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ... import ast, cache
-from ...bridge import Callable, List, cast
+from typing import cast
+from ...bridge import Callable, List
 from ...error import TypecheckError
 from . import assign, special, utils
 from .ctx import Base
@@ -202,14 +203,14 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
     elif static_loop:
         return static_loop
     # Replace for (i, j) in ... { ... } with for tmp in ...: { i, j = tmp ; ... }
-    is_generator = iter_type.name == ("AsyncGenerator" if node.async_ else "Generator")
+    is_generator = iter_type.name == (ast.types.Stdlib.AsyncGenerator if node.async_ else ast.types.Stdlib.Generator)
     if not is_generator and not node.wrapped:
         node.iter = self.visit_expr(ast.CallExpr(ast.DotExpr(node.iter, member="__iter__")))
         iter_type = node.iter.cls
         node.wrapped = True
         if not iter_type:
             return node
-        is_generator = iter_type.name == ("AsyncGenerator" if node.async_ else "Generator")
+        is_generator = iter_type.name == (ast.types.Stdlib.AsyncGenerator if node.async_ else ast.types.Stdlib.Generator)
     if not isinstance(node.var, ast.IdExpr):
         temp = ast.IdExpr(utils.get_temporary_var(self.ctx, "for"))
         if is_generator:

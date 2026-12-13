@@ -2,7 +2,7 @@
 
 import copy
 
-from ....bridge import dataclass
+from dataclasses import dataclass
 from ... import (
     AssignInstr,
     CallInstr,

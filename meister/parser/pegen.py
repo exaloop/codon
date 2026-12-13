@@ -1,5 +1,4 @@
 import os
-from dataclasses import dataclass
 from typing import cast
 
 from ..ast import nodes as ast
@@ -18,12 +17,12 @@ from ..bridge import (
 from . import tokenize
 
 Mark = int
-ImportAlias = Tuple[str, str | None, List[ast.Param], ast.Expr | None, bool]
-StarArgs = Tuple[
+ImportAlias = tuple[str, str | None, list[ast.Param], ast.Expr | None, bool]
+StarArgs = tuple[
     ast.Param | None,
-    List[Tuple[ast.Param, ast.Expr | None]],
+    list[tuple[ast.Param, ast.Expr | None]],
     ast.Param | None,
-    List[Tuple[ast.Param, ast.Expr | None]],
+    list[tuple[ast.Param, ast.Expr | None]],
 ]
 
 # Static flag for verbosity to avoid unnecessary branching in hotspots.
@@ -635,7 +634,7 @@ def simple_parser_main(parser_class, argv):
     import sys
     import time
 
-    from ...bridge import argparse
+    import argparse
 
     argparser = argparse.ArgumentParser()
     argparser.add_argument(
@@ -914,9 +913,9 @@ class Parser(BaseParser):
         return ast.DirectiveStmt(key=key.strip(), value=value.strip(), **locations)
 
     def call(
-        self, expr, arguments: List[ast.CallExpr.Arg] | None = None, partial=False, **locations
+        self, expr, arguments: list[ast.CallExpr.Arg] | None = None, partial=False, **locations
     ):
-        items: List[ast.CallExpr.Arg] = [] if arguments is None else list(Codon.unwrap(arguments))
+        items: list[ast.CallExpr.Arg] = [] if arguments is None else list(Codon.unwrap(arguments))
         if partial:
             items.append(
                 self.call_arg(
@@ -953,10 +952,10 @@ class Parser(BaseParser):
             return ast.FloatExpr(value, suffix=suffix, **locations)
         return ast.IntExpr(value, suffix=suffix, **locations)
 
-    def dict_pair(self, key: ast.Expr | None, value: ast.Expr) -> Tuple[ast.Expr | None, ast.Expr]:
+    def dict_pair(self, key: ast.Expr | None, value: ast.Expr) -> tuple[ast.Expr | None, ast.Expr]:
         return key, value
 
-    def dict_expr(self, pairs: List[Tuple[ast.Expr | None, ast.Expr]], **locations):
+    def dict_expr(self, pairs: list[tuple[ast.Expr | None, ast.Expr]], **locations):
         items: list[ast.Expr] = []
         for key, value in pairs:
             if key is None:
@@ -1021,11 +1020,11 @@ class Parser(BaseParser):
         self,
         name: str,
         as_name: str | None = None,
-        params: List[ast.Param] | None = None,
+        params: list[ast.Param] | None = None,
         ret: ast.Expr | None = None,
         is_function: bool = True,
     ) -> ImportAlias:
-        items: List[ast.Param] = [] if params is None else Codon.unwrap(params)
+        items: list[ast.Param] = [] if params is None else Codon.unwrap(params)
         return name, as_name, items, ret, is_function
 
     def imports(self, aliases, **locations):
@@ -1066,17 +1065,17 @@ class Parser(BaseParser):
     def make_class(
         self,
         name: str,
-        generics: List[ast.Param] | None,
-        arguments: List[ast.CallExpr.Arg] | None,
+        generics: list[ast.Param] | None,
+        arguments: list[ast.CallExpr.Arg] | None,
         suite: ast.SuiteStmt,
         **locations,
     ):
-        bases: List[ast.Expr] = []
+        bases: list[ast.Expr] = []
         if arguments is not None:
             for arg in arguments:
                 assert not arg.name, "class got invalid base"
                 bases.append(arg.value)
-        params: List[ast.Param] = []
+        params: list[ast.Param] = []
         body = []
         for statement in suite.items:
             if isinstance(statement, ast.AssignStmt):
@@ -1257,7 +1256,7 @@ class Parser(BaseParser):
         else:
             return self.concatenate_strings(tokens, **locations)
 
-    def extract_import_level(self, tokens: List[tokenize.TokenInfo]) -> int:
+    def extract_import_level(self, tokens: list[tokenize.TokenInfo]) -> int:
         """Extract the relative import level from the tokens preceding the module name.
 
         '.' count for one and '...' for 3.
@@ -1310,22 +1309,22 @@ class Parser(BaseParser):
     def star_args(
         self,
         vararg: ast.Param | None,
-        keyword_only: List[Tuple[ast.Param, ast.Expr | None]],
+        keyword_only: list[tuple[ast.Param, ast.Expr | None]],
         kwarg: ast.Param | None,
-        generics: List[Tuple[ast.Param, ast.Expr | None]],
+        generics: list[tuple[ast.Param, ast.Expr | None]],
     ) -> StarArgs:
         return vararg, keyword_only, kwarg, generics
 
     def make_arguments(
         self,
-        pos_only=None,  #: Optional[List[Tuple[ast.Param, None]]],
-        pos_only_with_default=None,  #: List[Tuple[ast.Param, Any]],
-        param_no_default=None,  #: Optional[List[Tuple[ast.Param, None]]],
-        param_default=None,  #: Optional[List[Tuple[ast.Param, Any]]],
-        #: Optional[Tuple[Optional[ast.Param], List[Tuple[ast.Param, Any]], Optional[ast.Param]]]
+        pos_only=None,  #: Optional[list[tuple[ast.Param, None]]],
+        pos_only_with_default=None,  #: list[tuple[ast.Param, Any]],
+        param_no_default=None,  #: Optional[list[tuple[ast.Param, None]]],
+        param_default=None,  #: Optional[list[tuple[ast.Param, Any]]],
+        #: Optional[tuple[Optional[ast.Param], list[tuple[ast.Param, Any]], Optional[ast.Param]]]
         after_star=None,
         **locations,
-    ) -> List[ast.Param]:
+    ) -> list[ast.Param]:
         """Build a function definition arguments."""
         params = []
         if pos_only is not None:

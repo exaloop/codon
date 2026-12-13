@@ -137,7 +137,7 @@ def is_copy_index_type(typ, types):
     index = NumPyType.get(typ, types)
     if index.is_array():
         return index.ndim > 0 and index.dtype in (TypeCode.ARR_BOOL, TypeCode.ARR_I64)
-    if not typ.name.startswith("Tuple["):
+    if not typ.name.startswith(Stdlib.Tuple + "["):
         return False
     have_array = False
     for generic in typ.get_generics():

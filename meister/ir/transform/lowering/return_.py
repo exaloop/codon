@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import deque
 from enum import IntEnum
 
-from ....bridge import Dict, Set, dataclass
+from dataclasses import dataclass
+from ....bridge import Dict, Set
 from ... import (
     AwaitInstr,
     BodiedFunc,

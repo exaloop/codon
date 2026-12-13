@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ...bridge import List, dataclass
+from dataclasses import dataclass
+from ...bridge import List
 from ..util.operator import Operator
 
 

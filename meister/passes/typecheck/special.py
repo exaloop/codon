@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast, cache
-from ...bridge import List, cast
+from typing import cast
+from ...bridge import List
 from ...error import TypecheckError
 from . import TypeContext, access, infer, utils
 
@@ -13,13 +15,32 @@ if TYPE_CHECKING:
     from . import TypeVisitor
 
 
-def vtable_signature(ctx, fn):
-    """Stable virtual-method signature, including the static receiver and generics."""
-    assert fn.can_realize(), f"cannot realize {fn!r}"
-    values = ",".join(arg.realized_name() for arg in fn)
-    generics = ",".join(g.type.realized_name() for g in fn.func_generics if g.name)
-    signature = values + ";" + generics if values and generics else values or generics
-    return f"{fn[0].require_cls.name}.{utils.get_unmangled_name(ctx, fn.func_name)}({signature})"
+def register_virtual_call(ctx, method, receiver):
+    if (
+        not receiver.can_realize() or receiver.is_tuple or not len(method)
+        or not method.ast or not method.ast.has(ast.Attr.ParentClass)
+        or method.ast.has(ast.Attr.StaticMethod) or utils.is_dispatch(method)
+    ):
+        return 0
+    self_type = method[0].cls
+    member = utils.get_unmangled_name(ctx, method.func_name)
+    if not self_type or self_type.is_tuple or member in (
+        "__init__", "__new__", "__raw__", "__tuplesize__", "__repr_default__",
+    ):
+        return 0
+    # A later definition can give the receiver RTTI. Check when building tables.
+    key = f"$virtual.{receiver.realized_name()}:{method.realized_name()}"
+    identifier = ctx.cache.thunk_ids.setdefault(key, len(ctx.cache.thunk_ids) + 1)
+    ctx.cache.virtual_calls.setdefault(identifier, cache.VirtualCall(method, receiver))
+    return identifier
+
+
+def get_virtual_call_id(cc, expr):
+    identifier = expr.get(ast.Attr.ExprVirtual, int, 0)
+    if identifier <= 0:
+        return 0
+    call = cc.virtual_calls.get(identifier)
+    return 0 if call and not call.active else identifier
 
 
 def value_method_id(ctx, method):
@@ -55,6 +76,13 @@ def prepare_vtables(ctx):
         )
 
     def adapt_target(signature, receiver, target):
+        # The thunk passes the original object.
+        if not subtype(receiver, target[0]):
+            raise TypecheckError(
+                target.ast,
+                f"function {utils.get_unmangled_name(ctx, receiver.name)}."
+                f"{utils.get_unmangled_name(ctx, target.func_name)} cannot receive {receiver} as {target[0]}",
+            )
         if not subtype(target.ret_type, signature.ret_type):
             # return types are covariant (derived class can return an extended/derived type)
             raise TypecheckError(
@@ -74,38 +102,39 @@ def prepare_vtables(ctx):
         )
         if compatible:
             return target
-        source_params = [
-            p
-            for p in signature.ast.items
-            if p.is_value()
-            and not utils.get_unmangled_name(ctx, p.get_name_with_stars()[1]).startswith("$")
-        ]
-        assert len(source_params) == len(signature), "dispatch signature argument count mismatch"
         params, args, placeholders = [], [], []
-        for idx, (param, typ) in enumerate(zip(source_params, signature)):
+        idx = generic_idx = 0
+        for param in signature.ast.items:
+            stars, source_name = param.get_name_with_stars()
+            source_name = utils.get_unmangled_name(ctx, source_name)
+            argument_name = source_name if param.kind is ast.Param.Kind.KeywordOnly else ""
+            captured = source_name.startswith("$")
+            if not param.is_value():
+                literal = signature.func_generics[generic_idx].type.literal
+                generic_idx += 1
+                if literal and not captured:
+                    args.append(ast.CallExpr.Arg(literal.get_static_expr(), name=argument_name))
+                continue
+            if captured:
+                continue
+            typ = signature[idx]
             typ = typ.literal.runtime_type if typ.literal else typ
             name = f"argument{idx}"
             params.append(ast.Param(name, ast.IdExpr(typ.realized_name())))
             value = ast.IdExpr(name)
-            stars, source_name = param.get_name_with_stars()
             if not idx:
                 value = ast.CallExpr(
-                    ast.IdExpr(ast.types.mangle(cls="type", func="_force_cast")),
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Type, func="_force_cast")),
                     [value, ast.IdExpr(target[0].realized_name())],
                 )
             elif stars == 1:
                 value = ast.StarExpr(value)
             elif stars == 2:
                 value = ast.KeywordStarExpr(value)
-            args.append(
-                ast.CallExpr.Arg(
-                    value,
-                    name=utils.get_unmangled_name(ctx, source_name)
-                    if param.kind is ast.Param.Kind.KeywordOnly
-                    else "",
-                )
-            )
+            args.append(ast.CallExpr.Arg(value, name=argument_name))
             placeholders.append(typed_argument(typ))
+            idx += 1
+        assert idx == len(signature), "dispatch signature argument count mismatch"
         name = utils.get_temporary_var(ctx, "dispatch.adapter")
         adapter = ast.FunctionStmt(
             name,
@@ -120,12 +149,21 @@ def prepare_vtables(ctx):
         return call.expr.type.require_func
 
     def virtual_arguments(signature, receiver):
-        args, idx = [], 0
+        args, idx, generic_idx = [], 0, 0
         for param in signature.ast.items:
             stars, name = param.get_name_with_stars()
-            if not param.is_value() or utils.get_unmangled_name(ctx, name).startswith("$"):
+            name = utils.get_unmangled_name(ctx, name)
+            argument_name = name if param.kind is ast.Param.Kind.KeywordOnly else ""
+            captured = name.startswith("$")
+            if not param.is_value():
+                typ = signature.func_generics[generic_idx].type
+                generic_idx += 1
+                if typ.literal and not captured:
+                    args.append(ast.CallExpr.Arg(typed_argument(typ), name=argument_name))
                 continue
-            typ = signature[idx]
+            if captured:
+                continue
+            typ = signature[idx] if idx else receiver
             idx += 1
             typ = typ.literal.runtime_type if typ.literal else typ
             # The signature stores variadic arguments in their packed runtime form.
@@ -143,15 +181,7 @@ def prepare_vtables(ctx):
                     for key, value in zip(names, typ.require_cls[1].require_cls)
                 )
             else:
-                args.append(
-                    ast.CallExpr.Arg(
-                        typed_argument(typ),
-                        name=utils.get_unmangled_name(ctx, name)
-                        if param.kind is ast.Param.Kind.KeywordOnly
-                        else "",
-                    )
-                )
-        args[0].value.type = receiver
+                args.append(ast.CallExpr.Arg(typed_argument(typ), name=argument_name))
         return args
 
     def super_arguments(signature, receiver):
@@ -177,8 +207,8 @@ def prepare_vtables(ctx):
             None,
         )
 
-    def realize_target(target, args):
-        request = ast.CallExpr(ast.IdExpr(target.func_name), args)
+    def realize_target(target, args, bound=None):
+        request = ast.CallExpr(ast.IdExpr(target.func_name, type=bound), args)
         request.set(ast.Attr.Internal)
         call = visitor.visit_expr(request)
         assert infer.realize(ctx, call.type), "cannot realize dispatch return type"
@@ -192,68 +222,78 @@ def prepare_vtables(ctx):
                 if identifier not in realization.vtable:
                     yield realization
 
+    def realize_descendant_virtuals(identifier, call):
+        base = call.receiver
+        cls = utils.get_class(ctx, base)
+        if not cls.has_rtti():
+            return False
+        method = call.signature
+        member = utils.get_unmangled_name(ctx, method.func_name)
+        base_name = base.realized_name()
+        self_name = method[0].realized_name()
+        if self_name != base_name:
+            # Only an upcast preserves the object whose RTTI the call must look up.
+            realization = cls.realizations.get(base_name)
+            if not realization or all(p.realized_name() != self_name for p in realization.bases):
+                return False
+
+        def compatible(realization):
+            return any(parent.realized_name() == base_name for parent in realization.bases)
+
+        # AOT calls can stay direct until another receiver is realized. Later
+        # JIT cells can introduce a receiver after the call has been compiled.
+        if not call.active and not ctx.cache.options.jit:
+            call.active = any(
+                realization.type.realized_name() != base_name and compatible(realization)
+                for name in cls.descendants
+                for realization in utils.get_class(ctx, name).realizations.values()
+            )
+            if not call.active:
+                return False
+        call.active = True
+        added = False
+        for realization in list(descendants(base, identifier)):
+            receiver = realization.type
+            exact = receiver.realized_name() == base_name
+            if not exact and not compatible(realization):
+                continue
+            resolved = method
+            if not exact:
+                arguments = virtual_arguments(method, receiver)
+                resolved = None
+                for target in utils.find_method(ctx, receiver, member):
+                    if not utils.accepts_call_shape(ctx, target, arguments):
+                        continue
+                    bound = utils.instantiate(ctx, target, receiver)
+                    inherited = target.func_name == method.func_name
+                    has_self = False
+                    for i, generic in enumerate(bound.func_generics):
+                        if utils.get_unmangled_name(ctx, generic.name) == "Self":
+                            has_self = True
+                        elif inherited:
+                            utils.unify(ctx, generic.type, method.func_generics[i].type)
+                    if utils.match_callable(ctx, bound, arguments, instantiated=True) < 0:
+                        continue
+                    # Keep the lexical owner while specializing Self for the runtime receiver.
+                    resolved = method if inherited and not has_self else realize_target(target, arguments, bound)
+                    break
+                if not resolved:
+                    raise TypecheckError(
+                        method.ast, f"no compatible virtual implementation of {base}.{member} for {receiver}",
+                    )
+            adapted = adapt_target(method, receiver, resolved)
+            realization.vtable[identifier] = adapted
+            realization.ir.runtime_info.methods[identifier] = (
+                utils.get_function(ctx, adapted).realizations[adapted.realized_name()].ir
+            )
+            added = True
+        return added
+
     added = True
     while added:
         added = False
-        for _, cls in sorted(ctx.cache.classes.items()):
-            # Iterate all methods
-            for member in sorted(cls.virtuals):
-                root = cls.methods.get(member)
-                if not root:
-                    continue
-                for method_name in utils.get_overloads(ctx, root):
-                    fn_data = utils.get_function(ctx, method_name)
-                    for _, method_real in sorted(fn_data.realizations.items()):
-                        method = method_real.type
-                        if not utils.is_polymorphic(ctx, method):
-                            continue
-                        base = method[0].require_cls
-                        key = vtable_signature(ctx, method)
-                        identifier = ctx.cache.thunk_ids.setdefault(
-                            key, len(ctx.cache.thunk_ids) + 1
-                        )
-                        for realization in list(descendants(base, identifier)):
-                            receiver = realization.type
-                            if receiver.realized_name() != base.realized_name() and not any(
-                                parent.realized_name() == base.realized_name()
-                                for parent in realization.bases
-                            ):
-                                continue
-                            args = virtual_arguments(method, receiver)
-                            target = find_target(
-                                receiver,
-                                utils.get_unmangled_name(ctx, method.func_name),
-                                args,
-                                False,
-                            )
-                            # Every reachable receiver needs this thunk. Silently omitting it
-                            # accepts a program that can only fail in the runtime lookup trap.
-                            if not target:
-                                raise TypecheckError(
-                                    method.ast,
-                                    f"no compatible virtual implementation of {key} for {receiver}",
-                                )
-                            # inherited overrides must not acquire the descendant's Self
-                            if owner := target.ast.get(ast.Attr.ParentClass, str):
-                                for parent in utils.get_mro(ctx, receiver):
-                                    if parent.require_cls.name == owner:
-                                        args[0].value.type = parent
-                                        break
-                            resolved = (
-                                method
-                                if target.func_name == method.func_name
-                                else realize_target(target, args)
-                            )
-                            realization.vtable[identifier] = adapt_target(
-                                method, receiver, resolved
-                            )
-                            adapted = realization.vtable[identifier]
-                            realization.ir.runtime_info.methods[identifier] = (
-                                utils.get_function(ctx, adapted)
-                                .realizations[adapted.realized_name()]
-                                .ir
-                            )
-                            added = True
+        for identifier, call in sorted(list(ctx.cache.virtual_calls.items())):
+            added |= realize_descendant_virtuals(identifier, call)
         # Realizing a target can register more super calls; process a snapshot.
         for identifier, signature in sorted(list(ctx.cache.super_calls.items())):
             lexical = signature[0].require_cls[0].require_cls
@@ -450,7 +490,7 @@ def generate_union_tag_ast(ctx: TypeContext, function: ast.types.Function):
     return ast.SuiteStmt(
         ast.ReturnStmt(
             expr=ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_get_data")),
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_data")),
                 items=[ast.IdExpr(self_var), ast.IdExpr(union_types[tag].realized_name())],
             )
         )
@@ -503,18 +543,18 @@ def generate_union_iterator_ast(ctx, fn):
         if not iterable[tag]:
             continue
         value = ast.CallExpr(
-            ast.IdExpr(ast.types.mangle(cls="Union", func="_get_data")),
+            ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_data")),
             [ast.IdExpr("union"), ast.IdExpr(alternative.realized_name())],
         )
         iterator = ast.CallExpr(ast.DotExpr(value, "__iter__"))
         if element_type:
             iterator = ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_iter_union")),
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_iter_union")),
                 [iterator, element_type.clone()],
             )
         condition = ast.BinaryExpr(
             ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_get_tag")), [ast.IdExpr("union")]
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_tag")), [ast.IdExpr("union")]
             ),
             "==",
             ast.IntExpr(tag),
@@ -575,12 +615,12 @@ def generate_union_binary_ast(ctx, fn):
                 value = ast.IdExpr(name)
                 if original.union:
                     value = ast.CallExpr(
-                        ast.IdExpr(ast.types.mangle(cls="Union", func="_get_data")),
+                        ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_data")),
                         [value, ast.IdExpr(selected.realized_name())],
                     )
                     matches = ast.BinaryExpr(
                         ast.CallExpr(
-                            ast.IdExpr(ast.types.mangle(cls="Union", func="_get_tag")),
+                            ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_tag")),
                             [ast.IdExpr(name)],
                         ),
                         "==",
@@ -602,7 +642,7 @@ def generate_union_binary_ast(ctx, fn):
     for condition, value in candidates:
         if result_type:
             value = ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_new")), [value, result_type.clone()]
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_new")), [value, result_type.clone()]
             )
         suite.add(ast.IfStmt(condition, ast.ReturnStmt(expr=value)))
     # The original generated-method stub reports unsupported active operand pairs.
@@ -647,7 +687,7 @@ def generate_union_dispatch_ast(ctx, fn):
         )
         if selected is not None and selected is not original and original.union:
             value = ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_get_data")),
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_data")),
                 [value, ast.IdExpr(selected.realized_name())],
             )
         return value
@@ -656,13 +696,13 @@ def generate_union_dispatch_ast(ctx, fn):
     for tag, typ in enumerate(union.get_realization_types()):
         condition = ast.BinaryExpr(
             ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_get_tag")), [ast.IdExpr("union")]
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_tag")), [ast.IdExpr("union")]
             ),
             "==",
             ast.IntExpr(tag),
         )
         receiver = ast.CallExpr(
-            ast.IdExpr(ast.types.mangle(cls="Union", func="_get_data")),
+            ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_data")),
             [ast.IdExpr("union"), ast.IdExpr(typ.realized_name())],
         )
         if is_call:
@@ -708,7 +748,7 @@ def generate_union_dispatch_ast(ctx, fn):
                             selected[index] = member
                             matches = ast.BinaryExpr(
                                 ast.CallExpr(
-                                    ast.IdExpr(ast.types.mangle(cls="Union", func="_get_tag")),
+                                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_tag")),
                                     [argument_value(index, None, "args", "kwargs")],
                                 ),
                                 "==",
@@ -794,7 +834,7 @@ def generate_union_dispatch_ast(ctx, fn):
     for condition, value in candidates:
         if wrapper:
             value = ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Union", func="_new")), [value, wrapper]
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_new")), [value, wrapper]
             )
         suite.add(ast.IfStmt(condition, ast.ReturnStmt(expr=value)))
     # Move the final check to the end
@@ -844,22 +884,22 @@ def generate_special_ast(ctx: TypeContext, function: ast.types.Function) -> ast.
         # Special case: do not realize auto-generated heterogenous __getitem__
         raise TypecheckError(ctx.node_stack[-1], "expected iterable expression")
     if ast_node.name.startswith(
-        ("Function.__call_internal__", ast.types.mangle("std.internal.dlopen", func="_call_c"))
+        (Stdlib.Function + ".__call_internal__", ast.types.mangle("std.internal.dlopen", func="_call_c"))
     ):
         return generate_function_call_internal_ast(function)
-    if ast_node.name.startswith("Union.__new__"):
+    if ast_node.name.startswith(Stdlib.Union + ".__new__"):
         return generate_union_new_ast(function)
-    if ast_node.name.startswith(ast.types.mangle(cls="Union", func="_tag")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.Union, func="_tag")):
         return generate_union_tag_ast(ctx, function)
-    if ast_node.name.startswith(ast.types.mangle(cls="Union", func="_dispatch")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.Union, func="_dispatch")):
         return generate_union_dispatch_ast(ctx, function)
-    if ast_node.name.startswith(ast.types.mangle(cls="Union", func="__iter__")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.Union, func="__iter__")):
         return generate_union_iterator_ast(ctx, function)
-    if ast_node.name.startswith(ast.types.mangle(cls="Union", func="_binary")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.Union, func="_binary")):
         return generate_union_binary_ast(ctx, function)
-    if ast_node.name.startswith(ast.types.mangle("", "FixedDict", "_keys")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.FixedDict, func="_keys")):
         return generate_named_keys_ast(ctx, function)
-    if ast_node.name.startswith(ast.types.mangle("", "__magic__", "mul")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.Magic, func="mul")):
         return generate_tuple_mul_ast(function)
     if ast_node.name.startswith(ast.types.mangle(cls="TypeInfo", func="_init_params")):
         return generate_type_info_init_ast(ctx, function)
@@ -871,7 +911,7 @@ def generate_special_ast(ctx: TypeContext, function: ast.types.Function) -> ast.
                 )
             )
         )
-    if ast_node.name.startswith(ast.types.mangle("", "Super", "_dispatch")):
+    if ast_node.name.startswith(ast.types.mangle(cls=Stdlib.SuperType, func="_dispatch")):
         return generate_super_dispatch_ast(ctx, function)
     return None
 
@@ -1036,7 +1076,7 @@ def transform_super(self: TypeVisitor) -> ast.Expr:
     type_expr = ast.IdExpr(lexical.name, type=utils.instantiate_type_var(self.ctx, lexical))
     return self.visit_expr(
         ast.CallExpr(
-            ast.IdExpr(ast.types.mangle(cls="Super", func="__new__")), items=[type_expr, self_expr]
+            ast.IdExpr(ast.types.mangle(cls=Stdlib.SuperType, func="__new__")), items=[type_expr, self_expr]
         )
     )
 
@@ -1122,7 +1162,7 @@ def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
                     ast.BinaryExpr(
                         result,
                         op="||",
-                        rexpr=ast.CallExpr(ast.IdExpr("isinstance"), items=[obj_arg, item]),
+                        rexpr=ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), items=[obj_arg, item]),
                     )
                 )
             return result
@@ -1133,13 +1173,11 @@ def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
             ast.BoolExpr(utils.is_type_expr(obj_arg) or obj_type == ast.types.Stdlib.TypeWrap)
         )
     match type_expr:
-        case ast.IdExpr(value="type"):
-            return self.visit_expr(ast.BoolExpr(utils.is_type_expr(obj_arg)))
-        case ast.IdExpr(value="type[Tuple]"):
+        case ast.IdExpr(value=value) if value == f"{Stdlib.Type}[{Stdlib.Tuple}]":
             return self.visit_expr(ast.BoolExpr(obj_type == ast.types.Stdlib.Tuple))
-        case ast.IdExpr(value="type[ByVal]"):
+        case ast.IdExpr(value=value) if value == f"{Stdlib.Type}[{Stdlib.ByVal}]":
             return self.visit_expr(ast.BoolExpr(obj_type.is_tuple))
-        case ast.IdExpr(value="type[ByRef]"):
+        case ast.IdExpr(value=value) if value == f"{Stdlib.Type}[{Stdlib.ByRef}]":
             return self.visit_expr(ast.BoolExpr(not obj_type.is_tuple))
         case _ if not target_type.union and (union := obj_type.union):
             union_types = union.get_realization_types()
@@ -1171,8 +1209,8 @@ def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
                     ast.IntExpr(matching_tag),
                 )
             )
-        case _ if type_expr.type == "pyobj":
-            if obj_type == "pyobj":
+        case _ if type_expr.type == Stdlib.PyObject:
+            if obj_type == Stdlib.PyObject:
                 return self.visit_expr(
                     ast.CallExpr(
                         ast.IdExpr(ast.types.mangle("std.internal.python", func="_isinstance")),
@@ -1183,12 +1221,21 @@ def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
                 return self.visit_expr(ast.BoolExpr(False))
 
     type_expr = expr.items[1].value = self.visit_expr(type_expr, enforce_type=True)
-    target_type = utils.extract_type(self.ctx, type_expr).require_cls
+    target_type = utils.extract_type(self.ctx, type_expr).cls
+    incomplete = self.ctx.cache.incomplete_classes
+    if not target_type or target_type.name in incomplete or obj_type.name in incomplete:
+        return None
+    if target_type == ast.types.Stdlib.LiteralTuple and obj_type != ast.types.Stdlib.Any:
+        return self.visit_expr(ast.BoolExpr(obj_type.literal_tuple))
 
     # Check type match
     if target_type.name == obj_type.name:
         undo = ast.types.Type.UnifyContext()
-        score = obj_type.unify(target_type, undo)
+        storage = (
+            utils.get_tuple_storage_type(self.ctx, obj_type)
+            if obj_type.literal_tuple and not target_type.literal_tuple else obj_type
+        )
+        score = storage.unify(target_type, undo)
         undo.undo()
         if score >= 0:
             return self.visit_expr(ast.BoolExpr(True))
@@ -1223,7 +1270,7 @@ def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
             if target_base.unify(obj_type, undo) >= 0:
                 return self.visit_expr(
                     ast.CallExpr(
-                        ast.IdExpr(ast.types.mangle(cls="RTTIType", func=instance_call)),
+                        ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func=instance_call)),
                         items=[obj_arg, type_expr],
                     )
                 )
@@ -1304,9 +1351,9 @@ def transform_has_attr(
                 return None
             type_expr = ast.IdExpr(typ.realized_name())
             branch = ast.BinaryExpr(
-                ast.CallExpr(ast.IdExpr("isinstance"), items=[expr.items[0].value, type_expr]),
+                ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), items=[expr.items[0].value, type_expr]),
                 op="&&",
-                rexpr=ast.CallExpr(ast.IdExpr("hasattr"), items=[type_expr, ast.StringExpr(attr)]),
+                rexpr=ast.CallExpr(ast.IdExpr(Stdlib.HasAttr), items=[type_expr, ast.StringExpr(attr)]),
             )
             condition = (
                 branch if condition is None else ast.BinaryExpr(condition, op="||", rexpr=branch)
@@ -1331,7 +1378,7 @@ def transform_has_attr(
     if not exists and allow_dynamic and cls_data and cls_data.has_rtti():
         return self.visit_expr(
             ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="RTTIType", func="_hasattr")),
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func="_hasattr")),
                 items=[expr.items[0].value, ast.StringExpr(attr)],
             )
         )
@@ -1353,7 +1400,7 @@ def transform_get_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None
         if cls_data and cls_data.has_rtti():
             return self.visit_expr(
                 ast.CallExpr(
-                    ast.IdExpr(ast.types.mangle(cls="RTTIType", func="_getattr")),
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func="_getattr")),
                     items=[
                         expr.items[0].value,
                         ast.StringExpr(attr),
@@ -1390,7 +1437,7 @@ def transform_set_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
         if not found:
             return self.visit_expr(
                 ast.CallExpr(
-                    ast.IdExpr(ast.types.mangle(cls="RTTIType", func="_setattr")),
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func="_setattr")),
                     items=[expr.items[0].value, ast.StringExpr(attr), expr.items[1].value],
                 )
             )
@@ -1604,6 +1651,33 @@ def transform_static_fn_args(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
         _, name = arg.get_name_with_stars()
         values.append(ast.StringExpr(utils.get_unmangled_name(self.ctx, name)))
     return self.visit_expr(ast.TupleExpr(values))
+
+
+def transform_static_fn_arg_kind(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
+    assert expr.type and expr.expr.type and expr.items[0].value.type
+    if unbound := expr.type.unbound:
+        unbound._static_kind = ast.types.Type.Behaviour.String
+
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type or not isinstance(fn_type.ast, ast.FunctionStmt):
+        raise TypecheckError(expr, f"expected a function, got '{expr.items[0].value.type}'")
+    index = utils.extract_func_generic(expr.expr.type).require_int
+    params = [arg for arg in fn_type.ast.items if not arg.is_generic()]
+    if not 0 <= index < len(params):
+        raise TypecheckError(expr, "argument out of bounds")
+    argument = params[index]
+    stars, _ = argument.get_name_with_stars()
+    if stars == 2:
+        kind = "var_keyword"
+    elif stars == 1:
+        kind = "var_positional"
+    elif argument.kind is ast.Param.Kind.PositionalOnly:
+        kind = "positional_only"
+    elif argument.kind is ast.Param.Kind.KeywordOnly:
+        kind = "keyword_only"
+    else:
+        kind = "positional_or_keyword"
+    return self.visit_expr(ast.StringExpr(kind))
 
 
 def transform_static_fn_has_default(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
@@ -1825,7 +1899,7 @@ def generate_type_info_init_ast(
                             ast.StringExpr(field_name),
                             ast.IntExpr(utils.get_class_realization(ctx, param_type).id),
                             ast.CallExpr(
-                                ast.IdExpr(ast.types.mangle(cls="type", func="_get_class_offset")),
+                                ast.IdExpr(ast.types.mangle(cls=Stdlib.Type, func="_get_class_offset")),
                                 items=[
                                     ast.IdExpr(obj_type.realized_name()),
                                     ast.IntExpr(field_idx),
@@ -1870,7 +1944,7 @@ def generate_super_dispatch_ast(ctx, fn):
             ast.DotExpr(ast.IdExpr(base.realized_name()), attr),
             [
                 ast.CallExpr(
-                    ast.IdExpr(ast.types.mangle(cls="type", func="_force_cast")),
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Type, func="_force_cast")),
                     [ast.DotExpr(ast.IdExpr("self"), "_obj"), ast.IdExpr(base.realized_name())],
                 ),
                 ast.StarExpr(ast.IdExpr("args")),
@@ -1929,7 +2003,7 @@ def populate_static_tuple_loop(
                 ast.IdExpr(vars[0]),
                 rhs=arg_expr,
                 type_expr=(
-                    ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr(static.name))
+                    ast.IdExpr(static.static_kind.literal_name())
                     if static
                     else None
                 ),
@@ -1957,7 +2031,7 @@ def populate_simple_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -
             ast.AssignStmt(
                 ast.IdExpr(vars[0]),
                 rhs=ast.IntExpr(value),
-                type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                type_expr=ast.IdExpr(Stdlib.LiteralInt),
             )
         )
     return block
@@ -1987,7 +2061,7 @@ def populate_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -> List[
             ast.AssignStmt(
                 ast.IdExpr(vars[0]),
                 ast.IntExpr(value),
-                type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                type_expr=ast.IdExpr(Stdlib.LiteralInt),
             )
         )
         value += step
@@ -2066,7 +2140,7 @@ def populate_static_enumerate_loop(
                     ast.AssignStmt(
                         ast.IdExpr(vars[0]),
                         rhs=ast.IntExpr(idx),
-                        type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                        type_expr=ast.IdExpr(Stdlib.LiteralInt),
                     ),
                     ast.AssignStmt(
                         ast.IdExpr(vars[1]),
@@ -2105,14 +2179,14 @@ def populate_static_vars_loop(
                     ast.AssignStmt(
                         ast.IdExpr(vars[0]),
                         rhs=ast.IntExpr(idx),
-                        type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                        type_expr=ast.IdExpr(Stdlib.LiteralInt),
                     )
                 )
             stmts.append(
                 ast.AssignStmt(
                     ast.IdExpr(vars[int(with_idx)]),
                     rhs=ast.StringExpr(field_name),
-                    type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("str")),
+                    type_expr=ast.IdExpr(Stdlib.LiteralStr),
                 )
             )
             stmts.append(
@@ -2128,14 +2202,14 @@ def populate_static_vars_loop(
                     ast.AssignStmt(
                         ast.IdExpr(vars[0]),
                         rhs=ast.IntExpr(idx),
-                        type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                        type_expr=ast.IdExpr(Stdlib.LiteralInt),
                     )
                 )
             stmts.append(
                 ast.AssignStmt(
                     ast.IdExpr(vars[int(with_idx)]),
                     rhs=ast.StringExpr(field.name),
-                    type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("str")),
+                    type_expr=ast.IdExpr(Stdlib.LiteralStr),
                 )
             )
             stmts.append(
@@ -2177,7 +2251,7 @@ def populate_static_var_types_loop(
                     ast.AssignStmt(
                         ast.IdExpr(vars[0]),
                         rhs=ast.IntExpr(idx),
-                        type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                        type_expr=ast.IdExpr(Stdlib.LiteralInt),
                     )
                 )
             stmts.append(
@@ -2196,7 +2270,7 @@ def populate_static_var_types_loop(
                     ast.AssignStmt(
                         ast.IdExpr(vars[0]),
                         rhs=ast.IntExpr(field_idx),
-                        type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("int")),
+                        type_expr=ast.IdExpr(Stdlib.LiteralInt),
                     )
                 )
             stmts.append(
@@ -2231,7 +2305,7 @@ def populate_static_methods_loop(
                 ast.AssignStmt(
                     ast.IdExpr(vars[0]),
                     rhs=ast.StringExpr(method_name),
-                    type_expr=ast.IndexExpr(ast.IdExpr("Literal"), ast.IdExpr("str")),
+                    type_expr=ast.IdExpr(Stdlib.LiteralStr),
                 )
             )
         )

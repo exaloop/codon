@@ -111,10 +111,10 @@ class Engine:
             PYFUNCTYPE(None)(self.lookup(initialize_at))()
 
 
-def run(module, args, *, debug, fast_math=False, native=True, auto_free=False, on_stage=None):
+def run(module, args, *, debug, fast_math=False, native=True, auto_free=False, quick=False, on_stage=None):
     if module.debug_builder:
         module.debug_builder.finalize()
-    module.optimize(debug=debug, fast_math=fast_math, native=native, auto_free=auto_free)
+    module.optimize(debug=debug, fast_math=fast_math, native=native, auto_free=auto_free, quick=quick)
     lib = module.lib
     if on_stage:
         on_stage(0)

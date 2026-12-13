@@ -557,20 +557,21 @@ class Module:
             yield value
             pointer = value._call("GetNextGlobal", P, ())
 
-    def run(self, args, *, debug, fast_math=False, native=True, auto_free=False, on_stage=None):
+    def run(self, args, *, debug, fast_math=False, native=True, auto_free=False, quick=False, on_stage=None):
         """Optimize and execute the module, transferring ownership to ORC."""
         from .jit import run
 
         return run(
             self, args, debug=debug, fast_math=fast_math, native=native, auto_free=auto_free,
-            on_stage=on_stage,
+            quick=quick, on_stage=on_stage,
         )
 
-    def optimize(self, *, debug, ctor=None, fast_math=False, native=True, auto_free=False):
+    def optimize(self, *, debug, ctor=None, fast_math=False, native=True, auto_free=False, quick=False):
         from .optimize import optimize
 
         optimize(
             self, debug=debug, ctor=ctor, fast_math=fast_math, native=native, auto_free=auto_free,
+            quick=quick,
         )
 
     def write(self, path, kind, *, pic=False):
@@ -745,6 +746,10 @@ class DataLayout(_Handle):
 
     def pointer_size(self):
         return self._call("PointerSize", U, ())
+
+    def heap_alignment(self):
+        # BDWGC allocates in granules of two pointer-sized words.
+        return 2 * self.pointer_size()
 
 
 def _instruction(operation, *types, named=True):

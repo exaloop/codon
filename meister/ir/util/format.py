@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from ... import ast
-from ...bridge import Dict, Enum, List, Set, dataclass
+from dataclasses import dataclass
+from ...bridge import Dict, Enum, List, Set
 from .. import attribute, flow, func, instr
 from .. import type as types
 from ..base import Node, cast

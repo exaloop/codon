@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..bridge import Dict, dataclass
+from dataclasses import dataclass
+from ..bridge import Dict
 
 
 @dataclass(init=False, eq=False)

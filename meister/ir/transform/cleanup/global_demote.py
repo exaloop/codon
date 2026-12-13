@@ -51,6 +51,6 @@ class GlobalDemotionPass(Pass):
                 continue
             assert var.global_
             var.global_ = False
+            self.num_demotions += 1
             if body := cast(BodiedFunc, fn):
                 body.push_back(var)
-                self.num_demotions += 1

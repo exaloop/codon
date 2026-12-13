@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast, cache
 from ...error import TypecheckError
 from ..scope import Bindings
@@ -484,7 +485,7 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
         assignment = ast.AssignMemberStmt(unwrapped, member=node.member, rhs=node.rhs)
         return self.visit_stmt(assignment)
 
-    if member is None and lhs_type == "pyobj":
+    if member is None and lhs_type == Stdlib.PyObject:
         # Case: transform `pyobj.member = value` to `pyobj._setattr("member", value)`.
         # Mirrors the read path in @c getClassMember, deferring the attribute write to
         # CPython at runtime.
@@ -533,7 +534,7 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
                 self.ctx, utils.extract_type(self.ctx, node.type_expr), info=node.type_expr.info
             ),
         )
-    field_type = utils.instantiate(self.ctx, member.type, lhs_type, node.lhs.info)
+    field_type = utils.instantiate_class_field(self.ctx, member, lhs_type)
     if not field_type.can_realize() and member.type_expr:
         with utils.with_class_generics(self.ctx, lhs_type):
             member_type = self.visit_expr(member.type_expr.clone(clean=True))
@@ -567,13 +568,13 @@ def transform_inplace_update(self: TypeVisitor, stmt: ast.AssignStmt):
 
     match stmt.lhs, stmt.rhs:
         case ast.CallExpr(expr=expr), _ if utils.is_function_expr(
-            expr, ast.types.mangle(cls="Capsule", func="_get")
+            expr, ast.types.mangle(cls=Stdlib.Capsule, func="_get")
         ):
             # Case: capsule operations
             transformed = ast.AssignStmt(
                 ast.IndexExpr(
                     ast.CallExpr(
-                        ast.IdExpr(ast.types.mangle(cls="Capsule", func="_ptr")),
+                        ast.IdExpr(ast.types.mangle(cls=Stdlib.Capsule, func="_ptr")),
                         items=[stmt.lhs.items[0].value],
                     ),
                     index=ast.IntExpr(0),
@@ -632,7 +633,7 @@ def transform_inplace_update(self: TypeVisitor, stmt: ast.AssignStmt):
                     transformed = ast.ExprStmt(
                         ast.CallExpr(
                             ast.IdExpr(method.func_name),
-                            items=[ast.CallExpr(ast.IdExpr("__ptr__"), items=[stmt.lhs]), other],
+                            items=[ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[stmt.lhs]), other],
                         )
                     )
                     return True, self.visit_stmt(transformed)
@@ -654,7 +655,7 @@ def transform_inplace_update(self: TypeVisitor, stmt: ast.AssignStmt):
                 transformed = ast.ExprStmt(
                     ast.CallExpr(
                         ast.IdExpr(method.func_name),
-                        items=[ast.CallExpr(ast.IdExpr("__ptr__"), items=[stmt.lhs]), stmt.rhs],
+                        items=[ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[stmt.lhs]), stmt.rhs],
                     )
                 )
                 return True, self.visit_stmt(transformed)

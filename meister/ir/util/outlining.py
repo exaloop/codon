@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from enum import IntEnum
 
-from ...bridge import List, Set, Tuple, dataclass
+from dataclasses import dataclass
+from ...bridge import List, Set, Tuple
 from .. import (
     AssignInstr,
     BodiedFunc,

@@ -1066,7 +1066,7 @@ def main(filename):
             token_type = token.type
             token_range = f"{token.start[0]},{token.start[1]}-{token.end[0]},{token.end[1]}:"
             s = "'" + token.string.replace("\n", "\\n") + "'"
-            print(f"{token_range:20}{Tokens.get_name(token_type):15}{s:15}")
+            print(f"{token_range:>20}{Tokens.get_name(token_type):>15}{s:>15}")
     except IndentationError as err:
         line, column = err.args[1][1:3]
         error(err.args[0], filename, (line, column))

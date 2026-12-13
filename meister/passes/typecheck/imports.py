@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...ast.types import Stdlib
 from ... import ast, cache
 from ...bridge import List
 from ...error import TypecheckError
-from . import infer, utils
+from . import classes, infer, utils
 from .ctx import TypeContext
 
 if TYPE_CHECKING:
@@ -62,14 +64,18 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
     # Fetch the import
     components = get_import_path(node.from_expr, node.dots)
     path = "/".join(components)
-    relative_from = node.dots > 0 and not node.from_expr
+    relative = node.dots > 0
+    bare_relative_from = relative and not node.from_expr
     import_file = self.ctx.cache.get_import_file(path, self.ctx.filename)
     if not import_file:
-        if relative_from:
+        if bare_relative_from:
             return self.visit_stmt(
                 ast.ImportStmt(node.what, as_=node.as_ or node.what.value, dots=node.dots)
             )
-        if node.dots == 0 and (self.ctx.auto_python or self.ctx.cache.options.autopy):
+        if (
+            not self.ctx.type_only_imports and node.dots == 0
+            and (self.ctx.auto_python or self.ctx.cache.options.autopy)
+        ):
             assert node.from_expr
             python_name = code(node.from_expr)
             if node.what:
@@ -121,7 +127,7 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
     # Do not do this during the standard library loading (we assume that standard library
     # imports are "clean" and do not need guards). Note that the importVar is empty if
     # the import has been loaded during the standard library loading.
-    if not handled:
+    if not handled and not self.ctx.type_only_imports:
         result = ast.ExprStmt(
             ast.CallExpr(ast.IdExpr(ast.types.mangle(func=f"{import_var}_call", no_core=True)))
         )
@@ -133,10 +139,10 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
             # Just copy all symbols from import's context here.
             for name, value in imported.ctx:
                 if not name.startswith("_") or (
-                    self.ctx.is_stdlib_loading and name.startswith("__")
+                    self.ctx.is_stdlib_loading
+                    and (import_file.module == "internal.core" or name.startswith("__"))
                 ):
-                    # Ignore all identifiers that start with `_` but not those that start with
-                    # `__` while the standard library is being loaded
+                    # Bootstrap needs core's private helpers.
                     imported_item = value[0]
                     if imported_item.is_conditional() and "." not in name:
                         if replacement := imported.ctx.get(name):
@@ -152,21 +158,25 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
             # Make sure that we are importing an existing global symbol
             found = (
                 imported.ctx.get(node.what.value)
-                if relative_from
+                if relative
                 else imported.ctx.find_at(node.what.value)
             )
             if (
                 not found
-                and relative_from
+                and relative
+                and Path(import_file.path).name in ("__init__.codon", "__init__.py")
                 and self.ctx.cache.get_import_file(
                     (path + "/" if path else "") + node.what.value, self.ctx.filename
                 )
             ):
-                # Support from . import int and similar commands
+                # If the package does not export the name, import its submodule instead.
+                submodule = ast.DotExpr(node.from_expr, node.what.value) if node.from_expr else node.what
                 relative_import = ast.ImportStmt(
-                    node.what, as_=node.as_ or node.what.value, dots=node.dots
+                    submodule, as_=node.as_ or node.what.value, dots=node.dots
                 )
                 return self.visit_stmt(ast.SuiteStmt(result, relative_import))
+            if not found and relative and not bare_relative_from:
+                found = imported.ctx.find_at(node.what.value)
             if not found:
                 raise TypecheckError(
                     node.what,
@@ -349,7 +359,7 @@ def transform_python_import(
     # Simple import: `from python import foo.bar` -> `bar = pyobj._import("foo.bar")`
     if not ret and not args:
         call = ast.CallExpr(
-            ast.DotExpr(ast.IdExpr("pyobj"), member="_import"),
+            ast.DotExpr(ast.IdExpr(Stdlib.PyObject), member="_import"),
             items=[ast.StringExpr(".".join(components))],
         )
         assignment = ast.AssignStmt(ast.IdExpr(alt_name or components[-1]), rhs=call)
@@ -363,7 +373,7 @@ def transform_python_import(
 
     # f = pyobj._import("foo")._getattr("bar")
     module_import = ast.CallExpr(
-        ast.DotExpr(ast.IdExpr("pyobj"), member="_import"),
+        ast.DotExpr(ast.IdExpr(Stdlib.PyObject), member="_import"),
         items=[ast.StringExpr(".".join(components[:-1]))],
     )
     getattr_call = ast.CallExpr(
@@ -413,7 +423,7 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
     ctx = TypeContext(
         filename=file.path,
         cache=self.ctx.cache,
-        is_stdlib_loading=self.ctx.is_stdlib_loading,
+        is_stdlib_loading=self.ctx.is_stdlib_loading and not self.ctx.type_only_imports,
         module=file,
         # C++ keeps the preamble on TypecheckVisitor and retains it when the
         # visitor switches to an imported module's context for realization.
@@ -425,7 +435,7 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
     )
     current_module = self.ctx.cache.imports.get(self.ctx.module.path)
     parent_loaded = True if not current_module else current_module.loaded_at_toplevel
-    imported.loaded_at_toplevel = parent_loaded and (
+    imported.loaded_at_toplevel = not self.ctx.type_only_imports and parent_loaded and (
         self.ctx.is_stdlib_loading or (self.ctx.is_global and self.ctx.block_level == 0)
     )
     var = utils.get_temporary_var(self.ctx, f"import_{module_id}")
@@ -442,11 +452,11 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
         self.ctx.add_block()
         try:
             import_ctr = ast.CallExpr(
-                ast.IdExpr("Import.__new__"),
+                ast.IdExpr(Stdlib.Import + ".__new__"),
                 items=[ast.BoolExpr(False), ast.StringExpr(file.path), ast.StringExpr(file.module)],
             )
             import_assignment = ast.AssignStmt(
-                ast.IdExpr(var), rhs=import_ctr, type_expr=ast.IdExpr("Import")
+                ast.IdExpr(var), rhs=import_ctr, type_expr=ast.IdExpr(Stdlib.Import)
             )
             import_assignment = self.visit_stmt(import_assignment)
             self.ctx.preamble.add(import_assignment)
@@ -464,11 +474,13 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
     parsed = self.ctx.cache.parse(file=file.path)
     assert isinstance(parsed, ast.Stmt)
     suite = ast.SuiteStmt(initial, parsed)
-    self.ctx.cache.scope(suite, ctx.global_shadows, dominate_all=not self.ctx.is_stdlib_loading)
+    self.ctx.cache.scope(suite, ctx.global_shadows, dominate_all=not ctx.is_stdlib_loading)
+    if file.module != "internal.core":
+        classes.preregister_classes(ctx, suite)
 
     # Add comment to the top of import for easier dump inspection
     suite = ast.SuiteStmt(ast.CommentStmt(f"import: {file.module} at {file.path}"), suite)
-    if self.ctx.is_stdlib_loading:
+    if ctx.is_stdlib_loading:
         # When loading the standard library, imports are not wrapped.
         # We assume that the standard library has no recursive imports and that all
         # statements are executed before the user-provided code.
@@ -481,8 +493,8 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
         ast.IfStmt(ast.DotExpr(ast.IdExpr(var), member="loaded"), if_suite=internal_return),
         ast.ExprStmt(
             ast.CallExpr(
-                ast.IdExpr("Import._set_loaded"),
-                items=[ast.CallExpr(ast.IdExpr("__ptr__"), items=[ast.IdExpr(var)])],
+                ast.IdExpr(Stdlib.Import + "._set_loaded"),
+                items=[ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[ast.IdExpr(var)])],
             )
         ),
         suite,

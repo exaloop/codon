@@ -10,7 +10,9 @@ from .support import compiler_environment, run_process
 
 @pytest.mark.compiler
 @pytest.mark.parametrize("mode", ["debug", "release"])
-def test_jit_session_preserves_layout_and_recovers(llvm_library, codon_runtime, tmp_path, mode):
+def test_jit_session_preserves_layout_and_recovers(
+    llvm_library, codon_runtime, tmp_path, mode, pytestconfig,
+):
     if sys.platform == "win32" or not hasattr(CDLL(str(codon_runtime)), "seq_jit_terminate"):
         pytest.skip("requires the incremental JIT runtime C API")
     source = tmp_path / "cells.codon"
@@ -68,7 +70,8 @@ dispatch_old(old)
     result = run_process(
         [sys.executable, "-m", "meister", "jit", "-" + mode, "--llvm-library", str(llvm_library),
          "--runtime", str(codon_runtime), str(source)],
-        capture_output=True, text=True, env=compiler_environment(codon_runtime.parent), timeout=240,
+        capture_output=True, text=True, env=compiler_environment(codon_runtime.parent),
+        timeout=pytestconfig.getoption("--codon-timeout") or 240,
     )
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "first\n[done]\nsecond\n[done]\n" in result.stdout

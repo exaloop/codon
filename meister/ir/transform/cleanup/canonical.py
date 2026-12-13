@@ -207,14 +207,21 @@ class CanonicalizationPass(OperatorPass):
 
     side_effects_key: str
     num_replacements: int
+    flattened: int
 
     def __init__(self, side_effects_key):
         super().__init__(children_first=True)
         self.side_effects_key = side_effects_key
         self.num_replacements = 0
+        self.flattened = 0
+
+    @property
+    def num_changes(self):
+        return self.num_replacements + self.flattened
 
     def run(self, module):
         self.num_replacements = 0
+        self.flattened = 0
         super().run(module)
 
     def handle_CallInstr(self, value):
@@ -236,9 +243,11 @@ class CanonicalizationPass(OperatorPass):
         while index < len(value.series):
             item = value.series[index].get_actual()
             if isinstance(item, SeriesFlow):
+                self.flattened += 1
                 value.series[index:index + 1] = item.series
                 index += len(item.series)
             elif isinstance(item, FlowInstr):
+                self.flattened += 1
                 value.series[index:index + 1] = [item.flow, item.value]
                 # Revisit the inserted flow so its statements can also be flattened.
             else:
