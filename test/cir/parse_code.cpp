@@ -65,6 +65,48 @@ TEST(ParseCodeTest, DefinitionsAndNewImport) {
   EXPECT_EQ(ctx->bases, bases);
 }
 
+TEST(ParseCodeTest, LateRealizationsShareOneTranslationSweep) {
+  auto options = Options::getDefault("build/codon_test");
+  Compiler compiler(*options);
+  llvm::cantFail(compiler.parseCode("late_realizations.codon", R"(
+offset = 1
+def late_identity(x):
+    return x
+def late_entry(x: int):
+    return late_identity(x + offset), late_identity(0.5)
+)"));
+  auto *module = compiler.getModule();
+  auto *cache = compiler.getCache();
+
+  // An unrelated declaration counts whole-cache sweeps without a timing threshold.
+  struct SweepCounter : ast::FunctionStmt {
+    using ast::FunctionStmt::accept;
+    using ast::FunctionStmt::FunctionStmt;
+    unsigned visits = 0;
+    void accept(ast::ASTVisitor &visitor) override {
+      ++visits;
+      ast::FunctionStmt::accept(visitor);
+    }
+  };
+  auto *counter = cache->N<SweepCounter>("unused_declaration");
+  cache->functions[counter->getName()].ast = counter;
+
+  auto *entry = module->getOrRealizeFunc("late_entry", {module->getIntType()});
+  ASSERT_NE(entry, nullptr);
+  EXPECT_TRUE(cache->pendingRealizations.empty());
+  EXPECT_LE(counter->visits, 1u);
+  auto before = counter->visits;
+  for (auto *type : {module->getIntType(), module->getFloatType()}) {
+    auto *fn = module->getOrRealizeFunc("late_identity", {type});
+    ASSERT_NE(fn, nullptr);
+    auto *body = ir::cast<ir::BodiedFunc>(fn);
+    ASSERT_NE(body, nullptr);
+    EXPECT_NE(body->getBody(), nullptr);
+  }
+  EXPECT_EQ(entry, module->getOrRealizeFunc("late_entry", {module->getIntType()}));
+  EXPECT_EQ(counter->visits, before);
+}
+
 TEST(ParseCodeTest, ImportsFromIRPassRunBeforeUserCode) {
   for (bool debug : {false, true}) {
     SCOPED_TRACE(debug);
