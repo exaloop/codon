@@ -117,6 +117,17 @@ ir::Type *Cache::realizeType(types::ClassType *type,
   return nullptr;
 }
 
+static void translatePendingRealizations(Cache &cache) {
+  if (cache.pendingRealizations.empty())
+    return;
+
+  // translateStmts initializes globals, visits its argument, then visits every
+  // cached function to translate any remaining specializations. Preserve the
+  // first visit without repeating that sweep for each entry it already consumed.
+  auto *first = cache.functions.at(cache.pendingRealizations.begin()->first).ast;
+  TranslateVisitor(cache.codegenCtx).translateStmts(first);
+}
+
 ir::Func *Cache::realizeFunction(types::FuncType *type,
                                  const std::vector<types::TypePtr> &args,
                                  const std::vector<types::TypePtr> &generics,
@@ -157,9 +168,7 @@ ir::Func *Cache::realizeFunction(types::FuncType *type,
     realization->checkInitialization |= checkInitialization;
     if (!pendingRealizations.empty() || checkInitialization)
       tv.prepareVTables();
-    auto pr = pendingRealizations; // copy it as it might be modified
-    for (const auto &key : pr | std::views::keys)
-      TranslateVisitor(codegenCtx).translateStmts(clone(functions[key].ast));
+    translatePendingRealizations(*this);
     f = functions[rtv->getFunc()->ast->getName()].realizations[rtv->realizedName()]->ir;
   }
   return f;
@@ -335,11 +344,7 @@ void Cache::populatePythonModule() {
   }
 
   tv.prepareVTables();
-
-  // Handle pending realizations!
-  auto pr = pendingRealizations; // copy it as it might be modified
-  for (const auto &key : pr | std::views::keys)
-    TranslateVisitor(codegenCtx).translateStmts(clone(functions[key].ast));
+  translatePendingRealizations(*this);
 }
 
 namespace StdlibTypes {
