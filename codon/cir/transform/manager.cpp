@@ -32,6 +32,7 @@
 #include "codon/cir/transform/pythonic/list.h"
 #include "codon/cir/transform/pythonic/str.h"
 #include "codon/util/common.h"
+#include "codon/util/compile_profile.h"
 
 namespace codon {
 namespace ir {
@@ -119,7 +120,14 @@ void PassManager::runPass(Module *module, const std::string &name) {
     }
 
     Timer timer("  ir pass    : " + meta.pass->getKey());
+    auto pStart = CompileProfiler::Clock::now();
     meta.pass->run(module);
+    if (CompileProfiler::get().enabled()) {
+      double ms = std::chrono::duration<double, std::milli>(
+                      CompileProfiler::Clock::now() - pStart)
+                      .count();
+      CompileProfiler::get().recordCIRPass(meta.pass->getKey(), "pass", ms);
+    }
     timer.log();
 
     if (!meta.changed || meta.changed())
@@ -140,7 +148,14 @@ void PassManager::runAnalysis(Module *module, const std::string &name) {
   }
 
   Timer timer("  ir analysis: " + meta.analysis->getKey());
+  auto aStart = CompileProfiler::Clock::now();
   results[name] = meta.analysis->run(module);
+  if (CompileProfiler::get().enabled()) {
+    double ms = std::chrono::duration<double, std::milli>(
+                    CompileProfiler::Clock::now() - aStart)
+                    .count();
+    CompileProfiler::get().recordCIRPass(meta.analysis->getKey(), "analysis", ms);
+  }
   timer.log();
 }
 

@@ -115,6 +115,12 @@ private:
     llvm::DICompileUnit *unit;
     /// Program command-line flags
     std::string flags;
+    /// Cached DIFile nodes keyed by source path
+    std::unordered_map<std::string, llvm::DIFile *> fileCache;
+    /// Cached DIType nodes keyed by canonical CIR Type pointer
+    std::unordered_map<const Type *, llvm::DIType *> typeCache;
+    /// Cached DICompositeType nodes keyed by type name (breaks recursive cycles)
+    std::unordered_map<std::string, llvm::DICompositeType *> compositeCache;
 
     DebugInfo() : builder(), unit(nullptr), flags() {}
 
@@ -123,6 +129,9 @@ private:
     void reset() {
       builder = {};
       unit = nullptr;
+      fileCache.clear();
+      typeCache.clear();
+      compositeCache.clear();
     }
   };
 
@@ -196,14 +205,16 @@ private:
   std::vector<TryCatchData> finally;
   /// Catch-block data stack
   std::vector<CatchData> catches;
+  /// Deferred AOT TypeInfo._lookup function; populated at the end of visit(Module)
+  /// once the complete set of reachable runtime TypeInfo descriptors is known.
+  llvm::Function *aotTypeInfoLookup = nullptr;
   /// Debug information
   DebugInfo db;
   /// Plugin manager
   PluginManager *plugins;
 
-  llvm::DIType *
-  getDITypeHelper(Type *t,
-                  std::unordered_map<std::string, llvm::DICompositeType *> &cache);
+  llvm::DIType *getDITypeHelper(Type *t);
+  void finalizeAOTRuntimeTypeInfo(const Module *module);
 
   /// GC allocation functions
   llvm::FunctionCallee makeAllocFunc(bool atomic, bool uncollectable = false);

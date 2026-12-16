@@ -20,7 +20,8 @@ inline llvm::Align getHeapAlignment(const llvm::DataLayout &layout) {
 std::unique_ptr<llvm::TargetMachine>
 getTargetMachine(llvm::Triple triple, llvm::StringRef cpuStr,
                  llvm::StringRef featuresStr, const llvm::TargetOptions &targetOptions,
-                 llvm::StringRef march, bool pic = false);
+                 llvm::StringRef march, bool pic = false,
+                 llvm::CodeGenOptLevel optLevel = llvm::CodeGenOptLevel::Aggressive);
 
 std::unique_ptr<llvm::TargetMachine>
 getTargetMachine(llvm::Module *module, Options *options,
