@@ -130,6 +130,8 @@ struct TypeContext : public Context<TypecheckItem> {
     static constexpr int NONE_ARGUMENT_DEFAULT_PRIORITY = -1;
     std::map<int, std::set<types::TypePtr>> pendingDefaults;
     std::set<types::TypePtr> recursiveDependencies;
+    /// True if a deferred realization is waiting on this base's return type.
+    bool hasDependents = false;
 
   public:
     Base() = default;

@@ -123,7 +123,6 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
         base->inferReturnType = false;
         base->returnStatements.clear();
         ctx->changedNodes++;
-        ctx->cache->tcProgressEpoch++;
       }
     }
     std::swap(ctx->changedNodes, changedNodes);
@@ -429,7 +428,6 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
     lt->getRuntimeInfo()->fieldOwners.push_back(owner);
   }
 
-  ctx->cache->tcProgressEpoch++;
   return rt.get();
 }
 
@@ -453,18 +451,16 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
   if (!force) {
     if (auto defIt = ctx->cache->deferredRealizations.find(realizedKey);
         defIt != ctx->cache->deferredRealizations.end()) {
-      if (defIt->second.epoch == ctx->cache->tcProgressEpoch) {
-        bool stillBlocked = false;
-        for (const auto &dep : defIt->second.dependencies) {
-          if (!dep->getFunc()->getRetType()->canRealize()) {
-            // Propagate dependencies
-            ctx->getBase()->recursiveDependencies.insert(dep);
-            stillBlocked = true;
-          }
+      bool stillBlocked = false;
+      for (const auto &dep : defIt->second) {
+        if (!dep->getFunc()->getRetType()->canRealize()) {
+          // Propagate dependencies
+          ctx->getBase()->recursiveDependencies.insert(dep);
+          stillBlocked = true;
         }
-        if (stillBlocked)
-          return nullptr;
       }
+      if (stillBlocked)
+        return nullptr;
       // We are good, remove it and continue
       ctx->cache->deferredRealizations.erase(defIt);
     }
@@ -513,6 +509,16 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
       }
     }
   }
+  auto popFrame = [&]() {
+    if (pushFrame) {
+      if (ctx->bases.back().hasDependents)
+        ctx->cache->deferredRealizations.clear();
+      ctx->bases.pop_back();
+      ctx->popBlock();
+      ctx->typecheckLevel--;
+      getLogger().level--;
+    }
+  };
 
   // Types might change after realization, fix it
   for (auto &t : *type)
@@ -647,12 +653,7 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
         realizations.erase(key);
         auto dependencies = std::move(ctx->getBase()->recursiveDependencies);
         auto *failedSuite = ctx->getBase()->suite;
-        if (pushFrame) {
-          ctx->bases.pop_back();
-          ctx->popBlock();
-          ctx->typecheckLevel--;
-          getLogger().level--;
-        }
+        popFrame();
         bool deferred = false;
         std::set<types::TypePtr> activeDeps;
         for (const auto &dependency : dependencies) {
@@ -661,10 +662,11 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
           for (const auto &[name, imported] : ctx->cache->imports) {
             if (!imported.ctx)
               continue;
-            for (const auto &base : imported.ctx->bases) {
+            for (auto &base : imported.ctx->bases) {
               if (base.type == dependency) {
                 oldCtx->getBase()->recursiveDependencies.insert(dependency);
                 activeDeps.insert(dependency);
+                base.hasDependents = true;
                 deferred = true;
               }
             }
@@ -681,8 +683,7 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
           // If deferred (i.e., recursive cycle, need more data to complete)
           // add it to a cache so that a later _same_ attempt does not have to try from
           // scratch but can just reuse the results
-          ctx->cache->deferredRealizations[key] = {ctx->cache->tcProgressEpoch,
-                                                   std::move(activeDeps)};
+          ctx->cache->deferredRealizations[key] = std::move(activeDeps);
         }
         this->ctx = oldCtx;
         return nullptr; // inference must be delayed
@@ -707,12 +708,7 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
     // log("cannot realize {}; undoing...", type->debugString(2));
     if (!isTrivialNoAst)
       realizations.erase(key);
-    if (pushFrame) {
-      ctx->bases.pop_back();
-      ctx->popBlock();
-      ctx->typecheckLevel--;
-      getLogger().level--;
-    }
+    popFrame();
     this->ctx = oldCtx;
     return nullptr;
   }
@@ -750,18 +746,12 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
     r->ir = makeIRFunction(r);
   auto val = std::make_shared<TypecheckItem>(newKey, "", ctx->getModule(), r->type);
   ctx->addAlwaysVisible(val, true);
-  if (pushFrame) {
-    ctx->bases.pop_back();
-    ctx->popBlock();
-    ctx->typecheckLevel--;
-    getLogger().level--;
-  }
+  popFrame();
   this->ctx = oldCtx;
   if (!ctx->cache->deferredRealizations.empty()) {
     ctx->cache->deferredRealizations.erase(key);
     ctx->cache->deferredRealizations.erase(newKey);
   }
-  ctx->cache->tcProgressEpoch++;
 
   LOG_REALIZE("[func] {}", r->getType()->debugString(2));
   profileScope.markSucceeded();
