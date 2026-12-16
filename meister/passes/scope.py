@@ -349,13 +349,13 @@ class ScopingVisitor(ast.NodeVisitor):
         with self.conditional(node.suite):
             self.ctx.scope[-1].seen_names = set()
             self.visit(node.cond)
-            seen.update(self.ctx.scope[-1].seen_names)
+            seen.update(Codon.unwrap(self.ctx.scope[-1].seen_names))
         for var in seen:
             self.dominate(var)
         with self.conditional(node.suite):
             self.ctx.scope[-1].seen_names = set()
             self.visit(node.suite)
-            seen.update(self.ctx.scope[-1].seen_names)
+            seen.update(Codon.unwrap(self.ctx.scope[-1].seen_names))
         for var in seen:
             self.dominate(var)
         with self.conditional(node.else_suite):
