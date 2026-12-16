@@ -2664,7 +2664,7 @@ def dump(
     formatted_exprs: dict[tuple[int, int], tuple[str, bool]] = {}
     formatted_types: dict[int, str] = {}
 
-    def _format(node, level=0) -> tuple[str, bool]:
+    def _format(node, level: int = 0) -> tuple[str, bool]:
         if node is None:
             return "", True
         if CODON and isinstance(node, Any) and Any.is_optional(node):
@@ -2690,7 +2690,9 @@ def dump(
         finally:
             active.remove(key)
 
-    def format_items(items, simple=True, max_items=1, level=0):
+    def format_items(
+        items: list[str], simple: bool = True, max_items: int = 1, level: int = 0
+    ) -> tuple[str, bool]:
         if indent:
             prefix = "\n" + (" " * indent) * level
             sep = ",\n" + (" " * indent) * level
@@ -2702,11 +2704,11 @@ def dump(
             return ", ".join(items), True
         return prefix + sep.join(items), False
 
-    def format_args(node, level):
+    def format_args(node, level: int) -> tuple[str, bool]:
         if not isinstance(node, Node):
             return "", True
         allsimple = True
-        attrs = []
+        attrs: list[str] = []
         if CODON:
             node_attrs = cast(Node, node).attributes
             for key, opt_val in node_attrs.items():
@@ -2758,7 +2760,7 @@ def dump(
             return f"attrs=({fs[0]})", fs[1]
         return "", True
 
-    def _format_node(node, level=0) -> tuple[str, bool]:
+    def _format_node(node, level: int = 0) -> tuple[str, bool]:
         if indent:
             level += 1
 
@@ -2787,7 +2789,7 @@ def dump(
                 node = cast(SuiteStmt, node)
                 if not node.items:
                     return "", True
-                args = []
+                args: list[str] = []
                 allsimple = True
                 for i in node.items:
                     value, simple = _format(i, level)
@@ -2799,7 +2801,7 @@ def dump(
                     allsimple = allsimple and fs[1]
                 fs = format_items(args, allsimple, level=level)
                 return f"{'*' if node.done else ''}[{fs[0]}]", fs[1]
-            args = []
+            args2: list[str] = []
             allsimple = True
             for name, value in Codon.any_members(node):  # type: ignore
                 if (
@@ -2818,14 +2820,14 @@ def dump(
                     value, simple = _format(value, level)
                     allsimple = allsimple and simple
                     if annotate_fields and value:
-                        args.append(f"{name}={value}")
+                        args2.append(f"{name}={value}")
                     elif value:
-                        args.append(value)
+                        args2.append(value)
             if include_attributes:
                 value, simple = format_args(node, level)
                 allsimple = allsimple and simple
-                args.append(value)
-            args = [arg for arg in args if arg]
+                args2.append(value)
+            args2 = [arg for arg in args2 if arg]
 
             name, braces = class_name(node).split(".")[-1], "()"
             if isinstance(node, SuiteStmt):
@@ -2836,9 +2838,9 @@ def dump(
                 isinstance(node, Stmt) and cast(Stmt, node).done
             ):
                 name += "*"
-            if isinstance(node, StringExpr.FormatSpec) and not args:
+            if isinstance(node, StringExpr.FormatSpec) and not args2:
                 return "", True
-            fs = format_items(args, allsimple, level=level)
+            fs = format_items(args2, allsimple, level=level)
             return f"{name}{braces[0]}{fs[0]}{braces[1]}", fs[1]
         if isinstance(node, Enum):
             return f"{node.name}", True
