@@ -447,14 +447,9 @@ public:
     return t;
   }
 
-  /// Monotonic counter incremented whenever a realization or return-type inference
-  /// makes progress; guards memoized deferred realizations against redundant retries.
-  uint64_t tcProgressEpoch = 0;
-  struct DeferredRealization {
-    uint64_t epoch = 0;
-    std::set<types::TypePtr> dependencies;
-  };
-  std::unordered_map<std::string, DeferredRealization> deferredRealizations;
+  /// Memoized deferred function realizations mapped to their active
+  /// recursive dependencies; invalidated when a dependent base is resolved.
+  std::unordered_map<std::string, std::set<types::TypePtr>> deferredRealizations;
 
   std::unordered_map<std::string, double> _timings;
   struct CTimer {
