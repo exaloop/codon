@@ -456,6 +456,7 @@ set(CODON_HPPFILES
   codon/cir/transform/numpy/indexing.h
   codon/cir/var.h
   codon/util/common.h
+  codon/util/compile_profile.h
   codon/util/serialize.h
   codon/util/tser.h)
 set(CODON_CPPFILES
@@ -568,7 +569,8 @@ set(CODON_CPPFILES
   codon/cir/transform/numpy/indexing.cpp
   codon/cir/transform/numpy/literal.cpp
   codon/cir/transform/numpy/numpy.cpp
-  codon/util/common.cpp)
+  codon/util/common.cpp
+  codon/util/compile_profile.cpp)
 add_library(codonc SHARED ${CODON_HPPFILES})
 if(WIN32)
   set_target_properties(codonc PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)

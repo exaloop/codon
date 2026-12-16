@@ -313,6 +313,7 @@ public:
 
   friend struct Cache;
   friend struct TypeContext;
+  friend class TranslateVisitor;
   friend class types::CallableTrait;
   friend class types::UnionType;
 

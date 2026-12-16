@@ -15,6 +15,7 @@
 #include "codon/parser/visitors/scoping/scoping.h"
 #include "codon/parser/visitors/translate/translate.h"
 #include "codon/parser/visitors/typecheck/typecheck.h"
+#include "codon/util/compile_profile.h"
 
 using namespace codon::error;
 
@@ -214,9 +215,6 @@ types::Type *TypecheckVisitor::realize(types::Type *typ) {
     if (auto f = typ->getFunc()) {
       // Cache::CTimer t(ctx->cache, f->realizedName());
       if (auto ret = realizeFunc(f)) {
-        // Realize Function[..] type as well
-        auto t = std::make_shared<ClassType>(ret->getClass());
-        realizeType(t.get());
         // Needed for return type unification
         unify(f->getRetType(), extractClassGeneric(ret, 1));
         return ret;
@@ -307,6 +305,7 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   auto fields = getClassFields(realized);
   if (!cls->ast)
     return nullptr; // not yet done!
+  codon::CompileProfiler::TCTypeScope profileScope(rn, type->name);
   const bool deduce = cls->ast->hasAttribute(Attr::ClassDeduce);
   if (deduce && !cls->ast->isDone())
     return nullptr; // The constructor may call methods declared later in the class.
@@ -446,6 +445,8 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
 
   llvm::TimeTraceScope trace("Codon Realize Function",
                              [&] { return type->getFuncName(); });
+  codon::CompileProfiler::TCFuncScope profileScope(type->realizedName(),
+                                                   type->getFuncName());
   auto oldCtx = this->ctx;
   this->ctx = imp->ctx;
   ctx->prepareCheckpoint();
@@ -690,7 +691,7 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
   this->ctx = oldCtx;
 
   LOG_REALIZE("[func] {}", r->getType()->debugString(2));
-
+  profileScope.markSucceeded();
   return r->getType();
 }
 
@@ -700,7 +701,12 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   auto realizedName = t->ClassType::realizedName();
   auto cls = ctx->cache->getClass(t);
   if (!in(cls->realizations, realizedName)) {
-    t = realize(t->getClass())->getClass();
+    if (t->getFunc()) {
+      auto fnCls = std::make_shared<ClassType>(t->getClass());
+      t = realizeType(fnCls.get())->getClass();
+    } else {
+      t = realize(t->getClass())->getClass();
+    }
     realizedName = t->ClassType::realizedName();
     cls = ctx->cache->getClass(t);
   }
@@ -715,6 +721,8 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
     auto ttc = tt->getClass();
     auto rn = ttc->ClassType::realizedName();
     auto ttcls = ctx->cache->getClass(ttc);
+    if (!in(ttcls->realizations, rn) && ttc->name == StdlibTypes::Function)
+      return makeIRType(ttc);
     seqassert(ttc && in(ttcls->realizations, rn), "{} not realized", *tt);
     auto l = ttcls->realizations[rn]->ir;
     seqassert(l, "no LLVM type for {}", *tt);

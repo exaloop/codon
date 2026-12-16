@@ -86,6 +86,9 @@ struct Options {
   /// log flags (https://docs.exaloop.io/start/usage/#logging)
   std::string log;
 
+  /// output JSON path for per-stage / per-realization compilation profiling
+  std::string compileProfile;
+
   /// target architecture (e.g. x86_64, aarch64, etc.)
   std::string march;
 

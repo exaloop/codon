@@ -17,6 +17,7 @@
 #include "codon/parser/common.h"
 #include "codon/parser/visitors/translate/translate_ctx.h"
 #include "codon/parser/visitors/typecheck/typecheck.h"
+#include "codon/util/compile_profile.h"
 
 using codon::ir::cast;
 using codon::ir::transform::parallel::OMPSched;
@@ -746,6 +747,11 @@ codon::ir::Type *TranslateVisitor::getType(types::Type *t) const {
   seqassert(t && t->getClass(), "not a class: {}", t ? t->debugString(2) : "-");
   std::string name = t->getClass()->ClassType::realizedName();
   auto i = ctx->find(name);
+  if (!i && t->getClass()->name == StdlibTypes::Function) {
+    auto *irType = TypecheckVisitor(ctx->cache->typeCtx).makeIRType(t->getClass());
+    ctx->add(TranslateItem::Type, name, irType);
+    return irType;
+  }
   seqassert(i, "type {} not realized: {}", t->debugString(2), name);
   seqassert(i->getType(), "type {} not IR-realized: {}", t->debugString(2), name);
   return i->getType();
@@ -762,10 +768,19 @@ void TranslateVisitor::transformFunctionRealizations(const std::string &name,
     real.second->ir->setSrcInfo(getSrcInfo());
     const auto &ast = real.second->ast;
     seqassert(ast, "AST not set for {}", real.first);
+    bool prof = codon::CompileProfiler::get().enabled();
+    auto trStart = prof ? codon::CompileProfiler::Clock::now()
+                        : codon::CompileProfiler::Clock::time_point{};
     if (!isLLVM)
       transformFunction(real.second->type.get(), ast, real.second->ir);
     else
       transformLLVMFunction(real.second->type.get(), ast, real.second->ir);
+    if (prof) {
+      double ms = std::chrono::duration<double, std::milli>(
+                      codon::CompileProfiler::Clock::now() - trStart)
+                      .count();
+      codon::CompileProfiler::get().recordTranslateFunc(real.first, name, ms);
+    }
   }
 }
 
