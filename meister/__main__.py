@@ -1,4 +1,5 @@
 import sys
+import time
 from pathlib import Path
 from typing import cast
 
@@ -17,11 +18,24 @@ def main_codon(argv):
         from . import ast, cache, parser
 
         try:
-            node = parser.parse(file=argv[1])
+            file = argv[1]
+            t = time.time()
+            node = parser.parse(file=file)
             assert isinstance(node, ast.Stmt)
             cache = cache.Cache(root)
             cache.scope(cast(ast.Stmt, node))
+
+            from .passes import typecheck
+
+            typecheck.typecheck_program(
+                cache,
+                cast(ast.Stmt, node),
+                early_defines=cache.options.get_early_defines(),
+                file=file,
+            )
+            parser.TIMES["T"] = time.time() - t - parser.TIMES["P"] - parser.TIMES["S"]
             print(ast.dump(node, indent=2, include_attributes=True))
+            print(parser.TIMES)
         except parser.pegen.CodonSyntaxError as error:
             print(f"{error.location}: {error.message}")
         except ast.NodeError as error:
@@ -233,7 +247,9 @@ def main(argv):
 #         pass
 
 if __name__ == "__main__":
-    if CODON:
-        main_codon(sys.argv[1:])
-    else:
-        raise SystemExit(main(sys.argv[1:]))
+    if not CODON:
+        sys.setrecursionlimit(max(sys.getrecursionlimit(), 200 * 100))
+    main_codon(sys.argv[1:])
+    # if CODON or True:
+    # else:
+    #     raise SystemExit(main(sys.argv[1:]))

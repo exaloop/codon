@@ -1,13 +1,12 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from ...ast.types import Stdlib
 from ... import ast, cache
-from ...bridge import List
+from ...ast.types import Stdlib
+from ...bridge import Codon, List
 from ...error import TypecheckError
 from . import classes, infer, utils
 from .ctx import TypeContext
@@ -38,48 +37,59 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
             if node.is_c_var():
                 # C variable imports
                 assert node.ret
-                return transform_c_var_import(self, value, node.ret, node.as_)
+                return transform_c_var_import(self, value, Codon.unwrap(node.ret), node.as_)
             else:
                 # C function imports
                 return transform_c_import(self, value, node.args, node.ret, node.as_)
-        case ast.ImportStmt(from_expr=ast.IdExpr(value="C"), what=ast.DotExpr() as what):
+        case ast.ImportStmt(from_expr=ast.IdExpr(value="C"), what=what) if (
+            what is not None and isinstance(Codon.unwrap(what), ast.DotExpr)
+        ):
             # dylib C imports
+            what_dot = cast(ast.DotExpr, Codon.unwrap(what))
             return transform_cdll_import(
-                self, what.expr, what.member, node.args, node.ret, node.as_, not node.is_c_var()
+                self,
+                what_dot.expr,
+                what_dot.member,
+                node.args,
+                node.ret,
+                node.as_,
+                not node.is_c_var(),
             )
-        case ast.ImportStmt(from_expr=ast.IdExpr(value="python"), what=ast.Expr() as what):
-            return transform_python_import(self, what, node.args, node.ret, node.as_)
+        case ast.ImportStmt(from_expr=ast.IdExpr(value="python"), what=what) if what is not None:
+            return transform_python_import(self, Codon.unwrap(what), node.args, node.ret, node.as_)
         case _:
             pass
 
-    def code(node: ast.Expr):
-        match node:
+    def code(expr: ast.Expr) -> str:
+        match expr:
             case ast.IdExpr(value=value):
                 return value
-            case ast.DotExpr(expr=expr, member=member):
-                return f"{code(expr)}.{member}"
+            case ast.DotExpr(expr=inner, member=member):
+                return f"{code(inner)}.{member}"
             case _:
-                raise TypecheckError(node, f"unexpected import expression {node}")
+                raise TypecheckError(expr, f"unexpected import expression {expr}")
 
     # Fetch the import
     components = get_import_path(node.from_expr, node.dots)
     path = "/".join(components)
     relative = node.dots > 0
     bare_relative_from = relative and not node.from_expr
-    import_file = self.ctx.cache.get_import_file(path, self.ctx.filename)
-    if not import_file:
+    import_file_opt = self.ctx.cache.get_import_file(path, self.ctx.filename)
+    if import_file_opt is None:
         if bare_relative_from:
-            return self.visit_stmt(
-                ast.ImportStmt(node.what, as_=node.as_ or node.what.value, dots=node.dots)
-            )
+            assert node.what is not None
+            what_u = Codon.unwrap(node.what)
+            what_as = node.as_ or cast(ast.IdExpr, what_u).value
+            return self.visit_stmt(ast.ImportStmt(what_u, as_=what_as, dots=node.dots))
         if (
-            not self.ctx.type_only_imports and node.dots == 0
+            not self.ctx.type_only_imports
+            and node.dots == 0
             and (self.ctx.auto_python or self.ctx.cache.options.autopy)
         ):
             assert node.from_expr
-            python_name = code(node.from_expr)
+            python_name = code(Codon.unwrap(node.from_expr))
             if node.what:
-                python_name += "." + code(node.what)
+                python_name += "." + code(Codon.unwrap(node.what))
             utils.warning(f"importing '{python_name}' from Python", node.info)
             name_expr = self.ctx.cache.parse_expr(python_name)
             assert isinstance(name_expr, ast.Expr)
@@ -102,16 +112,19 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
         if (
             display_name
             and all(c == "." for c in display_name)
-            and isinstance(node.what, ast.IdExpr)
+            and node.what is not None
+            and isinstance(Codon.unwrap(node.what), ast.IdExpr)
         ):
-            display_name = node.what.value
+            display_name = cast(ast.IdExpr, Codon.unwrap(node.what)).value
         raise TypecheckError(node, f"no module named '{display_name}'")
 
+    import_file = Codon.unwrap(import_file_opt)
     # If the file has not been seen before, load it into cache
     handled = True
-    result = None
+    result: ast.Stmt | None = None
     if import_file.path not in self.ctx.cache.imports:
-        if not (result := transform_new_import(self, import_file)):
+        result = transform_new_import(self, import_file)
+        if not result:
             # we need an import
             handled = False
     imported = utils.get_import_module(self.ctx, import_file.path)
@@ -133,62 +146,71 @@ def typecheck_import(self: TypeVisitor, node: ast.ImportStmt) -> ast.Stmt:
         )
 
     # Import requested identifiers from the import's scope to the current scope
-    match node.what:
-        case ast.IdExpr(value="*"):  # from foo import *
-            assert not node.as_
-            # Just copy all symbols from import's context here.
-            for name, value in imported.ctx:
-                if not name.startswith("_") or (
-                    self.ctx.is_stdlib_loading
-                    and (import_file.module == "internal.core" or name.startswith("__"))
-                ):
-                    # Bootstrap needs core's private helpers.
-                    imported_item = value[0]
-                    if imported_item.is_conditional() and "." not in name:
-                        if replacement := imported.ctx.get(name):
-                            imported_item = replacement
-                    # Imports should ignore noShadow property
-                    self.ctx.add(name, imported_item)
-        case _ if not node.what:  # import foo
-            name = path if not node.as_ else node.as_
-            imported_item = self.ctx[import_var]
-            self.ctx.add(name, imported_item)
-        case _:  # from foo import bar
-            assert isinstance(node.what, ast.IdExpr), "not a valid import what expression"
-            # Make sure that we are importing an existing global symbol
-            found = (
-                imported.ctx.get(node.what.value)
-                if relative
-                else imported.ctx.find_at(node.what.value)
-            )
-            if (
-                not found
-                and relative
-                and Path(import_file.path).name in ("__init__.codon", "__init__.py")
-                and self.ctx.cache.get_import_file(
-                    (path + "/" if path else "") + node.what.value, self.ctx.filename
-                )
+    # TODO: use match statement as before!
+    if node.what is None:  # import foo
+        name = path if not node.as_ else node.as_
+        imported_item = self.ctx[import_var]
+        self.ctx.add(name, imported_item)
+    elif (
+        isinstance(Codon.unwrap(node.what), ast.IdExpr)
+        and cast(ast.IdExpr, Codon.unwrap(node.what)).value == "*"
+    ):  # from foo import *
+        assert not node.as_
+        # Just copy all symbols from import's context here.
+        for name, value in imported.ctx:
+            if not name.startswith("_") or (
+                self.ctx.is_stdlib_loading
+                and (import_file.module == "internal.core" or name.startswith("__"))
             ):
-                # If the package does not export the name, import its submodule instead.
-                submodule = ast.DotExpr(node.from_expr, node.what.value) if node.from_expr else node.what
-                relative_import = ast.ImportStmt(
-                    submodule, as_=node.as_ or node.what.value, dots=node.dots
-                )
-                return self.visit_stmt(ast.SuiteStmt(result, relative_import))
-            if not found and relative and not bare_relative_from:
-                found = imported.ctx.find_at(node.what.value)
-            if not found:
-                raise TypecheckError(
-                    node.what,
-                    f"cannot import name '{node.what.value}' from '{import_file.module}'",
-                )
-            if found.is_conditional():
-                if replacement := imported.ctx.get(node.what.value):
-                    found = replacement
-            # Imports should ignore noShadow property
-            self.ctx.add(node.what.value if not node.as_ else node.as_, found)
-    result = self.visit_stmt(ast.SuiteStmt() if not result else result)  # erase the statement
-    return result
+                # Bootstrap needs core's private helpers.
+                imported_item = value[0]
+                if imported_item.is_conditional() and "." not in name:
+                    if replacement := imported.ctx.get(name):
+                        imported_item = Codon.unwrap(replacement)
+                # Imports should ignore noShadow property
+                self.ctx.add(name, imported_item)
+    else:  # from foo import bar
+        what_u = Codon.unwrap(node.what)
+        assert isinstance(what_u, ast.IdExpr), "not a valid import what expression"
+        what_id = cast(ast.IdExpr, what_u)
+        # Make sure that we are importing an existing global symbol
+        found = imported.ctx.get(what_id.value) if relative else imported.ctx.find_at(what_id.value)
+        if (
+            not found
+            and relative
+            and Path(import_file.path).name in ("__init__.codon", "__init__.py")
+            and self.ctx.cache.get_import_file(
+                (path + "/" if path else "") + what_id.value, self.ctx.filename
+            )
+        ):
+            # If the package does not export the name, import its submodule instead.
+            submodule: ast.Expr = (
+                cast(ast.Expr, ast.DotExpr(Codon.unwrap(node.from_expr), what_id.value))
+                if node.from_expr
+                else cast(ast.Expr, what_id)
+            )
+            relative_import = ast.ImportStmt(
+                submodule, as_=node.as_ or what_id.value, dots=node.dots
+            )
+            return self.visit_stmt(
+                ast.SuiteStmt(relative_import)
+                if result is None
+                else ast.SuiteStmt(Codon.unwrap(result), relative_import)
+            )
+        if not found and relative and not bare_relative_from:
+            found = imported.ctx.find_at(what_id.value)
+        if not found:
+            raise TypecheckError(
+                what_id,
+                f"cannot import name '{what_id.value}' from '{import_file.module}'",
+            )
+        found_u = Codon.unwrap(found)
+        if found_u.is_conditional():
+            if replacement := imported.ctx.get(what_id.value):
+                found_u = Codon.unwrap(replacement)
+        # Imports should ignore noShadow property
+        self.ctx.add(what_id.value if not node.as_ else node.as_, found_u)
+    return self.visit_stmt(ast.SuiteStmt() if result is None else Codon.unwrap(result))
 
 
 def get_import_path(from_expr: ast.Expr | None, dots: int = 0) -> List[str]:
@@ -198,14 +220,15 @@ def get_import_path(from_expr: ast.Expr | None, dots: int = 0) -> List[str]:
     """
 
     # Path components
-    components = []
-    current = from_expr
-    if current:
+    components: List[str] = []
+    if from_expr is not None:
+        current: ast.Expr = Codon.unwrap(from_expr)
         while isinstance(current, ast.DotExpr):
-            components.append(current.member)
-            current = current.expr
+            dot_c = cast(ast.DotExpr, current)
+            components.append(dot_c.member)
+            current = dot_c.expr
         assert isinstance(current, ast.IdExpr), "invalid import statement"
-        components.append(current.value)
+        components.append(cast(ast.IdExpr, current).value)
     # Handle dots (i.e., `..` in `from ..m import x`)
     for _ in range(1, dots):
         components.append("..")
@@ -231,26 +254,25 @@ def transform_c_import(
     No return type implies void return type. *args is treated as C VAR_ARGS.
     """
 
-    fn_args = []
+    fn_args: List[ast.Param] = []
     has_var_args = False
     for idx, arg in enumerate(args):
         assert not arg.name, "unexpected argument name"
         assert not arg.default, "unexpected default argument"
         assert arg.type, "missing type"
-        if isinstance(arg.type, ast.EllipsisExpr) and idx + 1 == len(args):
+        arg_t = Codon.unwrap(arg.type)
+        if isinstance(arg_t, ast.EllipsisExpr) and idx + 1 == len(args):
             # C VAR_ARGS support
             has_var_args = True
             fn_args.append(ast.Param("*args"))
         else:
-            cloned_type = arg.type.clone()
+            cloned_type = arg_t.clone()
             fn_args.append(ast.Param(f"a{idx}", type=cloned_type))
     # avoid canonicalName == name
     self.ctx.generate_canonical_name(name)
-    if not ret:
-        ret_type = ast.IdExpr(ast.types.Stdlib.NoneType)
-    else:
-        ret_clone = ret.clone()
-        ret_type = ret_clone
+    ret_type: ast.Expr = (
+        ast.IdExpr(ast.types.Stdlib.NoneType) if ret is None else Codon.unwrap(ret).clone()
+    )
     function = ast.FunctionStmt(name, ret=ret_type, items=fn_args)
     function.set(ast.Attr.C)
     if has_var_args:
@@ -308,27 +330,31 @@ def transform_cdll_import(
     The callable adapter preserves the platform C ABI for the loaded pointer.
     No return type implies void return type.
     """
+    type_expr: ast.Expr
     if is_function:
         arg_types = ast.ListExpr()
-        if not ret:
-            return_type = ast.IdExpr(ast.types.Stdlib.NoneType)
-        else:
-            return_type = ret.clone()
+        return_type: ast.Expr = (
+            ast.IdExpr(ast.types.Stdlib.NoneType) if ret is None else Codon.unwrap(ret).clone()
+        )
         for arg in args:
             assert not arg.name, "unexpected argument name"
             assert not arg.default, "unexpected default argument"
             assert arg.type, "missing type"
-            arg_types.items.append(arg.type.clone())
+            arg_types.items.append(Codon.unwrap(arg.type).clone())
         type_expr = ast.IndexExpr(
             ast.IdExpr(ast.types.Stdlib.Function),
-            index=ast.TupleExpr([arg_types, return_type]),
+            index=ast.TupleExpr([cast(ast.Expr, arg_types), return_type]),
         )
     else:
         assert ret
-        type_expr = ret.clone()
+        type_expr = Codon.unwrap(ret).clone()
     call = ast.CallExpr(
         ast.IdExpr("_dlsym_c" if is_function else "_dlsym"),
-        items=[dylib.clone(), ast.StringExpr(name), ast.CallExpr.Arg(type_expr, name="Fn")],
+        items=[
+            ast.CallExpr.Arg(dylib.clone()),
+            ast.CallExpr.Arg(ast.StringExpr(name)),
+            ast.CallExpr.Arg(type_expr, name="Fn"),
+        ],
     )
     assignment = ast.AssignStmt(ast.IdExpr(alt_name or name), rhs=call)
     return self.visit_stmt(assignment)
@@ -382,13 +408,17 @@ def transform_python_import(
     local_fn = ast.AssignStmt(ast.IdExpr("f"), rhs=getattr_call)
 
     # Arguments: f(a1, ...)
-    fn_params, call_args = [], []
+    fn_params: List[ast.Param] = []
+    call_args: List[ast.Expr] = []
     for idx, arg in enumerate(args):
-        fn_params.append(ast.Param(f"a{idx}", type=arg.type.clone() if arg.type else None))
+        fn_params.append(
+            ast.Param(f"a{idx}", type=Codon.unwrap(arg.type).clone() if arg.type else None)
+        )
         call_args.append(ast.IdExpr(f"a{idx}"))
     # `return ret.__from_py__(f(a1, ...))`
-    if ret and not isinstance(ret, ast.NoneExpr):
-        return_type = ret.clone()
+    return_type: ast.Expr
+    if ret is not None and not isinstance(Codon.unwrap(ret), ast.NoneExpr):
+        return_type = Codon.unwrap(ret).clone()
     else:
         return_type = ast.IdExpr(ast.types.Stdlib.NoneType)
     python_call = ast.CallExpr(ast.IdExpr("f"), items=call_args)
@@ -434,15 +464,19 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
         file.path, cache.Import(file.module, file.path, ctx)
     )
     current_module = self.ctx.cache.imports.get(self.ctx.module.path)
-    parent_loaded = True if not current_module else current_module.loaded_at_toplevel
-    imported.loaded_at_toplevel = not self.ctx.type_only_imports and parent_loaded and (
-        self.ctx.is_stdlib_loading or (self.ctx.is_global and self.ctx.block_level == 0)
+    parent_loaded = (
+        True if current_module is None else Codon.unwrap(current_module).loaded_at_toplevel
+    )
+    imported.loaded_at_toplevel = (
+        not self.ctx.type_only_imports
+        and parent_loaded
+        and (self.ctx.is_stdlib_loading or (self.ctx.is_global and self.ctx.block_level == 0))
     )
     var = utils.get_temporary_var(self.ctx, f"import_{module_id}")
     imported.import_var = var
 
     # __name__ = [import name]
-    initial = None
+    initial: ast.Stmt | None = None
     if file.module != "internal.core":
         # str is not defined when loading internal.core; __name__ is not needed anyway
         initial = ast.SuiteStmt(
@@ -453,7 +487,11 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
         try:
             import_ctr = ast.CallExpr(
                 ast.IdExpr(Stdlib.Import + ".__new__"),
-                items=[ast.BoolExpr(False), ast.StringExpr(file.path), ast.StringExpr(file.module)],
+                items=[
+                    cast(ast.Expr, ast.BoolExpr(False)),
+                    cast(ast.Expr, ast.StringExpr(file.path)),
+                    cast(ast.Expr, ast.StringExpr(file.module)),
+                ],
             )
             import_assignment = ast.AssignStmt(
                 ast.IdExpr(var), rhs=import_ctr, type_expr=ast.IdExpr(Stdlib.Import)
@@ -473,7 +511,9 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
 
     parsed = self.ctx.cache.parse(file=file.path)
     assert isinstance(parsed, ast.Stmt)
-    suite = ast.SuiteStmt(initial, parsed)
+    suite = (
+        ast.SuiteStmt(parsed) if initial is None else ast.SuiteStmt(Codon.unwrap(initial), parsed)
+    )
     self.ctx.cache.scope(suite, ctx.global_shadows, dominate_all=not ctx.is_stdlib_loading)
     if file.module != "internal.core":
         classes.preregister_classes(ctx, suite)
@@ -504,6 +544,7 @@ def transform_new_import(self: TypeVisitor, file: cache.Import.File) -> ast.Stmt
     fn = ast.FunctionStmt(fn_name, ret=ast.IdExpr(ast.types.Stdlib.NoneType), suite=stmts)
     transformed = ctx.cache.typecheck(fn, ctx)
     infer.realize(ctx, ctx[fn_name].type)
-    self.ctx.preamble.add(transformed)
+    if transformed is not None:
+        self.ctx.preamble.add(Codon.unwrap(transformed))
 
     return None

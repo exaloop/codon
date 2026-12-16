@@ -1,11 +1,11 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from ...ast.types import Stdlib
 from ... import ast
+from ...ast.types import Stdlib
+from ...bridge import Codon, List
 from ...error import TypecheckError
 from . import infer, utils
 
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from . import TypeVisitor
 
 
-def typecheck_none(self: TypeVisitor, node: ast.NoneExpr):
+def typecheck_none(self: TypeVisitor, node: ast.NoneExpr) -> ast.Expr:
     """
     Set type to `Optional[?]`
     """
@@ -35,7 +35,7 @@ def typecheck_none(self: TypeVisitor, node: ast.NoneExpr):
     return node
 
 
-def typecheck_bool(self: TypeVisitor, node: ast.BoolExpr):
+def typecheck_bool(self: TypeVisitor, node: ast.BoolExpr) -> ast.Expr:
     """Set type to `bool`"""
     assert node.type
 
@@ -44,7 +44,7 @@ def typecheck_bool(self: TypeVisitor, node: ast.BoolExpr):
     return node
 
 
-def typecheck_int(self: TypeVisitor, node: ast.IntExpr):
+def typecheck_int(self: TypeVisitor, node: ast.IntExpr) -> ast.Expr:
     """
     Parse various integer representations depending on the integer suffix.
         @example
@@ -57,6 +57,7 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr):
     assert node.type
 
     value, suffix = node.get_raw_data()
+    holder: ast.Expr
     if not node.has_value:
         holder = ast.StringExpr(value)
         if not suffix:
@@ -64,14 +65,14 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr):
     else:
         holder = ast.IntExpr(node.get_value())
 
-    width = None
+    width: int | None = None
     # Handle fixed-width integers: suffixValue is a pointer to NN if the suffix
     # is `uNNN` or `iNNN`.
     if len(suffix) > 1 and suffix[0] in ("u", "i") and suffix[1:].isdigit():
         try:
-            width = int(suffix[1:])
-            if width > 10000:
-                width = None
+            w = int(suffix[1:])
+            if w <= 10000:
+                width = w
         except ValueError:
             pass
 
@@ -82,18 +83,17 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr):
         return node
     elif suffix == "u":
         # Unsigned integer: call `UInt[64](value)`
-        width = 64
         call = ast.CallExpr(
-            ast.IndexExpr(ast.IdExpr(ast.types.Stdlib.UInt), ast.IntExpr(width)),
+            ast.IndexExpr(ast.IdExpr(ast.types.Stdlib.UInt), ast.IntExpr(64)),
             items=[holder],
         )
         return self.visit_expr(call)
-    elif width:
+    elif width is not None:
         # Fixed-width numbers (with `uNNN` and `iNNN` suffixes):
         # call `UInt[NNN](value)` or `Int[NNN](value)`
         type_name = ast.types.Stdlib.UInt if suffix[0] == "u" else ast.types.Stdlib.Int
         call = ast.CallExpr(
-            ast.IndexExpr(ast.IdExpr(type_name), ast.IntExpr(width)),
+            ast.IndexExpr(ast.IdExpr(type_name), ast.IntExpr(Codon.unwrap(width))),
             items=[holder],
         )
         return self.visit_expr(call)
@@ -105,7 +105,7 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr):
         return self.visit_expr(call)
 
 
-def typecheck_float(self: TypeVisitor, node: ast.FloatExpr):
+def typecheck_float(self: TypeVisitor, node: ast.FloatExpr) -> ast.Expr:
     """
     Parse various float representations depending on the suffix.
         @example
@@ -116,10 +116,11 @@ def typecheck_float(self: TypeVisitor, node: ast.FloatExpr):
     assert node.type
 
     value, suffix = node.get_raw_data()
-    if not node.has_value:
-        holder = ast.StringExpr(value)
-    else:
-        holder = ast.FloatExpr(node.get_value())
+    holder: ast.Expr = (
+        cast(ast.Expr, ast.StringExpr(value))
+        if not node.has_value
+        else cast(ast.Expr, ast.FloatExpr(node.get_value()))
+    )
     if not suffix and node.has_value:
         # A normal float (double)
         node.type |= utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Float)
@@ -135,7 +136,7 @@ def typecheck_float(self: TypeVisitor, node: ast.FloatExpr):
         return self.visit_expr(call)
 
 
-def typecheck_str(self: TypeVisitor, node: ast.StringExpr):
+def typecheck_str(self: TypeVisitor, node: ast.StringExpr) -> ast.Expr:
     """
     Set type to `str`. Concatinate strings in list and apply appropriate transformations
     (e.g., `str` wrap).
@@ -144,16 +145,17 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr):
 
     if node.is_simple:
         node.type |= (
-            utils.get_stdlib_type(self.ctx, Stdlib.Bytes)
+            cast(ast.types.Type, utils.get_stdlib_type(self.ctx, Stdlib.Bytes))
             if node.strings[0].prefix == "b"
-            else utils.instantiate_static(self.ctx, node.get_value())
+            else cast(ast.types.Type, utils.instantiate_static(self.ctx, node.get_value()))
         )
         node.done = True
         return node
 
-    items = []
+    items: List[ast.Expr] = []
     for part in node.strings:
-        if expr := part.expr:
+        if part.expr is not None:
+            expr: ast.Expr = Codon.unwrap(part.expr)
             format = "{"
             if part.format.conversion:
                 format += "!" + part.format.conversion
@@ -165,7 +167,7 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr):
             if part.value:
                 expr = ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(ast.types.Stdlib.String), "cat"),
-                    [ast.StringExpr(part.value), expr],
+                    [cast(ast.Expr, ast.StringExpr(part.value)), expr],
                 )
             part.expr = expr
             items.append(expr)
@@ -177,7 +179,10 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr):
             items.append(
                 ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(ast.types.Stdlib.String), f"__prefix_{part.prefix}__"),
-                    [ast.StringExpr(part.value), ast.IntExpr(len(part.value))],
+                    [
+                        cast(ast.Expr, ast.StringExpr(part.value)),
+                        cast(ast.Expr, ast.IntExpr(len(part.value))),
+                    ],
                 )
             )
         else:

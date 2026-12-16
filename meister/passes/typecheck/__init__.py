@@ -1,10 +1,11 @@
 """Converted Codon parser package."""
 
-from ...ast.types import Stdlib
-from ... import ast
-from typing import cast
 from dataclasses import dataclass
-from ...bridge import Dict, List
+from typing import cast
+
+from ... import ast
+from ...ast.types import Stdlib
+from ...bridge import CODON, Dict, List
 from ...cache import Cache
 from ...error import TypecheckError
 
@@ -30,7 +31,7 @@ from . import (
 
 
 @dataclass(init=False)
-class TypeVisitor(ast.NodeVisitor):
+class TypeVisitor:
     """
     Visitor that infers expression types and performs type-guided transformations.
     """
@@ -39,6 +40,13 @@ class TypeVisitor(ast.NodeVisitor):
 
     def __init__(self, ctx: TypeContext):
         self.ctx = ctx
+
+    def visit(self, node: ast.Node) -> ast.Node:
+        return node.accept(self)
+
+    def generic_visit(self, node: ast.Node) -> ast.Node:
+        assert False, f"unexpected node {node}"
+        return node
 
     def visit_stmt(self, node: ast.Stmt) -> ast.Stmt:
         if node is None or node.done:
@@ -60,7 +68,7 @@ class TypeVisitor(ast.NodeVisitor):
         if prepended:
             prepended.append(transformed)
             transformed = ast.SuiteStmt(
-                *prepended, done=all(s.done for s in prepended), info=transformed.info
+                prepended, done=all(s.done for s in prepended), info=transformed.info
             )
         if transformed.done:
             self.ctx.changed_nodes += 1
@@ -81,7 +89,7 @@ class TypeVisitor(ast.NodeVisitor):
             # In annotations, the builtin type describes arbitrary class values
             if (
                 isinstance(node, ast.IdExpr)
-                and (builtin := self.ctx.find_at(node.value, self.ctx.time))
+                and (builtin := self.ctx.find_at(cast(ast.IdExpr, node).value, self.ctx.time))
                 and builtin.canonical == ast.types.Stdlib.Type
             ):
                 return ast.IdExpr(
@@ -92,7 +100,7 @@ class TypeVisitor(ast.NodeVisitor):
                     done=True,
                     info=node.info,
                 )
-            if isinstance(node, ast.NoneExpr):
+            if isinstance(node, ast.NoneExpr) and True:  # TODO: remove true
                 node = ast.IdExpr(ast.types.Stdlib.NoneType, info=node.info)
             with (
                 self.ctx.substitute("simple_types", simple_types),
@@ -113,7 +121,7 @@ class TypeVisitor(ast.NodeVisitor):
                 node.type = utils.instantiate_unbound(self.ctx, node.info)
             if not node.done:
                 self.ctx.node_stack.append(node)
-                transformed = self.visit(node)
+                transformed = cast(ast.Expr, self.visit(node))
                 assert isinstance(transformed, ast.Expr)
                 self.ctx.node_stack.pop()
                 if transformed is not node:
@@ -330,7 +338,8 @@ def typecheck_program(
     from ...cache import MAIN_IMPORT, MODULE_MAIN, STDLIB_IMPORT, Import
     from . import infer, special, utils
 
-    assert cache.module is not None, "cache's module is not set"
+    if not CODON:
+        assert cache.module is not None, "cache's module is not set"
 
     # An isolated test worker may resume from the stdlib-loading cut point.
     preamble = ast.SuiteStmt() if _preamble is None else _preamble
@@ -349,6 +358,7 @@ def typecheck_program(
     stmts: List[ast.Stmt] = []
     # Load compile-time defines (e.g., codon run -DFOO=1 ...)
     for name, value in (defines or {}).items():
+        defined_value: ast.Expr
         if value.startswith("str:"):
             defined_value = ast.StringExpr(value[4:])
             literal_name = Stdlib.LiteralStr
@@ -369,7 +379,7 @@ def typecheck_program(
     stmts.append(ast.AssignStmt(ast.IdExpr("__name__"), rhs=ast.StringExpr(MODULE_MAIN)))
     stmts.append(ast.AssignStmt(ast.IdExpr("__file__"), rhs=ast.StringExpr(file)))
     stmts.append(node)
-    suite = ast.SuiteStmt(*stmts)
+    suite = ast.SuiteStmt(stmts)
 
     cache.scope(suite, type_ctx.global_shadows)
     with type_ctx.substitute("preamble", preamble):
@@ -428,19 +438,20 @@ def load_std_library(
 
     # 2. Load early compile-time defines (for standard library)
     for name, value in early_defines.items():
+        val_expr: ast.Expr
         if value.startswith("str:"):
-            value = ast.StringExpr(value[4:])
+            val_expr = ast.StringExpr(value[4:])
             type_name = Stdlib.LiteralStr
         elif value.startswith("bool:"):
-            value = ast.BoolExpr(value == "bool:True")
+            val_expr = ast.BoolExpr(value == "bool:True")
             type_name = Stdlib.LiteralBool
         else:
-            value = ast.IntExpr(value.removeprefix("int:"))
+            val_expr = ast.IntExpr(value.removeprefix("int:"))
             type_name = Stdlib.LiteralInt
         assign = cache.typecheck(
             ast.AssignStmt(
                 ast.IdExpr(name),
-                rhs=value,
+                rhs=val_expr,
                 type_expr=ast.IdExpr(type_name),
             ),
             ctx=stdlib,

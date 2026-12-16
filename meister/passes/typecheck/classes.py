@@ -1,15 +1,13 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING
-
-from ...ast.types import Stdlib
-from ... import ast, cache, error
-from typing import cast
 from dataclasses import dataclass
-from ...bridge import List
+from typing import TYPE_CHECKING, cast
+
+from ... import ast, cache, error
+from ...ast.types import Stdlib
+from ...bridge import CODON, Codon, Dict, List, Set, Tuple
 from ...error import TypecheckError
 from . import utils
 from .ctx import Item, TypeContext
@@ -22,11 +20,20 @@ if TYPE_CHECKING:
 class InitializedFields:
     """Initialization facts for the tracked receiver on a modeled control-flow path."""
 
-    def __init__(self, fields=None, aliases=None, reachable=True):
+    fields: Set[str]
+    aliases: Set[str]
+    reachable: bool
+
+    def __init__(
+        self,
+        fields: Set[str] | None = None,
+        aliases: Set[str] | None = None,
+        reachable: bool = True,
+    ):
         # Fields assigned on every reachable path merged into this state.
-        self.fields = set() if fields is None else set(fields)
+        self.fields = set() if fields is None else Codon.unwrap(fields).copy()
         # Local names known to refer to the receiver, including supported wrappers.
-        self.aliases = set() if aliases is None else set(aliases)
+        self.aliases = set() if aliases is None else Codon.unwrap(aliases).copy()
         # Whether execution can continue along the current path.
         self.reachable = reachable
 
@@ -46,7 +53,10 @@ class InitializedFields:
             self.aliases.intersection_update(other.aliases)
 
 
+@dataclass(init=False)
 class ReboundLocalsVisitor(ast.NodeVisitor):
+    names: Set[str]
+
     def __init__(self):
         self.names = set()
 
@@ -58,12 +68,12 @@ class ReboundLocalsVisitor(ast.NodeVisitor):
 
     def visit_AssignStmt(self, node):
         if isinstance(node.lhs, ast.IdExpr):
-            self.names.add(node.lhs.value)
+            self.names.add(cast(ast.IdExpr, node.lhs).value)
         self.generic_visit(node)
 
     def visit_ForStmt(self, node):
         if isinstance(node.var, ast.IdExpr):
-            self.names.add(node.var.value)
+            self.names.add(cast(ast.IdExpr, node.var).value)
         self.generic_visit(node)
 
     def visit_Except(self, node):
@@ -71,6 +81,7 @@ class ReboundLocalsVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+@dataclass(init=False)
 class FieldInitializationVisitor(ast.NodeVisitor):
     """
     Conservatively track field writes in a realized AST, following known helpers.
@@ -80,20 +91,37 @@ class FieldInitializationVisitor(ast.NodeVisitor):
     this analysis emits diagnostics only and does not insert runtime field guards.
     """
 
-    def __init__(self, ctx, receiver, active, summaries):
+    ctx: TypeContext
+    receiver: cache.ClassData.Realization
+    active: Set[Tuple[int, int]]
+    summaries: Dict[Tuple[int, int], InitializedFields]
+    state: InitializedFields
+    exits: List[Tuple[str, InitializedFields]]
+    exceptions: List[InitializedFields]
+
+    def __init__(
+        self,
+        ctx: TypeContext,
+        receiver: cache.ClassData.Realization,
+        active: Set[Tuple[int, int]],
+        summaries: Dict[Tuple[int, int], InitializedFields],
+    ):
         # Provides specialized helper bodies after call resolution.
         # Concrete receiver realization used to resolve cooperative super() dispatch.
-        self.ctx, self.receiver = ctx, receiver
+        self.ctx = ctx
+        self.receiver = receiver
         # Shared recursion guard keyed by helper body and tracked parameter position.
         # Reuse completed summaries across shared helper paths. A recursion guard alone
         # does not prevent exponential work when both branches call the same next helper.
         # The parameter index distinguishes writes to different receivers in one helper.
-        self.active, self.summaries = active, summaries
+        self.active = active
+        self.summaries = summaries
         # Facts at the current point in the body being analyzed.
         self.state = InitializedFields()
         # Pending abrupt exits, intercepted by enclosing loops and finally blocks.
         # Facts shared by potential exceptions in each enclosing protected region.
-        self.exits, self.exceptions = [], []
+        self.exits = []
+        self.exceptions = []
 
     def visit(self, node):
         """
@@ -102,7 +130,8 @@ class FieldInitializationVisitor(ast.NodeVisitor):
         Stop traversing statements after an abrupt control-flow transfer.
         """
         if node and self.state.reachable:
-            return super().visit(node)
+            n = Codon.unwrap(node)
+            return n.accept(self)
 
     def record_exception(self):
         if self.state.reachable and self.exceptions:
@@ -118,7 +147,7 @@ class FieldInitializationVisitor(ast.NodeVisitor):
         previous = len(self.exits)
         self.visit(body)
         pending = self.exits[previous:]
-        del self.exits[previous:]
+        self.exits = self.exits[:previous]
         self.state = incoming
         for kind, state in pending:
             if kind == "break":
@@ -126,7 +155,7 @@ class FieldInitializationVisitor(ast.NodeVisitor):
             elif kind == "return":
                 self.exits.append((kind, state))
 
-    def is_instance(self, expr):
+    def is_instance(self, expr: ast.Expr) -> bool:
         """
         Recognize receiver aliases through known casts and lowered super() wrappers.
         Super.__getattr__ captures the receiver in a Partial's first bound argument;
@@ -135,14 +164,16 @@ class FieldInitializationVisitor(ast.NodeVisitor):
         match expr:
             case ast.IdExpr(value=value):
                 return value in self.state.aliases
-            case ast.DotExpr(expr=source, member="_obj") if source.type == Stdlib.SuperType:
-                return self.is_instance(source)
-            case ast.DotExpr(expr=ast.DotExpr(expr=source, member="args"), member="item1") if (
-                source.type == Stdlib.Partial
+            case ast.DotExpr(expr=source, member="_obj") if (
+                source.type is not None and source.type == Stdlib.SuperType
             ):
                 return self.is_instance(source)
-            case ast.CallExpr() if expr.items:
-                fn = expr.expr.type.func if expr.expr.type else None
+            case ast.DotExpr(expr=ast.DotExpr(expr=source, member="args"), member="item1") if (
+                source.type is not None and source.type == Stdlib.Partial
+            ):
+                return self.is_instance(source)
+            case ast.CallExpr(expr=callee, items=items) if items:
+                fn = callee.type.func if callee.type else None
                 if not fn:
                     return False
                 if fn.func_name.startswith(
@@ -152,9 +183,9 @@ class FieldInitializationVisitor(ast.NodeVisitor):
                         ast.types.mangle(cls=Stdlib.SuperType, func="__getattr__"),
                     )
                 ):
-                    return self.is_instance(expr.items[0].value)
+                    return self.is_instance(items[0].value)
                 if fn.func_name.startswith(ast.types.mangle(cls=Stdlib.SuperType, func="__new__")):
-                    return any(self.is_instance(a.value) for a in expr.items)
+                    return any(self.is_instance(a.value) for a in items)
         return False
 
     def analyze(self, fn, argument):
@@ -198,10 +229,11 @@ class FieldInitializationVisitor(ast.NodeVisitor):
         """
         self.visit(node.rhs)
         if isinstance(node.lhs, ast.IdExpr) and node.rhs:
-            if self.is_instance(node.rhs):
-                self.state.aliases.add(node.lhs.value)
+            lhs_id = cast(ast.IdExpr, node.lhs)
+            if self.is_instance(Codon.unwrap(node.rhs)):
+                self.state.aliases.add(lhs_id.value)
             else:
-                self.state.aliases.discard(node.lhs.value)
+                self.state.aliases.discard(lhs_id.value)
 
     def visit_AssignMemberStmt(self, node):
         """
@@ -232,12 +264,14 @@ class FieldInitializationVisitor(ast.NodeVisitor):
             fn = self.receiver.vtable.get(thunk)
             if not fn:
                 return
-        cached = self.ctx.cache.functions.get(fn.func_name)
-        realization = cached.realizations.get(fn.realized_name()) if cached else None
+        fn_u = Codon.unwrap(fn)
+        cached = self.ctx.cache.functions.get(fn_u.func_name)
+        realization = cached.realizations.get(fn_u.realized_name()) if cached else None
         if not realization or not realization.ast:
             return
+        real_ast = Codon.unwrap(realization.ast)
         argument = 0
-        for idx, param in enumerate(realization.ast.items):
+        for idx, param in enumerate(real_ast.items):
             if not param.is_value():
                 continue
             if argument >= len(node.items):
@@ -249,9 +283,9 @@ class FieldInitializationVisitor(ast.NodeVisitor):
                 helper = FieldInitializationVisitor(
                     self.ctx, self.receiver, self.active, self.summaries
                 )
-                initialized = helper.analyze(realization.ast, idx)
+                initialized = helper.analyze(real_ast, idx)
                 self.state.fields.update(initialized.fields)
-                self.state.reachable &= initialized.reachable
+                self.state.reachable = self.state.reachable and initialized.reachable
 
     def visit_IfStmt(self, node):
         """
@@ -343,15 +377,16 @@ class FieldInitializationVisitor(ast.NodeVisitor):
             self.visit(handler.suite)
             normal.intersect(self.state)
             if (
-                not handler.exc
-                or utils.extract_type(self.ctx, handler.exc.type) == ast.types.Stdlib.BaseException
+                handler.exc is None
+                or utils.extract_type(self.ctx, Codon.unwrap(handler.exc).type)
+                == ast.types.Stdlib.BaseException
             ):
                 catches_all = True
         if not catches_all:
             self.exceptions[-1].intersect(thrown)
         unhandled = self.exceptions.pop()
         pending = self.exits[previous:]
-        del self.exits[previous:]
+        self.exits = self.exits[:previous]
         for kind, state in pending:
             self.state = state.clone()
             self.visit(node.finally_suite)
@@ -364,7 +399,7 @@ class FieldInitializationVisitor(ast.NodeVisitor):
         self.visit(node.finally_suite)
 
 
-def check_field_initialization(ctx, typ, fn):
+def check_field_initialization(ctx: TypeContext, typ: ast.types.Function, fn: ast.FunctionStmt):
     """
     Reject fields not proven initialized at a realized __init__'s normal exits.
     Tuple classes & internal classes are exempt.
@@ -381,8 +416,13 @@ def check_field_initialization(ctx, typ, fn):
     cls = utils.get_class(ctx, parent)
     if parent.is_tuple or not cls or not cls.ast or cls.ast.has(ast.Attr.Internal):
         return
-    receiver = utils.get_class_realization(ctx, typ[0].cls or parent)
-    initialized = FieldInitializationVisitor(ctx, receiver, set(), {}).analyze(fn, 0)
+    first_cls = typ[0].cls
+    receiver = utils.get_class_realization(
+        ctx, Codon.unwrap(first_cls) if first_cls is not None else parent
+    )
+    active: Set[Tuple[int, int]] = set()
+    summaries: Dict[Tuple[int, int], InitializedFields] = {}
+    initialized = FieldInitializationVisitor(ctx, receiver, active, summaries).analyze(fn, 0)
     if initialized.reachable:
         for field in utils.get_class_fields(ctx, parent):
             if field.name not in initialized.fields:
@@ -392,40 +432,44 @@ def check_field_initialization(ctx, typ, fn):
                 )
 
 
-def preregister_classes(ctx, node):
+def preregister_classes(ctx: TypeContext, node: ast.Stmt):
     """Register class headers and generic slots before checking their bodies."""
     from . import TypeVisitor
 
-    names = set()
+    names: Set[str] = set()
     visitor = TypeVisitor(ctx)
 
-    def scan(stmt, prefix="", parent=""):
+    def scan(stmt: ast.Stmt | None, prefix: str = "", parent: str = ""):
+        if stmt is None:
+            return
         if isinstance(stmt, ast.SuiteStmt):
-            for child in stmt.items:
+            for child in cast(ast.SuiteStmt, stmt).items:
                 scan(child, prefix, parent)
             return
         if not isinstance(stmt, ast.ClassStmt) or stmt.has(ast.Attr.Extend):
             return
-        name = prefix + stmt.name
-        location = stmt.info.file, stmt.info.line, stmt.info.col, name
+        cls_stmt = cast(ast.ClassStmt, stmt)
+        name = prefix + cls_stmt.name
+        location = (cls_stmt.info.file, cls_stmt.info.line, cls_stmt.info.col, name)
         if location in ctx.class_headers:
             return
-        internal = stmt.has(ast.Attr.Internal)
+        internal = cls_stmt.has(ast.Attr.Internal)
         if parent:
-            canonical = f"{parent}.{stmt.name}"
+            canonical = f"{parent}.{cls_stmt.name}"
             ctx.cache.reverse_identifier_lookup[canonical] = name
         else:
             canonical = ctx.generate_canonical_name(name, not internal, internal)
-        typ = (
-            ast.types.Union(cache=ctx.cache) if canonical == ast.types.Stdlib.Union
+        typ: ast.types.Class = (
+            cast(ast.types.Class, ast.types.Union(cache=ctx.cache))
+            if canonical == ast.types.Stdlib.Union
             else ast.types.Class(cache=ctx.cache, name=canonical)
         )
-        typ.info = stmt.info
-        typ.is_tuple = stmt.is_record()
+        typ.info = cls_stmt.info
+        typ.is_tuple = cls_stmt.is_record()
         cls = ctx.cache.classes.setdefault(canonical, cache.ClassData())
-        if stmt.has(ast.Attr.ClassDeduce) and not auto_deduce_members(visitor, stmt, cls):
-            stmt.erase(ast.Attr.ClassDeduce)
-        for param in stmt.items:
+        if cls_stmt.has(ast.Attr.ClassDeduce) and not auto_deduce_members(visitor, cls_stmt, cls):
+            cls_stmt.erase(ast.Attr.ClassDeduce)
+        for param in cls_stmt.items:
             if param.is_generic():
                 var = ctx.generate_canonical_name(param.name)
                 generic = utils.instantiate_unbound(ctx)
@@ -435,8 +479,12 @@ def preregister_classes(ctx, node):
                     var, generic.generalize(ctx.typecheck_level), generic.id, generic.static_kind,
                 ))
         item = Item(
-            canonical, "", ctx.module_name, utils.instantiate_type_var(ctx, typ),
-            block_level=ctx.block_level, info=stmt.info,
+            canonical,
+            "",
+            ctx.module_name,
+            utils.instantiate_type_var(ctx, typ),
+            block_level=ctx.block_level,
+            info=cls_stmt.info,
         )
         ctx.class_headers[location] = item
         ctx.cache.incomplete_classes.add(canonical)
@@ -444,12 +492,12 @@ def preregister_classes(ctx, node):
         if name not in names and not ctx.get(name):
             ctx.add(name, item)
         names.add(name)
-        scan(stmt.suite, name + ".", canonical)
+        scan(cls_stmt.suite, name + ".", canonical)
 
     scan(node)
 
 
-def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
+def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Stmt:
     """Parse a class (type) declaration and add a (generic) type to the context."""
 
     name = node.name
@@ -465,68 +513,73 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
         block_level=self.ctx.block_level,
         info=node.info,
     )
-    timed_item = None
-    class_type: ast.types.Class | None = None
-    header = None
-    location = node.info.file, node.info.line, node.info.col, name
+    timed_item: Item | None = None
+    class_type_opt: ast.types.Class | None = None
+    header: Item | None = None
+    location = (node.info.file, node.info.line, node.info.col, name)
     if not node.has(ast.Attr.Extend):
         if (self.ctx.is_global or self.ctx.in_class) and not self.ctx.is_conditional:
             header = self.ctx.class_headers.get(location)
-        if header:
-            item = header
+        if header is not None:
+            item = Codon.unwrap(header)
             canonical = item.canonical
-            class_type = utils.extract_class_type(self.ctx, item.type)
+            class_type_opt = utils.extract_class_type(self.ctx, item.type)
         else:
             canonical = self.ctx.generate_canonical_name(
                 name, not node.has(ast.Attr.Internal), no_suffix=node.has(ast.Attr.Internal),
             )
             item.canonical = canonical
             item.type = (
-                ast.types.Union(cache=self.ctx.cache) if canonical == ast.types.Stdlib.Union
-                else ast.types.Class(cache=self.ctx.cache, name=canonical)
+                cast(ast.types.Type, ast.types.Union(cache=self.ctx.cache))
+                if canonical == ast.types.Stdlib.Union
+                else cast(ast.types.Type, ast.types.Class(cache=self.ctx.cache, name=canonical))
             )
-            class_type = item.type.require_cls
+            class_type_opt = item.type.require_cls
             if node.is_record():
-                class_type.is_tuple = True
+                Codon.unwrap(class_type_opt).is_tuple = True
             item.type.info = node.info
             if canonical != ast.types.Stdlib.Type:
                 item.type = utils.instantiate_type_var(self.ctx, item.type)
-        timed_item = copy.copy(item)
+        timed_item = Codon.shallow_copy(item)
         # Reference types are added to the context here.
         # Tuple types are added after class contents are parsed to prevent
         # recursive record types (note: these are allowed for reference types)
         # timedItem->time = getTime();
-        if header or not node.has(ast.Attr.Tuple):
-            self.ctx.add(name, timed_item)
-            if not header:
+        if header is not None or not node.has(ast.Attr.Tuple):
+            self.ctx.add(name, Codon.unwrap(timed_item))
+            if header is None:
                 self.ctx.add_always_visible(item)
     else:
         # Find the canonical name and AST of the class that is to be extended
         if not self.ctx.is_global or self.ctx.is_conditional:
             raise TypecheckError(node, "class extension must be a top-level statement")
-        value = self.ctx.find_at(name, self.ctx.time)
-        if not value or not value.is_type:
+        value_opt = self.ctx.find_at(name, self.ctx.time)
+        if value_opt is None or not Codon.unwrap(value_opt).is_type:
             raise TypecheckError(node, f"class name '{name}' is not defined")
-        class_type = (
+        value = Codon.unwrap(value_opt)
+        class_type_opt = (
             value.type.require_cls
             if value.canonical == ast.types.Stdlib.Type
             else utils.extract_class_type(self.ctx, value.type)
         )
-        cls_data = utils.get_class(self.ctx, class_type)
-        assert cls_data and cls_data.ast
-        if cls_data.ast.has(ast.Attr.NoExtend):
+        ext_cls_data = utils.get_class(self.ctx, Codon.unwrap(class_type_opt))
+        assert ext_cls_data and ext_cls_data.ast
+        if ext_cls_data.ast.has(ast.Attr.NoExtend):
             if not self.ctx.is_stdlib_loading and not node.has(ast.Attr.AutoGenerated):
                 raise TypecheckError(node, f"'{name}' cannot be extended")
-        canonical = class_type.name
-        args_to_parse = cls_data.ast.items
+        canonical = Codon.unwrap(class_type_opt).name
+        args_to_parse = ext_cls_data.ast.items
 
+    assert class_type_opt is not None
+    class_type = Codon.unwrap(class_type_opt)
     cls_data = self.ctx.cache.classes.setdefault(canonical, cache.ClassData())
     # Will all be filled later!
-    class_stmts = []
-    nested_init = []
-    var_stmts = []
-    fn_stmts = []
-    add_later = []
+    class_stmts: List[ast.Stmt] = []
+    nested_init: List[ast.Stmt] = []
+    var_stmts: List[ast.Stmt] = []
+    fn_stmts: List[ast.Stmt] = []
+    add_later: List[Item] = []
+    enum_init: List[ast.Stmt] = []
     try:
         with self.ctx.within_base(canonical):
             # Add the class base
@@ -534,7 +587,7 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
             current_base.type = class_type
 
             # Parse and add class generics
-            args = []
+            args: List[ast.Param] = []
             if node.has(ast.Attr.Extend):
                 for arg in args_to_parse:
                     if not arg.is_generic():
@@ -549,11 +602,13 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                     )
                     args.append(ast.Param(generic_item.canonical, status=arg.status))
             else:
-                if not header and node.has(ast.Attr.ClassDeduce):
+                if header is None and node.has(ast.Attr.ClassDeduce):
                     if not auto_deduce_members(self, node, cls_data):
                         node.erase(ast.Attr.ClassDeduce)
                 # Add all generics before parent classes, fields and methods
-                header_generics = class_type.generics.copy() if header else []
+                header_generics: List[ast.types.Generic] = (
+                    class_type.generics.copy() if header is not None else []
+                )
                 class_type.generics.clear()
                 for arg in args_to_parse:
                     if not arg.is_generic():
@@ -569,33 +624,41 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                         generic_type = utils.instantiate_unbound(self.ctx)
                     type_id = generic_type.id
                     generic_type.generic_name = var_name
-                    default_expr = (
-                        self.visit_expr(arg.default.clone(), enforce_type=True)
+                    default_expr: ast.Expr | None = (
+                        self.visit_expr(Codon.unwrap(arg.default).clone(), enforce_type=True)
                         if arg.default
                         else None
                     )
-                    if default_expr:
-                        generic_type.default_type = utils.extract_type(self.ctx, default_expr)
+                    if default_expr is not None:
+                        generic_type.default_type = utils.extract_type(
+                            self.ctx, Codon.unwrap(default_expr)
+                        )
 
                     if (
                         static_kind := ast.get_static_generic(arg.type)
                     ) is not ast.types.Type.Behaviour.Runtime:
                         generic_type._static_kind = static_kind
                     else:
-                        if isinstance(arg.type, ast.IndexExpr):
+                        if arg.type is not None and isinstance(
+                            Codon.unwrap(arg.type), ast.IndexExpr
+                        ):
                             # Parse TraitVar
-                            arg.type = self.visit_expr(arg.type)
+                            arg_t = self.visit_expr(Codon.unwrap(arg.type))
+                            arg.type = arg_t
+                            assert isinstance(arg_t, ast.InstantiateExpr), "invalid type trait"
+                            inst_t = cast(ast.InstantiateExpr, arg_t)
                             assert (
-                                isinstance(arg.type, ast.InstantiateExpr)
-                                and isinstance(arg.type.expr, ast.IdExpr)
-                                and arg.type.expr.value == ast.types.Stdlib.TypeTrait
-                                and arg.type.items
+                                isinstance(inst_t.expr, ast.IdExpr)
+                                and cast(ast.IdExpr, inst_t.expr).value
+                                == ast.types.Stdlib.TypeTrait
+                                and inst_t.items
                             ), "invalid type trait"
-                            trait_type = utils.extract_type(self.ctx, arg.type.items[0])
+                            trait_type = utils.extract_type(self.ctx, inst_t.items[0])
+                            trait_link = trait_type.link
                             generic_type.trait = (
-                                trait_type.link.trait
-                                if trait_type.link and trait_type.link.trait
-                                else ast.types.TypeTrait(trait_type)
+                                Codon.unwrap(Codon.unwrap(trait_link).trait)
+                                if trait_link and Codon.unwrap(trait_link).trait
+                                else ast.types.TypeTrait(trait_type, cache=self.ctx.cache)
                             )
                     class_type.generics.append(
                         ast.types.Generic(
@@ -605,6 +668,7 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                             generic_type.static_kind,
                         )
                     )
+                    binding_type: ast.types.Type
                     if generic_type.is_runtime:
                         if canonical == Stdlib.Type:
                             # Bootstrap type[T] from its own header.
@@ -621,16 +685,17 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
             enum_init = prepare_enum(self, node, class_type, var_stmts)
 
             # Form class type node (e.g. `Foo`, or `Foo[T, U]` for generic classes)
-            type_expr = None
+            type_expr: ast.Expr | None = None
             if not node.has(ast.Attr.Extend):
-                type_expr = ast.IdExpr(canonical)
+                te: ast.Expr = ast.IdExpr(canonical)
                 for arg in args:
                     if arg.is_generic():
-                        if not isinstance(type_expr, ast.InstantiateExpr):
-                            type_expr = ast.InstantiateExpr(ast.IdExpr(canonical))
-                        type_expr.items.append(
+                        if not isinstance(te, ast.InstantiateExpr):
+                            te = ast.InstantiateExpr(ast.IdExpr(canonical))
+                        cast(ast.InstantiateExpr, te).items.append(
                             self.visit_expr(ast.IdExpr(arg.name), type_allowed=True)
                         )
+                type_expr = te
 
             # A ClassStmt will be separated into class variable assignments, method-free
             # ClassStmts (that include nested classes) and method FunctionStmts
@@ -648,9 +713,11 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                     cls_var.block_level = 0
                     utils.register_global(self.ctx, cls_var.canonical)
                     if arg.default:
-                        default = self.visit_expr(arg.default)
-                        annotated_type = (
-                            None if not arg.type else cast(ast.IndexExpr, arg.type).index
+                        default = self.visit_expr(Codon.unwrap(arg.default))
+                        annotated_type: ast.Expr | None = (
+                            None
+                            if not arg.type
+                            else cast(ast.IndexExpr, Codon.unwrap(arg.type)).index
                         )
                         var_stmts.append(
                             ast.AssignStmt(
@@ -664,19 +731,21 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                     self.ctx.add(arg.name, cls_var)
                 elif arg.is_value() and not node.has(ast.Attr.Extend):
                     var_name = arg.name
-                    typ = (
+                    typ: ast.Expr | None = (
                         self.visit_expr(
-                            arg.type.clone(clean=True), enforce_type=True, simple_types=True
+                            Codon.unwrap(arg.type).clone(clean=True),
+                            enforce_type=True,
+                            simple_types=True,
                         )
                         if arg.type
                         else None
                     )
-                    default = (
-                        self.visit_expr(arg.default.clone(), type_allowed=True)
+                    default_val: ast.Expr | None = (
+                        self.visit_expr(Codon.unwrap(arg.default).clone(), type_allowed=True)
                         if arg.default
                         else None
                     )
-                    args.append(ast.Param(var_name, type=typ, default=default))
+                    args.append(ast.Param(var_name, type=typ, default=default_val))
                     cls_data.fields.append(
                         cache.ClassData.Field(
                             name=var_name,
@@ -691,7 +760,7 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                 parse_base_classes(self, node.base_classes, args, node, canonical, class_type)
 
             # ASTs for member arguments to be used for populating magic methods
-            member_args = []
+            member_args: List[ast.Param] = []
             arg_bases = {field.name: field.base_class for field in cls_data.fields}
             for arg in args:
                 if arg.is_value() and arg_bases.get(arg.name, "") == canonical:
@@ -720,20 +789,21 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                         for arg in args:
                             if arg.is_value() and not ast.ClassStmt.is_class_var(arg):
                                 if arg.type:
-                                    cls_data.fields[field_idx].type_expr = arg.type.clone(True)
-                                    field_type = utils.extract_type(self.ctx, arg.type).generalize(
+                                    arg_t_u = Codon.unwrap(arg.type)
+                                    cls_data.fields[field_idx].type_expr = arg_t_u.clone(True)
+                                    field_type = utils.extract_type(self.ctx, arg_t_u).generalize(
                                         self.ctx.typecheck_level - 1
                                     )
-                                    field_type.info = arg.type.info
+                                    field_type.info = arg_t_u.info
                                     cls_data.fields[field_idx].type = field_type
                                 field_idx += 1
 
             # Parse class members (arguments) and methods
             if not node.has(ast.Attr.Extend):
                 # Now that we are done with arguments, add record type to the context
-                if not header and node.has(ast.Attr.Tuple):
+                if header is None and node.has(ast.Attr.Tuple):
                     assert timed_item
-                    self.ctx.add(name, timed_item)
+                    self.ctx.add(name, Codon.unwrap(timed_item))
                     self.ctx.add_always_visible(item)
                 node.set(
                     ast.Attr.Module,
@@ -743,60 +813,66 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
                 )
                 # Create a cached AST
                 # The source header is already validated. Deduced fields have no annotation.
-                cached_ast = copy.copy(node)
+                cached_ast = Codon.shallow_copy(node)
                 cached_ast.name = canonical
                 cached_ast.items = [arg.clone() for arg in args]
                 cached_ast.suite = ast.SuiteStmt()
                 cached_ast.decorators = []
-                cached_ast.attributes = copy.deepcopy(node.attributes)
+                cached_ast.attributes = node.attributes.copy()
                 cls_data.ast = cached_ast
                 cls_data.module = self.ctx.module.path
                 cls_data.jit_cell = self.ctx.cache.jit_cell
-                if header:
+                if header is not None:
                     self.ctx.class_headers.pop(location, None)
                     self.ctx.cache.incomplete_classes.discard(canonical)
 
                 # Codegen default magic methods
                 custom_new = any(
-                    isinstance(stmt, ast.FunctionStmt) and stmt.name == "__new__"
+                    isinstance(stmt, ast.FunctionStmt)
+                    and cast(ast.FunctionStmt, stmt).name == "__new__"
                     for stmt in get_class_methods(self, node.suite)
                 )
-                if magics := node.get(ast.Attr.ClassMagic, list[str]):
-                    assert type_expr
+                if magics := node.get(ast.Attr.ClassMagic, List[str]):
+                    assert type_expr is not None
                     # A custom allocator must not silently fall back
                     # to the generated zero-argument allocator on an invalid call.
-                    for magic in magics:
+                    for magic in Codon.unwrap(magics):
                         if magic == "new" and custom_new and not node.is_record():
                             continue
                         magic_statement = codegen_magic(
-                            self, magic, type_expr, member_args, node.has(ast.Attr.Tuple)
+                            self,
+                            magic,
+                            Codon.unwrap(type_expr),
+                            member_args,
+                            node.has(ast.Attr.Tuple),
                         )
                         fn_stmts.append(self.visit_stmt(magic_statement))
 
             # Add class methods
-            for stmt in get_class_methods(self, cast(ast.Stmt, node.suite)):
+            for stmt in get_class_methods(self, node.suite):
                 if isinstance(stmt, ast.FunctionStmt):
-                    for idx, decorator in enumerate(stmt.decorators):
+                    fn_stmt = cast(ast.FunctionStmt, stmt)
+                    for idx, decorator in enumerate(fn_stmt.decorators):
                         match decorator:
                             case ast.DotExpr(
                                 expr=ast.IdExpr(value=setter_name), member="setter"
                             ) if (
-                                setter_name == stmt.name
-                                and sum(p.is_value() for p in stmt.items) == 2
+                                setter_name == fn_stmt.name
+                                and sum(int(p.is_value()) for p in fn_stmt.items) == 2
                             ):
                                 # Handle @setter setters
-                                stmt.name = f"{cache.FN_SETTER_SUFFIX}{stmt.name}"
-                                stmt.decorators[idx] = None
+                                fn_stmt.name = f"{cache.FN_SETTER_SUFFIX}{fn_stmt.name}"
+                                fn_stmt.decorators.pop(idx)
                                 break
                     # All tuple methods are marked with AutoGenerated for later convenience
                     # (e.g. heterogenous tuple processing).
                     if canonical == ast.types.Stdlib.Tuple:
-                        stmt.set(ast.Attr.AutoGenerated)
-                    fn_stmts.append(self.visit_stmt(stmt))
+                        fn_stmt.set(ast.Attr.AutoGenerated)
+                    fn_stmts.append(self.visit_stmt(fn_stmt))
 
             # After popping context block, record types and nested classes will disappear.
             # Store their references and re-add them to the context after popping
-            add_later = [self.ctx[stmt.name] for stmt in class_stmts]
+            add_later = [self.ctx[cast(ast.ClassStmt, stmt).name] for stmt in class_stmts]
             if node.has(ast.Attr.Tuple):
                 add_later.append(self.ctx[name])
 
@@ -845,31 +921,37 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
             self.ctx.remove(name)
         self.ctx.cache.classes.pop(name, None)
         raise
-    for item in add_later:
-        self.ctx.add(utils.get_unmangled_name(self.ctx, item.canonical), item)
+    for item_later in add_later:
+        self.ctx.add(utils.get_unmangled_name(self.ctx, item_later.canonical), item_later)
 
     # Extensions are not needed as the cache is already populated
     if not node.has(ast.Attr.Extend):
         cls_ast = cls_data.ast
         assert cls_ast is not None, f"not a class AST for {canonical}"
-        cls_ast.done = True
-        class_stmts.append(cls_ast)
+        cls_ast_u = Codon.unwrap(cls_ast)
+        cls_ast_u.done = True
+        class_stmts.append(cls_ast_u)
         if canonical == ast.types.Stdlib.Int:
             from . import infer
 
             # Auto-realize int64
             realized = utils.instantiate(self.ctx, class_type)
             value = Item(
-                Stdlib.Int64, "", self.ctx.module_name, utils.instantiate_type_var(self.ctx, realized)
+                Stdlib.Int64,
+                "",
+                self.ctx.module_name,
+                utils.instantiate_type_var(self.ctx, realized),
             )
             self.ctx.add_always_visible(value, True)
+            assert self.ctx.cache.type_ctx
             self.ctx.cache.type_ctx.add("int", value)
             realized.generics[0].type |= utils.instantiate_static(self.ctx, 64)
             self.ctx.cache.class_realization_cnt += 1
             cls_data.realizations[Stdlib.Int64] = cache.ClassData.Realization(
                 type=realized, id=self.ctx.cache.class_realization_cnt
             )
-            infer.make_ir_type(self.ctx, realized)
+            if not CODON:
+                infer.make_ir_type(self.ctx, realized)
     # Method defaults are evaluated at class definition time and can read nested enum members.
     for stmt in nested_init:
         class_stmts.append(self.visit_stmt(stmt))
@@ -880,16 +962,18 @@ def typecheck_class(self: TypeVisitor, node: ast.ClassStmt) -> ast.Node:
     # Allocate singletons (e.g., enums) only after the class layout and methods exist.
     for stmt in enum_init:
         class_stmts.append(self.visit_stmt(stmt))
-    return ast.SuiteStmt(*class_stmts)
+    return ast.SuiteStmt(class_stmts)
 
 
-def is_enum(ctx, typ):
+def is_enum(ctx: TypeContext, typ: ast.types.Class) -> bool:
     return any(
         base == ast.types.mangle("std.enum", cls="Enum") for base in utils.get_class(ctx, typ).mro
     )
 
 
-def prepare_enum(self, node, typ, values):
+def prepare_enum(
+    self: TypeVisitor, node: ast.ClassStmt, typ: ast.types.Class, values: List[ast.Stmt]
+) -> List[ast.Stmt]:
     """
     Lower Enum declarations to ordinary reference classes and singleton globals.
     """
@@ -914,16 +998,22 @@ def prepare_enum(self, node, typ, values):
     if len(node.base_classes) != 1 or node.has(ast.Attr.Tuple):
         raise TypecheckError(node, "Enum requires a single enumeration base class")
     for stmt in get_class_methods(self, node.suite):
-        if isinstance(stmt, ast.FunctionStmt) and stmt.name in {"__init__", "__new__"}:
+        if isinstance(stmt, ast.FunctionStmt) and cast(ast.FunctionStmt, stmt).name in {
+            "__init__",
+            "__new__",
+        }:
             raise TypecheckError(stmt, "custom enumeration constructors are not supported")
-    names, raw_values, members, init = [], [], [], []
+    names: List[str] = []
+    raw_values: List[ast.IdExpr] = []
+    members: List[ast.IdExpr] = []
+    init: List[ast.Stmt] = []
     member_buffer = utils.get_temporary_var(self.ctx, "enum_members")
     auto_maximum = ""
 
-    def self_type():
+    def self_type() -> ast.IdExpr:
         return ast.IdExpr(typ.name)
 
-    def helper(name):
+    def helper(name: str) -> ast.IdExpr:
         return ast.IdExpr(ast.types.mangle("std.enum", func=name))
 
     for param in node.items:
@@ -938,19 +1028,28 @@ def prepare_enum(self, node, typ, values):
             continue
         if param.name in {"_name_", "_value_", "name", "value"}:
             raise TypecheckError(param, f"reserved enumeration member name '{param.name}'")
-        value = param.default.clone()
-        if isinstance(value, ast.CallExpr):
-            head = self.visit_expr(value.expr.clone())
+        raw_expr = Codon.unwrap(param.default).clone()
+        value: ast.Expr = raw_expr
+        if isinstance(raw_expr, ast.CallExpr):
+            val_call = cast(ast.CallExpr, raw_expr)
+            head = self.visit_expr(val_call.expr.clone())
             if utils.is_type_expr(head) and utils.extract_class_type(
                 self.ctx, head
             ) == ast.types.mangle("std.enum", cls="auto"):
-                if value.items:
-                    raise TypecheckError(value, "auto() does not accept arguments")
+                if val_call.items:
+                    raise TypecheckError(val_call, "auto() does not accept arguments")
                 value = (
-                    ast.IntExpr(1)
+                    cast(ast.Expr, ast.IntExpr(1))
                     if not raw_values
-                    else ast.CallExpr(
-                        helper("_next_value"), [ast.IdExpr(auto_maximum), raw_values[0].clone()]
+                    else cast(
+                        ast.Expr,
+                        ast.CallExpr(
+                            helper("_next_value"),
+                            [
+                                cast(ast.Expr, ast.IdExpr(auto_maximum)),
+                                cast(ast.Expr, raw_values[0].clone()),
+                            ],
+                        ),
                     )
                 )
         raw = utils.get_temporary_var(self.ctx, "enum_value")
@@ -968,7 +1067,11 @@ def prepare_enum(self, node, typ, values):
                         ast.IdExpr(auto_maximum),
                         ast.CallExpr(
                             helper("_auto_maximum"),
-                            [raw_values[-1].clone(), ast.IntExpr(0), ast.BoolExpr(True)],
+                            [
+                                cast(ast.Expr, raw_values[-1].clone()),
+                                cast(ast.Expr, ast.IntExpr(0)),
+                                cast(ast.Expr, ast.BoolExpr(True)),
+                            ],
                         ),
                     )
                 )
@@ -984,7 +1087,11 @@ def prepare_enum(self, node, typ, values):
                         ast.IdExpr(auto_maximum),
                         ast.CallExpr(
                             helper("_auto_maximum"),
-                            [raw_values[-1].clone(), ast.IdExpr(auto_maximum), ast.BoolExpr(False)],
+                            [
+                                cast(ast.Expr, raw_values[-1].clone()),
+                                cast(ast.Expr, ast.IdExpr(auto_maximum)),
+                                cast(ast.Expr, ast.BoolExpr(False)),
+                            ],
                         ),
                         update=ast.AssignStmt.Mode.Update,
                     )
@@ -997,11 +1104,11 @@ def prepare_enum(self, node, typ, values):
                 ast.CallExpr(
                     helper("_make_member"),
                     [
-                        self_type(),
-                        ast.StringExpr(param.name),
-                        raw_values[-1].clone(),
-                        ast.IdExpr(member_buffer),
-                        ast.IntExpr(len(members)),
+                        cast(ast.Expr, self_type()),
+                        cast(ast.Expr, ast.StringExpr(param.name)),
+                        cast(ast.Expr, raw_values[-1].clone()),
+                        cast(ast.Expr, ast.IdExpr(member_buffer)),
+                        cast(ast.Expr, ast.IntExpr(len(members))),
                     ],
                 ),
                 type_expr=self_type(),
@@ -1016,8 +1123,8 @@ def prepare_enum(self, node, typ, values):
         from . import infer
 
         value_type = self.ctx[raw_values[0].value].type
-        for value in raw_values:
-            actual = self.ctx[value.value].type
+        for rv in raw_values:
+            actual = self.ctx[rv.value].type
             if (
                 utils.get_underlying_static_type(self.ctx, value_type).unify(
                     utils.get_underlying_static_type(self.ctx, actual), None
@@ -1025,13 +1132,18 @@ def prepare_enum(self, node, typ, values):
                 < 0
             ):
                 raise TypecheckError(node, "enumeration values must have the same type")
-        realized = infer.realize(self.ctx, utils.get_underlying_static_type(self.ctx, value_type))
-        if not realized:
+        realized_opt = infer.realize(
+            self.ctx, utils.get_underlying_static_type(self.ctx, value_type)
+        )
+        if not realized_opt:
             raise TypecheckError(node, "cannot infer enumeration value type")
+        realized = Codon.unwrap(realized_opt)
         node.items.append(ast.Param("_value_", ast.IdExpr(realized.realized_name())))
         index_type = ast.IndexExpr(
             ast.IdExpr(ast.types.mangle("std.enum", cls="_ValueIndex")),
-            ast.TupleExpr([ast.IdExpr(realized.realized_name()), self_type()]),
+            ast.TupleExpr(
+                [cast(ast.Expr, ast.IdExpr(realized.realized_name())), cast(ast.Expr, self_type())]
+            ),
         )
         node.items.append(
             ast.Param("__value_index__", ast.IndexExpr(ast.IdExpr(Stdlib.ClassVar), index_type))
@@ -1041,19 +1153,25 @@ def prepare_enum(self, node, typ, values):
             ast.AssignStmt(
                 ast.IdExpr(member_buffer),
                 ast.CallExpr(
-                    ast.IndexExpr(ast.IdExpr(Stdlib.Ptr), self_type()), [ast.IntExpr(len(members))]
+                    ast.IndexExpr(ast.IdExpr(Stdlib.Ptr), self_type()),
+                    [cast(ast.Expr, ast.IntExpr(len(members)))],
                 ),
             ),
         )
     mapping_type = ast.IndexExpr(
         ast.IdExpr(ast.types.mangle("std.internal.types.collections.dict", cls="OrderedDict")),
-        ast.TupleExpr([ast.IdExpr(ast.types.Stdlib.String), self_type()]),
+        ast.TupleExpr(
+            [cast(ast.Expr, ast.IdExpr(ast.types.Stdlib.String)), cast(ast.Expr, self_type())]
+        ),
     )
     node.items.append(
         ast.Param("__members__", ast.IndexExpr(ast.IdExpr(Stdlib.ClassVar), mapping_type.clone()))
     )
-    entries = [
-        ast.TupleExpr([ast.StringExpr(name), member.clone()])
+    entries: List[ast.Expr] = [
+        cast(
+            ast.Expr,
+            ast.TupleExpr([cast(ast.Expr, ast.StringExpr(name)), cast(ast.Expr, member.clone())]),
+        )
         for name, member in zip(names, members)
     ]
     mapping = (
@@ -1072,13 +1190,20 @@ def prepare_enum(self, node, typ, values):
         init.append(
             ast.AssignStmt(
                 ast.IdExpr(f"{typ.name}.__value_index__"),
-                ast.CallExpr(helper("_make_value_index"), [self_type(), raw_values[0].clone()]),
+                ast.CallExpr(
+                    helper("_make_value_index"),
+                    [cast(ast.Expr, self_type()), cast(ast.Expr, raw_values[0].clone())],
+                ),
                 update=ast.AssignStmt.Mode.Update,
             )
         )
     node.erase(ast.Attr.ClassDeduce)
     if magic := node.get(ast.Attr.ClassMagic, List[str]):
-        magic[:] = [name for name in magic if name not in {"init", "new"}]
+        magic_u = Codon.unwrap(magic)
+        filtered = [name for name in magic_u if name not in {"init", "new"}]
+        # why not magic[:] = ...?
+        magic_u.clear()
+        magic_u.extend(filtered)
     return init
 
 
@@ -1096,8 +1221,8 @@ def parse_base_classes(
     @param args Class fields that are to be updated with base classes' fields.
     """
 
-    asts = []
-    mro = [[typ]]
+    asts: List[ast.types.Class] = []
+    mro: List[List[ast.types.Class]] = [[typ]]
     for idx, base_expr in enumerate(bases):
         # Get the base class and generic replacements (e.g., if there is Bar[T],
         # Bar in Foo(Bar[int]) will have `T = int`)
@@ -1134,19 +1259,22 @@ def parse_base_classes(
                 base_data.mro.append(object_type)
                 utils.get_class(self.ctx, object_type).descendants.add(base_type.name)
                 # Fix IR stuff [TODO: maybe move this to translate?!]
-                from ... import ir
                 from . import infer
 
                 infer.realize(self.ctx, object_type)
-                ir_type = infer.make_ir_type(self.ctx, object_type)
+                if not CODON:
+                    from ... import ir
+
+                    ir_type = infer.make_ir_type(self.ctx, object_type)
                 for realization in base_data.realizations.values():
                     realization.bases.append(object_type)
-                    if reference := ir.cast(ir.RefType, realization.ir):
-                        reference.polymorphic = True
-                        if info := reference.runtime_info:
-                            info.mro.append(ir_type)
+                    if not CODON:
+                        if reference := ir.cast(ir.RefType, realization.ir):
+                            reference.polymorphic = True
+                            if info := reference.runtime_info:
+                                info.mro.append(ir_type)
 
-        root_mro = [utils.instantiate(self.ctx, typ, base_type) for typ in base_data.mro]
+        root_mro = [utils.instantiate(self.ctx, t, base_type).require_cls for t in base_data.mro]
         mro.append(root_mro)
         asts.append(base_type.require_cls)
 
@@ -1167,7 +1295,9 @@ def parse_base_classes(
     for base in asts:
         if base.name == canonical_name:
             continue
-        for var_name, canonical in sorted(utils.get_class(self.ctx, base).class_vars.items()):
+        for var_name, canonical in sorted(
+            utils.get_class(self.ctx, base).class_vars.items(), key=lambda x: x[0]
+        ):
             if canonical != f"{base.name}.{var_name}" or var_name in cls_data.class_vars:
                 continue
             new_name = f"{canonical_name}.{var_name}"
@@ -1188,34 +1318,47 @@ def parse_base_classes(
                 if arg.is_value() and not ast.ClassStmt.is_class_var(arg):
                     if inherited_data.fields[arg_idx].base_class == inherited_ast.name:
                         field_name = arg.name
-                        existing_arg = next((a for a in args if a.name == field_name), None)
-                        if existing_arg:
-                            deduced = next(
-                                (f for f in cls_data.fields if f.name == field_name and f.auto_deduced),
-                                None,
-                            )
-                            if not existing_arg.is_value() or not deduced:
+                        existing_idx = -1
+                        # TODO: replace all with next()... as before
+                        for i, a in enumerate(args):
+                            if a.name == field_name:
+                                existing_idx = i
+                                break
+                        if existing_idx != -1:
+                            existing_arg = args[existing_idx]
+                            deduced_idx = -1
+                            for i, f in enumerate(cls_data.fields):
+                                if f.name == field_name and f.auto_deduced:
+                                    deduced_idx = i
+                                    break
+                            if not existing_arg.is_value() or deduced_idx == -1:
                                 raise TypecheckError(
                                     attr,
                                     f"field '{utils.get_unmangled_name(self.ctx, field_name)}' already defined",
                                 )
                             # Assigning an inherited field does not declare a new field.
-                            args.remove(existing_arg)
-                            cls_data.fields.remove(deduced)
-                        args.append(
-                            ast.Param(
-                                field_name,
-                                type=self.visit_expr(
-                                    arg.type.clone(clean=True), enforce_type=True, simple_types=True
-                                )
-                                if arg.type
-                                else None,
-                                default=self.visit_expr(arg.default.clone(clean=True))
-                                if arg.default
-                                else None,
+                            args.pop(existing_idx)
+                            cls_data.fields.pop(deduced_idx)
+                        t_expr: ast.Expr | None = (
+                            self.visit_expr(
+                                Codon.unwrap(arg.type).clone(clean=True),
+                                enforce_type=True,
+                                simple_types=True,
                             )
+                            if arg.type
+                            else None
                         )
-                        extracted = utils.extract_type(self.ctx, args[-1].type) if args[-1].type else None
+                        d_expr: ast.Expr | None = (
+                            self.visit_expr(Codon.unwrap(arg.default).clone(clean=True))
+                            if arg.default
+                            else None
+                        )
+                        args.append(ast.Param(field_name, type=t_expr, default=d_expr))
+                        extracted: ast.types.Type | None = (
+                            utils.extract_type(self.ctx, Codon.unwrap(args[-1].type))
+                            if args[-1].type
+                            else None
+                        )
                         cls_data.fields.append(
                             cache.ClassData.Field(
                                 field_name, extracted, inherited_data.fields[arg_idx].base_class
@@ -1225,30 +1368,46 @@ def parse_base_classes(
     return asts
 
 
-def auto_deduce_members(self: TypeVisitor, node: ast.ClassStmt, cls: cache.ClassData):
+def auto_deduce_members(self: TypeVisitor, node: ast.ClassStmt, cls: cache.ClassData) -> bool:
     """Collect deduced fields and promote constructor generics to the class."""
-    members = set()
-    inits = []
-    for stmt in get_class_methods(self, cast(ast.Stmt, node.suite)):
-        if isinstance(stmt, ast.FunctionStmt) and stmt.name == "__init__":
-            inits.append(stmt)
-            if stmt.items and stmt.items[0].name == "self" and not stmt.has(ast.Attr.StaticMethod):
-                members.update(stmt.get(ast.Attr.ClassDeduce, list[str], []))
+    members: Set[str] = set()
+    inits: List[ast.FunctionStmt] = []
+    for stmt in get_class_methods(self, node.suite):
+        if isinstance(stmt, ast.FunctionStmt) and cast(ast.FunctionStmt, stmt).name == "__init__":
+            fn_s = cast(ast.FunctionStmt, stmt)
+            inits.append(fn_s)
+            if fn_s.items and fn_s.items[0].name == "self" and not fn_s.has(ast.Attr.StaticMethod):
+                empty_s: List[str] = []
+                deduced_attrs = fn_s.get(ast.Attr.ClassDeduce, List[str], empty_s)
+                if deduced_attrs is not None:
+                    members.update(Codon.unwrap(deduced_attrs))
     if not members:
         return False
     if len(inits) != 1:
-        raise TypecheckError(inits[1], f"class '{node.name}' with deduced fields must have a single __init__")
-    if magics := node.get(ast.Attr.ClassMagic, list[str]):
-        magics[:] = [m for m in magics if m != "init"]
+        raise TypecheckError(
+            inits[1], f"class '{node.name}' with deduced fields must have a single __init__"
+        )
+    if magics := node.get(ast.Attr.ClassMagic, List[str]):
+        magics_u = Codon.unwrap(magics)
+        filtered = [m for m in magics_u if m != "init"]
+        # TODO: wtf, use [:]
+        magics_u.clear()
+        magics_u.extend(filtered)
 
     # Rename only promoted copies that shadow existing class generics.
-    renames = {}
+    renames: Dict[str, str] = {}
 
+    @dataclass(init=False)
     class RenameGenerics(ast.NodeVisitor):
-        def visit_IdExpr(self, expr):
-            expr.value = renames.get(expr.value, expr.value)
+        renames: Dict[str, str]
 
-    rename = RenameGenerics()
+        def __init__(self, renames: Dict[str, str]):
+            self.renames = renames
+
+        def visit_IdExpr(self, expr):
+            expr.value = self.renames.get(expr.value, expr.value)
+
+    rename = RenameGenerics(renames)
     for param in inits[0].items[1:]:
         stars, name = param.get_name_with_stars()
         if param.is_generic() and name != "Self":
@@ -1267,31 +1426,39 @@ def auto_deduce_members(self: TypeVisitor, node: ast.ClassStmt, cls: cache.Class
             name_of_generic = utils.get_temporary_var(self.ctx, "init_type")
             cls.deduced_init_generics[name] = name_of_generic
             node.items.append(
-                ast.Param(name_of_generic, type=ast.IdExpr(ast.types.Stdlib.Type), status=ast.Param.Status.Generic)
+                ast.Param(
+                    name_of_generic,
+                    type=ast.IdExpr(ast.types.Stdlib.Type),
+                    status=ast.Param.Status.Generic,
+                )
             )
     # Infer the actual field types for each class specialization.
     node.items.extend(ast.Param(member) for member in sorted(members))
     return True
 
 
-def get_class_methods(self: TypeVisitor, node: ast.Stmt | None):
+def get_class_methods(self: TypeVisitor, node: ast.Stmt | None) -> List[ast.Stmt]:
     """
     Return a list of all statements within a given class suite.
     Checks each suite recursively, and assumes that each statement is either
     a function, a class or a docstring.
     """
-    match node:
-        case None:
-            return []
+    result: List[ast.Stmt] = []
+    # TODO: move this within Match as case None!
+    if node is None:
+        return result
+    node_u = Codon.unwrap(node)
+    match node_u:
         case ast.SuiteStmt(items=items):
             for i in items:
-                yield from get_class_methods(self, i)
+                result.extend(get_class_methods(self, i))
         case ast.FunctionStmt() | ast.ClassStmt():
-            yield node
+            result.append(node_u)
         case ast.ExprStmt(expr=ast.StringExpr()):
             pass
         case _:
-            raise TypecheckError(node, "unexpected expression in class definition")
+            raise TypecheckError(node_u, "unexpected expression in class definition")
+    return result
 
 
 def transform_nested_classes(
@@ -1305,18 +1472,19 @@ def transform_nested_classes(
 
     # If class B is nested within A, it's name is always A.B, never B itself.
     # Ensure that parent class name is appended
-    for stmt in get_class_methods(self, cast(ast.Stmt, node.suite)):
+    for stmt in get_class_methods(self, node.suite):
         if isinstance(stmt, ast.ClassStmt):
-            orig_name = stmt.name
+            cls_stmt = cast(ast.ClassStmt, stmt)
+            orig_name = cls_stmt.name
             parent_name = node.name
-            stmt.name = f"{parent_name}.{orig_name}"
-            transformed = self.visit_stmt(stmt)
+            cls_stmt.name = f"{parent_name}.{orig_name}"
+            transformed = self.visit_stmt(cls_stmt)
             if isinstance(transformed, ast.SuiteStmt):
                 name = ""
-                for child in transformed.items:
+                for child in cast(ast.SuiteStmt, transformed).items:
                     if isinstance(child, ast.ClassStmt):
                         cls_stmts.append(child)
-                        name = child.name
+                        name = cast(ast.ClassStmt, child).name
                     elif isinstance(child, ast.AssignStmt):
                         var_stmts.append(child)
                     else:
@@ -1344,14 +1512,15 @@ def codegen_magic(
     @li GPU: __to_gpu__, __from_gpu__, __from_gpu_new__
     """
 
-    ret = None
-    fn_args = []
-    stmts = []
+    ret: ast.Expr | None = None
+    fn_args: List[ast.Param] = []
+    stmts: List[ast.Stmt] = []
     attrs = [ast.Attr.AutoGenerated]
     # Tuples: def __new__() -> T (internal)
     args = [arg.clone() for arg in all_args]
 
-    M = lambda value: ast.DotExpr(ast.IdExpr(Stdlib.Magic), member=value)
+    def M(value: str) -> ast.Expr:
+        return ast.DotExpr(ast.IdExpr(Stdlib.Magic), member=value)
 
     if magic == "new":
         ret = type_expr.clone()
@@ -1361,8 +1530,8 @@ def codegen_magic(
                 fn_args.append(
                     ast.Param(
                         arg.name,
-                        type=None if arg.type is None else arg.type.clone(),
-                        default=None if arg.default is None else arg.default.clone(),
+                        type=None if arg.type is None else Codon.unwrap(arg.type).clone(),
+                        default=None if arg.default is None else Codon.unwrap(arg.default).clone(),
                     )
                 )
             attrs.append(ast.Attr.Internal)
@@ -1384,8 +1553,8 @@ def codegen_magic(
                     ast.CallExpr(
                         ast.DotExpr(ast.CallExpr(ast.IdExpr(Stdlib.Super)), member="__init__"),
                         items=[
-                            ast.StarExpr(ast.IdExpr("_args")),
-                            ast.KeywordStarExpr(expr=ast.IdExpr("_kwargs")),
+                            cast(ast.Expr, ast.StarExpr(ast.IdExpr("_args"))),
+                            cast(ast.Expr, ast.KeywordStarExpr(expr=ast.IdExpr("_kwargs"))),
                         ],
                     )
                 ),
@@ -1395,8 +1564,8 @@ def codegen_magic(
             fn_args.append(
                 ast.Param(
                     arg.name,
-                    type=None if arg.type is None else arg.type.clone(True),
-                    default=None if arg.default is None else arg.default.clone(),
+                    type=None if arg.type is None else Codon.unwrap(arg.type).clone(True),
+                    default=None if arg.default is None else Codon.unwrap(arg.default).clone(),
                 )
             )
             stmts.append(
@@ -1419,7 +1588,10 @@ def codegen_magic(
     elif magic == "getitem":
         # Tuples: def __getitem__(self: T, index: int)
         fn_args.extend(
-            [ast.Param("self", type=type_expr.clone()), ast.Param("index", type=ast.IdExpr(Stdlib.Int64))]
+            [
+                ast.Param("self", type=type_expr.clone()),
+                ast.Param("index", type=ast.IdExpr(Stdlib.Int64)),
+            ]
         )
         stmts.append(
             ast.ReturnStmt(expr=ast.CallExpr(M(magic), [ast.IdExpr("self"), ast.IdExpr("index")]))
@@ -1456,7 +1628,9 @@ def codegen_magic(
                 ast.Param("self", type=type_expr.clone()),
                 ast.Param(
                     "dest",
-                    type=ast.IndexExpr(ast.IdExpr(ast.types.Stdlib.Ptr), index=ast.IdExpr(Stdlib.UInt8)),
+                    type=ast.IndexExpr(
+                        ast.IdExpr(ast.types.Stdlib.Ptr), index=ast.IdExpr(Stdlib.UInt8)
+                    ),
                 ),
             ]
         )
@@ -1468,12 +1642,16 @@ def codegen_magic(
         fn_args.append(
             ast.Param(
                 "src",
-                type=ast.IndexExpr(ast.IdExpr(ast.types.Stdlib.Ptr), index=ast.IdExpr(Stdlib.UInt8)),
+                type=ast.IndexExpr(
+                    ast.IdExpr(ast.types.Stdlib.Ptr), index=ast.IdExpr(Stdlib.UInt8)
+                ),
             )
         )
         ret = type_expr.clone()
         stmts.append(
-            ast.ReturnStmt(expr=ast.CallExpr(M(magic), [ast.IdExpr("src"), type_expr.clone()]))
+            ast.ReturnStmt(
+                expr=ast.CallExpr(M(magic), [cast(ast.Expr, ast.IdExpr("src")), type_expr.clone()])
+            )
         )
     elif magic == "to_py":
         # def __to_py__(self: T) -> Ptr[u8]
@@ -1526,7 +1704,7 @@ def codegen_magic(
     else:
         assert False, f"invalid magic {magic}"
 
-    fn = ast.FunctionStmt(f"__{magic}__", ret=ret, items=fn_args, suite=ast.SuiteStmt(*stmts))
+    fn = ast.FunctionStmt(f"__{magic}__", ret=ret, items=fn_args, suite=ast.SuiteStmt(stmts))
     for attribute in attrs:
         fn.set(attribute)
     return fn
@@ -1534,11 +1712,17 @@ def codegen_magic(
 
 def generate_kw_id(self: TypeVisitor, names: List[str] | None = None) -> int:
     if names:
-        key = "".join(f"{len(name.encode('utf-8', 'surrogateescape'))}:{name}" for name in names)
+        names_u = Codon.unwrap(names)
+        if CODON:
+            key = "".join(f"{len(name)}:{name}" for name in names_u)
+        else:
+            key = "".join(
+                f"{len(name.encode('utf-8', 'surrogateescape'))}:{name}" for name in names_u
+            )
         # Each ordered sequence of names gets its own tuple layout. Cache each
         # sequence and use its integer ID in the corresponding FixedDict type.
         if key not in self.ctx.cache.generated_kw_tuples:
-            self.ctx.cache.generated_tuple_names.append(names)
+            self.ctx.cache.generated_tuple_names.append(names_u)
             self.ctx.cache.generated_kw_tuples[key] = len(self.ctx.cache.generated_kw_tuples) + 1
         return self.ctx.cache.generated_kw_tuples[key]
     return 0
@@ -1557,12 +1741,16 @@ def generate_tuple(ctx: TypeContext, count: int, generate_new: bool = True) -> a
         assert cls_data is not None and count <= len(cls_data.fields), "tuple too large"
         for idx in range(count):
             field = cls_data.fields[idx]
-            assert isinstance(field.type_expr, ast.IdExpr)
+            assert field.type_expr is not None and isinstance(
+                Codon.unwrap(field.type_expr), ast.IdExpr
+            )
+            assert field.type is not None
+            field_type = Codon.unwrap(field.type)
             tuple_type.generics.append(
                 ast.types.Generic(
-                    field.type_expr.value,
-                    field.type,
-                    field.type.require_link.id,
+                    cast(ast.IdExpr, Codon.unwrap(field.type_expr)).value,
+                    field_type,
+                    field_type.require_link.id,
                     ast.types.Type.Behaviour.Runtime,
                 )
             )
@@ -1571,8 +1759,8 @@ def generate_tuple(ctx: TypeContext, count: int, generate_new: bool = True) -> a
     result = value.type.require_cls
     if generate_new and count not in ctx.cache.generated_tuples:
         ctx.cache.generated_tuples.add(count)
-        new_args = []
-        type_args = []
+        new_args: List[ast.Param] = []
+        type_args: List[ast.Expr] = []
         for idx in range(count):
             new_args.append(ast.Param(f"item{idx + 1}", type=ast.IdExpr(f"T{idx + 1}")))
             type_args.append(ast.IdExpr(f"T{idx + 1}"))
@@ -1585,10 +1773,10 @@ def generate_tuple(ctx: TypeContext, count: int, generate_new: bool = True) -> a
         )
         fn.set(ast.Attr.Internal)
 
-        extension = ast.ClassStmt(ast.types.Stdlib.Tuple, suite=fn)
-        extension.set(ast.Attr.Extend)
-        extension.set(ast.Attr.AutoGenerated)
-        extension = ast.SuiteStmt(extension)
+        extension_cls = ast.ClassStmt(ast.types.Stdlib.Tuple, suite=fn)
+        extension_cls.set(ast.Attr.Extend)
+        extension_cls.set(ast.Attr.AutoGenerated)
+        extension: ast.Stmt = ast.SuiteStmt(extension_cls)
         ctx.cache.scope(extension)
 
         stdlib.ctx.prepare_checkpoint()
@@ -1598,6 +1786,7 @@ def generate_tuple(ctx: TypeContext, count: int, generate_new: bool = True) -> a
         ):
             from . import typecheck_node
 
-            extension = typecheck_node(stdlib.ctx, extension, sweep_force_realize=False)
-            ctx.preamble.add(extension)
+            checked_ext = typecheck_node(stdlib.ctx, extension, sweep_force_realize=False)
+            if checked_ext is not None:
+                ctx.preamble.add(checked_ext)
     return result

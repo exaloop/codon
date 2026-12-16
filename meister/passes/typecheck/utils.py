@@ -1,16 +1,15 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
+import copy
 import sys
-from typing import TYPE_CHECKING
-
-from ...ast.types import Stdlib
-from ... import ast, cache
-from typing import cast
 from contextlib import contextmanager
 from dataclasses import dataclass
-from ...bridge import Callable, Dict, List, Set, Tuple
+from typing import TYPE_CHECKING, cast
+
+from ... import ast, cache
+from ...ast.types import Stdlib
+from ...bridge import Codon, Dict, List, Set, Tuple
 from ...error import ErrorMessage, ParserErrors, TypecheckError
 from . import infer
 from .classes import generate_tuple
@@ -43,7 +42,7 @@ class PartialCallData:
     # set if calling a partial type itself
     var: str = ""
     # mask of known arguments
-    known: str = ""
+    known: List[ast.types.Class.Flag]
     # partial *args/**kwargs expressions
     args: ast.Expr | None = None
     kw_args: ast.Expr | None = None
@@ -52,7 +51,7 @@ class PartialCallData:
         self.empty_expansions = []
         self.is_partial = False
         self.var = ""
-        self.known = ""
+        self.known = []
         self.args = None
         self.kw_args = None
 
@@ -64,16 +63,20 @@ def best_method(
     Select the best method indicated of an object that matches the given argument
     types. See @c findMatchingMethods for details.
     """
-    call_args = []
+    call_args: List[ast.CallExpr.Arg] = []
     for arg in args:
-        if isinstance(arg, ast.types.Type):
-            # dummy expression
-            call_args.append(ast.CallExpr.Arg(value=ast.NoneExpr(type=arg)))
-        elif isinstance(arg, ast.Expr):
-            call_args.append(ast.CallExpr.Arg(value=arg))
+        if arg is None:
+            call_args.append(ast.CallExpr.Arg(value=ast.NoneExpr()))
         else:
-            # dummy expression
-            call_args.append(ast.CallExpr.Arg(name=arg[0], value=ast.NoneExpr(type=arg[1])))
+            a = Codon.unwrap(arg)
+            if isinstance(a, ast.types.Type):
+                # dummy expression
+                call_args.append(ast.CallExpr.Arg(value=ast.NoneExpr(type=a)))
+            elif isinstance(a, ast.Expr):
+                call_args.append(ast.CallExpr.Arg(value=a))
+            elif isinstance(a, tuple):
+                # dummy expression
+                call_args.append(ast.CallExpr.Arg(name=a[0], value=ast.NoneExpr(type=a[1])))
     methods = find_method(ctx, typ, member)
     if matches := matching_methods(ctx, typ, methods, call_args):
         return matches[0]
@@ -93,7 +96,7 @@ def matching_methods(
     """
 
     # Pick the last method that accepts the given arguments.
-    results = []
+    results: List[ast.types.Function] = []
     pending_literals = any(isinstance(arg.value, ast.DictExpr) for arg in args)
     fixed = [True] * len(args) if pending_literals else []
     for method in methods:
@@ -104,15 +107,24 @@ def matching_methods(
         if not partial and not (typ and typ.partial) and not accepts_call_shape(ctx, method, args):
             continue
         fn = instantiate(ctx, method, typ).func
-        candidate_fixed = [] if pending_literals else None
-        if fn and match_callable(
-            ctx, fn, args, captured=partial, instantiated=True, fixed_literals=candidate_fixed
-        ) >= 0:
+        candidate_fixed: List[bool] | None = [] if pending_literals else None
+        if (
+            fn is not None
+            and match_callable(
+                ctx,
+                Codon.unwrap(fn),
+                args,
+                captured=partial,
+                instantiated=True,
+                fixed_literals=candidate_fixed,
+            )
+            >= 0
+        ):
             results.append(method)
-            for index in range(len(fixed)):
-                fixed[index] = (
-                    fixed[index] and index < len(candidate_fixed) and candidate_fixed[index]
-                )
+            if candidate_fixed is not None:
+                cf_u = Codon.unwrap(candidate_fixed)
+                for index in range(len(fixed)):
+                    fixed[index] = fixed[index] and index < len(cf_u) and cf_u[index]
     # Ordinary dict interpretation wins if any viable overload accepts it.
     # Keep only the representation hint; parameter binding does the expansion.
     for index, arg in enumerate(args):
@@ -124,12 +136,14 @@ def matching_methods(
     return results
 
 
-def get_partial_arg_types(fn, partial):
+def get_partial_arg_types(
+    fn: ast.types.Function, partial: ast.types.Class | None
+) -> List[ast.types.Type | None]:
     """
     Types captured by a partial, indexed by AST parameter (including generics).
     The trailing *args tuple is separate from the fixed captured arguments.
     """
-    result = [None] * len(fn.ast.items)
+    result: List[ast.types.Type | None] = [None for _ in range(len(fn.ast.items))]
     if partial:
         captured = iter(partial[1].require_cls)
         for idx, flag in enumerate(partial.partial_mask):
@@ -145,14 +159,20 @@ def get_call_default(ctx, param):
     """An unannotated None default participates in optional inference at calls."""
     from . import TypeVisitor
 
-    node = (
-        ast.CallExpr(
-            ast.InstantiateExpr(
-                ast.IdExpr(ast.types.Stdlib.Optional), [ast.IdExpr(ast.types.Stdlib.NoneType)]
-            )
+    node: ast.Expr = (
+        cast(
+            ast.Expr,
+            ast.CallExpr(
+                ast.InstantiateExpr(
+                    ast.IdExpr(ast.types.Stdlib.Optional),
+                    [cast(ast.Expr, ast.IdExpr(ast.types.Stdlib.NoneType))],
+                )
+            ),
         )
-        if isinstance(param.default, ast.NoneExpr) and not param.type
-        else param.default.clone(clean=True)
+        if param.default is not None
+        and isinstance(Codon.unwrap(param.default), ast.NoneExpr)
+        and not param.type
+        else Codon.unwrap(param.default).clone(clean=True)
     )
     return TypeVisitor(ctx).visit_expr(node)
 
@@ -188,19 +208,19 @@ def get_call_arg_type(ctx, fn, param_idx, value_idx, actual):
     return expected
 
 
-_callable_probes = []
+_callable_probes: List[ast.types.Type.UnifyContext] = []
 
 
 def can_call(
-    ctx,
-    fn,
-    args,
-    partial=None,
-    preserve_unions=None,
-    undo=None,
-    probing=False,
-    fixed_dict_args=None,
-):
+    ctx: TypeContext,
+    fn: ast.types.Type,
+    args: List[ast.CallExpr.Arg],
+    partial: ast.types.Class | None = None,
+    preserve_unions: List[bool] | None = None,
+    undo: ast.types.Type.UnifyContext | None = None,
+    probing: bool = False,
+    fixed_dict_args: List[bool] | None = None,
+) -> int:
     """
     Match the same slots, coercions and defaults as a real call.
 
@@ -213,11 +233,17 @@ def can_call(
 
     if undo is None:
         return match_callable(
-            ctx, fn, args, captured=partial, preserve_unions=preserve_unions,
+            ctx,
+            fn,
+            args,
+            captured=partial,
+            preserve_unions=preserve_unions,
             fixed_literals=fixed_dict_args,
         )
     if fixed_dict_args is not None:
         fixed_dict_args[:] = [False] * len(args)
+
+    fn_u = fn.require_func
 
     def argument_type(index, expected):
         value = args[index].value
@@ -228,28 +254,32 @@ def can_call(
                 fixed_dict_args[index] = fixed
             return instantiate(
                 ctx,
-                get_stdlib_type(ctx, ast.types.Stdlib.FixedDict if fixed else ast.types.Stdlib.Dict),
+                get_stdlib_type(
+                    ctx, ast.types.Stdlib.FixedDict if fixed else ast.types.Stdlib.Dict
+                ),
             )
         return value.type
 
     if preserve_unions is not None:
         preserve_unions[:] = [False] * len(args)
-    captured = get_partial_arg_types(fn, partial)
+    captured = get_partial_arg_types(fn_u, partial)
     known = partial.partial_mask if partial else []
-    non_inferrable = fn.ast.get_non_inferrable_generics()
+    non_inferrable = fn_u.ast.get_non_inferrable_generics()
     try:
-        score, (star, kwstar, slots, is_partial) = reorder_named_args(ctx, fn, args, known)
-    except (ReorderError, TypecheckError):
+        score, (star, kwstar, slots, is_partial) = reorder_named_args(ctx, fn_u, args, known)
+    except ReorderError:
+        return -1
+    except TypecheckError:
         return -1
 
     visitor = TypeVisitor(ctx)
-    with with_class_generics(ctx, fn, func=True):
+    with with_class_generics(ctx, fn_u, func=True):
         provided = vi = gi = 0
-        replacements = [None] * len(fn)
+        replacements: List[ast.types.Type | None] = [None for _ in range(len(fn_u))]
 
         def wrap(actual, expected):
-            _, wrapped, conversion = can_wrap_expr(ctx, actual, expected, fn)
-            if conversion is None and expected.is_runtime:
+            _, wrapped, _, has_wrapper = can_wrap_expr(ctx, actual, expected, fn_u)
+            if not has_wrapper and expected.is_runtime:
                 # special case: @no_argument_wrap prevents needed static wrapping
                 wrapped = get_underlying_static_type(ctx, actual)
             wrapped = wrapped or actual
@@ -258,9 +288,9 @@ def can_call(
             return expected if expected.cls else wrapped
 
         for si, slot in enumerate(slots):
-            param = fn.ast.items[si]
+            param = fn_u.ast.items[si]
             if param.is_generic():
-                expected = extract_func_generic(fn, gi)
+                expected = extract_func_generic(fn_u, gi)
                 gi += 1
                 if slot:
                     value = args[slot[0]].value
@@ -279,11 +309,12 @@ def can_call(
                 ):
                     return -1
                 continue
-            expected = fn[vi]
+            expected = fn_u[vi]
             vi += 1
-            actual = None
+            actual: ast.types.Type | None = None
             if si in {star, kwstar}:
-                values, names = [], []
+                values: List[ast.types.Type] = []
+                names: List[str] = []
                 supplied = {args[index].name for index in slot}
                 if partial and si == star:
                     values.extend(partial[1].require_cls.generics[-1].type.require_cls)
@@ -301,19 +332,25 @@ def can_call(
                     else None
                 )
                 for index in slot:
-                    values.append(argument_type(index, annotation))
+                    arg_t = argument_type(index, annotation)
+                    assert arg_t is not None
+                    values.append(Codon.unwrap(arg_t))
                     if si == kwstar:
                         names.append(args[index].name)
-                if annotation:
+                if annotation is not None:
+                    ann_u = Codon.unwrap(annotation)
                     # Typed variadics coerce each element before building their tuple.
                     for index, value in enumerate(values):
-                        converted = wrap(value, annotation)
-                        if not converted:
+                        converted = wrap(value, ann_u)
+                        if converted is None:
                             return -1
-                        values[index] = converted
+                        values[index] = Codon.unwrap(converted)
                 actual = (
-                    make_literal_tuple_type(ctx, values) if literal_tuple
-                    else instantiate(ctx, generate_tuple(ctx, len(values)), values)
+                    cast(ast.types.Type, make_literal_tuple_type(ctx, values))
+                    if literal_tuple
+                    else cast(
+                        ast.types.Type, instantiate(ctx, generate_tuple(ctx, len(values)), values)
+                    )
                 )
                 if si == kwstar:
                     from .classes import generate_kw_id
@@ -322,13 +359,16 @@ def can_call(
                         generate_kw_id(visitor, names), cache=ctx.cache
                     )
                     actual = instantiate(
-                        ctx, get_stdlib_type(ctx, ast.types.Stdlib.FixedDict), [identifier, actual]
+                        ctx,
+                        get_stdlib_type(ctx, ast.types.Stdlib.FixedDict),
+                        [cast(ast.types.Type, identifier), Codon.unwrap(actual)],
                     )
             elif slot:
                 index = slot[0]
                 actual = argument_type(index, expected)
                 if (
                     preserve_unions is not None
+                    and actual is not None
                     and actual.union
                     and expected.union
                     and actual.unify(expected, None) >= 0
@@ -342,48 +382,49 @@ def can_call(
                 actual = visitor.visit_expr(
                     ast.IdExpr(get_unmangled_name(ctx, param.name)[1:])
                 ).type
-            if not actual:
+            if actual is None:
                 continue
+            actual_u = Codon.unwrap(actual)
             selected = get_call_arg_type(
-                ctx, fn, si, vi - 1, get_underlying_static_type(ctx, actual)
+                ctx, fn_u, si, vi - 1, get_underlying_static_type(ctx, actual_u)
             )
-            if not wrap(actual, selected):
+            if not wrap(actual_u, selected):
                 return -1
             if not probing and selected is not expected:
                 # The signature is private; preserve the call's union specialization.
                 replacements[vi - 1] = selected
-                if not fn.ast.ret and fn.ret_type.can_realize():
-                    fn.generics[1].type = instantiate(
-                        ctx, get_function(ctx, fn.func_name).type.ret_type
+                if not fn_u.ast.ret and fn_u.ret_type.can_realize():
+                    fn_u.generics[1].type = instantiate(
+                        ctx, get_function(ctx, fn_u.func_name).type.ret_type
                     )
         if any(replacements):
-            fn.replace_arg_types(replacements)
+            fn_u.replace_arg_types(replacements)
         # Defaults are applied after argument inference, just as at real calls.
         if not probing and not is_partial:
             gi = 0
             for si, slot in enumerate(slots):
-                param = fn.ast.items[si]
+                param = fn_u.ast.items[si]
                 if param.is_generic():
-                    expected = extract_func_generic(fn, gi)
+                    expected = extract_func_generic(fn_u, gi)
                     gi += 1
                     if expected.unbound and param.default:
                         default = visitor.visit_expr(param.default.clone(clean=True))
                         if extract_type(ctx, default).unify(expected, undo) < 0:
                             return -1
-        return score + int(provided == len(fn.func_generics))
+        return score + int(provided == len(fn_u.func_generics))
 
 
 def match_callable(
-    ctx,
-    typ,
-    args,
-    return_type=None,
-    undo=None,
-    captured=None,
-    preserve_unions=None,
-    instantiated=False,
-    fixed_literals=None,
-):
+    ctx: TypeContext,
+    typ: ast.types.Type,
+    args: List[ast.CallExpr.Arg],
+    return_type: ast.types.Type | None = None,
+    undo: ast.types.Type.UnifyContext | None = None,
+    captured: ast.types.Class | None = None,
+    preserve_unions: List[bool] | None = None,
+    instantiated: bool = False,
+    fixed_literals: List[bool] | None = None,
+) -> int:
     """
     Shared entry for CallableTrait, Callable adapters, and static call probes.
     """
@@ -414,15 +455,20 @@ def match_callable(
             fn = instantiate(ctx, methods[0], cls).func
         elif cls.func:
             fn = cls.func if instantiated else instantiate(ctx, cls).func
-        if fn:
-            score = can_call(ctx, fn, args, part, preserve_unions, changes, probing, fixed_literals)
+        if fn is not None:
+            fn_u = Codon.unwrap(fn)
+            score = can_call(
+                ctx, fn_u, args, part, preserve_unions, changes, probing, fixed_literals
+            )
             if score < 0:
                 return -1
-            if not probing and return_type and fn.can_realize():
-                realized = infer.realize(ctx, fn)
-                if not realized or fn.ret_type.unify(realized.ret_type, changes) < 0:
+            if not probing and return_type and fn_u.can_realize():
+                realized = infer.realize(ctx, fn_u)
+                if not realized or fn_u.ret_type.unify(realized.require_func.ret_type, changes) < 0:
                     return -1
-            return score if not return_type or return_type.unify(fn.ret_type, changes) >= 0 else -1
+            return (
+                score if not return_type or return_type.unify(fn_u.ret_type, changes) >= 0 else -1
+            )
         parameters = cls[0].require_cls
         # Function pointers have a fixed ABI and no AST parameters/defaults to reorder.
         if len(parameters) != len(args):
@@ -462,14 +508,22 @@ def wrap_expr(
     from . import TypeVisitor
 
     assert expr.type
-    can_wrap, _, wrapper = can_wrap_expr(
-        ctx, expr.type, expected_type, callee, allow_unwrap, isinstance(expr, ast.EllipsisExpr)
-    )
+    orig_type = expr.type
+
     # TODO: get rid of this line one day!
     if not expr.type.is_runtime and (not expected_type or expected_type.is_runtime):
         expr.type = get_underlying_static_type(ctx, expr.type)
-    if can_wrap and wrapper:
-        expr = TypeVisitor(ctx).visit_expr(wrapper(expr))
+    can_wrap, _, wrapped_expr, has_wrapper = can_wrap_expr(
+        ctx,
+        orig_type,
+        expected_type,
+        callee,
+        allow_unwrap,
+        isinstance(expr, ast.EllipsisExpr),
+        expr=expr,
+    )
+    if can_wrap and has_wrapper and wrapped_expr is not None:
+        expr = TypeVisitor(ctx).visit_expr(Codon.unwrap(wrapped_expr))
     return can_wrap, expr
 
 
@@ -480,13 +534,15 @@ def can_wrap_expr(
     callee: ast.types.Function | None = None,
     allow_unwrap: bool = True,
     is_ellipsis: bool = False,
-):
+    expr: ast.Expr | None = None,
+) -> Tuple[bool, ast.types.Type | None, ast.Expr | None, bool]:
     from . import TypeVisitor
 
     expected_class = expected_type.cls if expected_type else None
     expr_class = expr_type.cls
-    wrapped_type = None
-    wrapper: Callable[[ast.Expr], ast.Expr] | None = None
+    wrapped_type: ast.types.Type | None = None
+    wrapped_expr: ast.Expr | None = None
+    has_wrapper = False
     if (
         callee
         and callee.ast
@@ -494,38 +550,50 @@ def can_wrap_expr(
             ast.types.mangle("std.internal.attributes", func="no_argument_wrap")
         )
     ):
-        return True, expected_type, None  # do not wrap
+        return True, expected_type, None, False  # do not wrap
 
     # An ordinary tuple parameter may forget the literal values in its argument.
     if (
-        expr_class and expr_class.literal_tuple and expected_class
+        expr_class
+        and expr_class.literal_tuple
+        and expected_class
         and not expected_class.literal_tuple
         and expected_class.name in (ast.types.Stdlib.Tuple, "__NTuple__")
     ):
-        storage = get_tuple_storage_type(ctx, expr_class)
-        return True, storage, lambda expr: cast_tuple_representation(ctx, expr, storage)
+        storage = get_tuple_storage_type(ctx, Codon.unwrap(expr_class))
+        wrapped_type = storage
+        if expr is not None:
+            wrapped_expr = cast_tuple_representation(ctx, Codon.unwrap(expr), storage)
+        return True, wrapped_type, wrapped_expr, True
 
     # Case: types are wrapped in TypeWrap when type is not expected
     if callee and expr_type == ast.types.Stdlib.Type:
-        expr_type = extract_class_type(ctx, expr_type)
-        if not expr_type:
-            return False, None, None
+        expr_cls = extract_class_type(ctx, expr_type)
+        if not expr_cls:
+            return False, None, None, False
         # Any type with a zero-argument __iter__ can satisfy a Generator parameter through
         # normal method lookup.
         if expected_class == ast.types.Stdlib.Generator and best_method(
-            ctx, expr_type, "__iter__", []
+            ctx, expr_cls, "__iter__", []
         ):
             iterator = TypeVisitor(ctx).visit_expr(
-                ast.CallExpr(ast.DotExpr(ast.IdExpr(expr_type.realized_name()), "__iter__"))
+                ast.CallExpr(ast.DotExpr(ast.IdExpr(expr_cls.realized_name()), "__iter__"))
             )
-            return True, iterator.type, lambda value: ast.CallExpr(ast.DotExpr(value, "__iter__"))
+            wrapped_type = iterator.type
+            if expr is not None:
+                wrapped_expr = ast.CallExpr(ast.DotExpr(Codon.unwrap(expr), "__iter__"))
+            return True, wrapped_type, wrapped_expr, True
         if not expected_class or expected_class != ast.types.Stdlib.Type:
-            wrapped_type = instantiate(ctx, ast.types.Stdlib.TypeWrap, [expr_type])
-            wrapper = lambda value: ast.CallExpr(
-                ast.IdExpr(ast.types.Stdlib.TypeWrap),
-                items=[value],
+            wrapped_type = instantiate(
+                ctx, ast.types.Stdlib.TypeWrap, [cast(ast.types.Type, expr_cls)]
             )
-        return True, wrapped_type, wrapper
+            has_wrapper = True
+            if expr is not None:
+                wrapped_expr = ast.CallExpr(
+                    ast.IdExpr(ast.types.Stdlib.TypeWrap),
+                    items=[Codon.unwrap(expr)],
+                )
+        return True, wrapped_type, wrapped_expr, has_wrapper
     if (expected_type is None or expected_type.is_runtime) and not expr_type.is_runtime:
         expr_type = get_underlying_static_type(ctx, expr_type)
         expr_class = expr_type.cls
@@ -534,7 +602,7 @@ def can_wrap_expr(
     hints = {Stdlib.Generator, Stdlib.Float, Stdlib.Optional, Stdlib.PyObject}
     # argument type not yet known.
     if expr_class is None and expected_class and expected_class.name in hints:
-        return False, None, None  # arg type not yet known.
+        return False, None, None, False  # arg type not yet known.
 
     # Use Capsule ONLY if the type signature explicitly asks for it!
     if (
@@ -544,46 +612,52 @@ def can_wrap_expr(
         and expr_class
         and expr_class != ast.types.Stdlib.Capsule
     ):
-        wrapped_type = instantiate(ctx, ast.types.Stdlib.Capsule, [expr_class])
-
-        def wrap_capsule(value: ast.Expr) -> ast.Expr:
+        wrapped_type = instantiate(
+            ctx, ast.types.Stdlib.Capsule, [cast(ast.types.Type, Codon.unwrap(expr_class))]
+        )
+        has_wrapper = True
+        if expr is not None:
+            value = Codon.unwrap(expr)
             match value:
-                case ast.CallExpr(expr=expr, items=[item]) if (
-                    is_function_expr(expr, ast.types.mangle(cls=Stdlib.Capsule, func="_get")) and item
+                case ast.CallExpr(expr=c_expr, items=[item]) if (
+                    is_function_expr(c_expr, ast.types.mangle(cls=Stdlib.Capsule, func="_get"))
+                    and item
                 ):
                     # Do not wrap already wrapped vars
-                    return item.value
+                    wrapped_expr = item.value
                 case _:
-                    return ast.CallExpr(
-                        ast.IdExpr(ast.types.mangle(cls=Stdlib.Capsule, func="_make")), items=[value]
+                    wrapped_expr = ast.CallExpr(
+                        ast.IdExpr(ast.types.mangle(cls=Stdlib.Capsule, func="_make")),
+                        items=[value],
                     )
-
-        wrapper = wrap_capsule
     elif (
         expected_class
         and expected_class != ast.types.Stdlib.Any
         and expr_class
         and expr_class == ast.types.Stdlib.Any
     ):
-        wrapped_type = expected_class
-
-        def unwrap_any(value: ast.Expr) -> ast.Expr:
-            realized = infer.realize(ctx, expected_class)
+        exp_cls_any = Codon.unwrap(expected_class)
+        wrapped_type = exp_cls_any
+        has_wrapper = True
+        if expr is not None:
+            realized = infer.realize(ctx, exp_cls_any)
             assert realized
-            return ast.CallExpr(
+            wrapped_expr = ast.CallExpr(
                 ast.IdExpr(ast.types.Stdlib.OptionalUnwrap),
-                items=[value, ast.IdExpr(realized.realized_name())],
+                items=[Codon.unwrap(expr), ast.IdExpr(realized.realized_name())],
             )
-
-        wrapper = unwrap_any
     elif (
         expected_class
         and expected_class == (ast.types.Stdlib.Any)
         and expr_class
         and expr_class != (ast.types.Stdlib.Any)
     ):
-        wrapped_type = expected_class
-        wrapper = lambda value: ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Any), items=[value])
+        wrapped_type = Codon.unwrap(expected_class)
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.IdExpr(ast.types.Stdlib.Any), items=[Codon.unwrap(expr)]
+            )
     elif (
         expected_class
         and expected_class == ast.types.Stdlib.Generator
@@ -591,17 +665,29 @@ def can_wrap_expr(
         and expr_class != expected_class.name
         and not is_ellipsis
     ):
+        ec_u = Codon.unwrap(expr_class)
         # Select proper overload for type
-        method = best_method(ctx, expr_class, "__iter__", [expr_class])
+        method = best_method(ctx, ec_u, "__iter__", [cast(ast.types.Type, ec_u)])
         if not method:
             # Do not wrap already wrapped vars
-            return False, None, None
+            return False, None, None, False
         # Note: do not do this in pipelines (TODO: why?)
-        wrapped_type = instantiate(ctx, method, expr_class).ret_type
-        wrapper = lambda value: ast.CallExpr(ast.DotExpr(value, member="__iter__"), items=[])
-    elif expected_class and expected_class == Stdlib.Float and expr_class and expr_class == Stdlib.Int:
-        wrapped_type = instantiate(ctx, expected_class)
-        wrapper = lambda value: ast.CallExpr(ast.IdExpr(Stdlib.Float), items=[value])
+        wrapped_type = instantiate(ctx, Codon.unwrap(method), ec_u).ret_type
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.DotExpr(Codon.unwrap(expr), member="__iter__"), items=[]
+            )
+    elif (
+        expected_class
+        and expected_class == Stdlib.Float
+        and expr_class
+        and expr_class == Stdlib.Int
+    ):
+        wrapped_type = instantiate(ctx, Codon.unwrap(expected_class))
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(ast.IdExpr(Stdlib.Float), items=[Codon.unwrap(expr)])
     elif (
         callee is None
         and expected_class
@@ -610,37 +696,51 @@ def can_wrap_expr(
         and expr_class != ast.types.Stdlib.Bool
     ):
         # Do not do this in function calls---only use for if-else wrapping
-        wrapped_type = instantiate(ctx, expected_class)
-        wrapper = lambda value: ast.CallExpr(ast.DotExpr(value, member="__bool__"), items=[])
+        wrapped_type = instantiate(ctx, Codon.unwrap(expected_class))
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.DotExpr(Codon.unwrap(expr), member="__bool__"), items=[]
+            )
     elif (
         expected_class
         and expected_class == ast.types.Stdlib.Optional
         and expr_class
         and expr_class != ast.types.Stdlib.Optional
     ):
+        exp_opt = Codon.unwrap(expected_class)
         # Converting NoneType to Optional[T] constructs an absent value.
         if expr_class == ast.types.Stdlib.NoneType:
-            wrapped_type = expected_class
-
-            def from_none(value):
+            wrapped_type = exp_opt
+            if expr is not None:
                 constructor = ast.IdExpr(
-                    ast.types.Stdlib.Optional, type=instantiate_type_var(ctx, expected_class)
+                    ast.types.Stdlib.Optional, type=instantiate_type_var(ctx, exp_opt)
                 )
-                member = ast.IdExpr(
-                    "T", type=instantiate_type_var(ctx, expected_class[0]), done=True
+                member = ast.IdExpr("T", type=instantiate_type_var(ctx, exp_opt[0]), done=True)
+                wrapped_expr = ast.CallExpr(
+                    ast.DotExpr(constructor, "_from_none"), [Codon.unwrap(expr), member]
                 )
-                return ast.CallExpr(ast.DotExpr(constructor, "_from_none"), [value, member])
-
-            return True, wrapped_type, from_none
-        expected_inner = expected_class[0]
-        _, inner_type, inner_wrapper = can_wrap_expr(
-            ctx, expr_class, expected_inner, callee, allow_unwrap, is_ellipsis
+            return True, wrapped_type, wrapped_expr, True
+        expected_inner = exp_opt[0]
+        _, inner_type, inner_expr, _ = can_wrap_expr(
+            ctx,
+            Codon.unwrap(expr_class),
+            expected_inner,
+            callee,
+            allow_unwrap,
+            is_ellipsis,
+            expr=expr,
         )
-        wrapped_type = instantiate(ctx, ast.types.Stdlib.Optional, [inner_type or expr_class])
-        wrapper = lambda value: ast.CallExpr(
-            ast.IdExpr(ast.types.Stdlib.Optional),
-            items=[value if inner_wrapper is None else inner_wrapper(value)],
+        inner_t: ast.types.Type = (
+            Codon.unwrap(inner_type) if inner_type is not None else Codon.unwrap(expr_class)
         )
+        wrapped_type = instantiate(ctx, ast.types.Stdlib.Optional, [inner_t])
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.IdExpr(ast.types.Stdlib.Optional),
+                items=[Codon.unwrap(expr) if inner_expr is None else Codon.unwrap(inner_expr)],
+            )
     elif (
         allow_unwrap
         and expected_class
@@ -658,23 +758,34 @@ def can_wrap_expr(
     ):
         # unwrap optional
         expression_inner = expr_class[0]
-        _, inner_type, inner_wrapper = can_wrap_expr(
-            ctx, expression_inner, expected_class, callee, allow_unwrap, is_ellipsis
+        _, inner_type, inner_expr, _ = can_wrap_expr(
+            ctx, expression_inner, expected_class, callee, allow_unwrap, is_ellipsis, expr=expr
         )
-        wrapped_type = instantiate(ctx, inner_type or expression_inner)
-        wrapper = lambda value: ast.CallExpr(
-            ast.IdExpr(ast.types.Stdlib.OptionalUnwrap),
-            items=[inner_wrapper(value) if inner_wrapper else value],
+        wrapped_type = instantiate(
+            ctx, Codon.unwrap(inner_type) if inner_type is not None else expression_inner
         )
-    elif expected_class and expected_class == Stdlib.PyObject and expr_class and expr_class != Stdlib.PyObject:
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.IdExpr(ast.types.Stdlib.OptionalUnwrap),
+                items=[Codon.unwrap(inner_expr) if inner_expr is not None else Codon.unwrap(expr)],
+            )
+    elif (
+        expected_class
+        and expected_class == Stdlib.PyObject
+        and expr_class
+        and expr_class != Stdlib.PyObject
+    ):
         # wrap to pyobj
         if not find_method(ctx, expr_class, "__to_py__"):
-            return False, None, None
-        wrapped_type = instantiate(ctx, expected_class)
-        wrapper = lambda value: ast.CallExpr(
-            ast.IdExpr(Stdlib.PyObject),
-            items=[ast.CallExpr(ast.DotExpr(value, member="__to_py__"))],
-        )
+            return False, None, None, False
+        wrapped_type = instantiate(ctx, Codon.unwrap(expected_class))
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.IdExpr(Stdlib.PyObject),
+                items=[ast.CallExpr(ast.DotExpr(Codon.unwrap(expr), member="__to_py__"))],
+            )
     elif (
         allow_unwrap
         and expected_class
@@ -682,43 +793,49 @@ def can_wrap_expr(
         and expr_class == Stdlib.PyObject
         and expected_class != Stdlib.PyObject
     ):
+        exp_py = Codon.unwrap(expected_class)
         # unwrap pyobj
-        if not find_method(ctx, expected_class, "__from_py__"):
-            return False, None, None
-        wrapped_type = instantiate(ctx, expected_class)
-        wrapper = lambda value: ast.CallExpr(
-            ast.DotExpr(ast.IdExpr(expected_class.name, type=expected_type), member="__from_py__"),
-            items=[ast.DotExpr(value, member="p")],
-        )
+        if not find_method(ctx, exp_py, "__from_py__"):
+            return False, None, None, False
+        wrapped_type = instantiate(ctx, exp_py)
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.DotExpr(ast.IdExpr(exp_py.name, type=expected_type), member="__from_py__"),
+                items=[ast.DotExpr(Codon.unwrap(expr), member="p")],
+            )
     elif (
         expected_class
         and expected_class == ast.types.Stdlib.Callable
         and expr_class
         and (expr_class.partial or expr_type.func or expr_class == ast.types.Stdlib.Function)
     ):
-        expected_args = expected_class[0].require_cls
+        exp_callable = Codon.unwrap(expected_class)
+        expected_args = exp_callable[0].require_cls
         call_args = [ast.CallExpr.Arg(ast.NoneExpr(type=g.type)) for g in expected_args.generics]
-        if match_callable(ctx, expr_class, call_args, expected_class[1]) < 0:
-            return False, None, None
+        if match_callable(ctx, Codon.unwrap(expr_class), call_args, exp_callable[1]) < 0:
+            return False, None, None, False
         wrapped_type = expected_type
-
-        def wrap_callable(value):
+        has_wrapper = True
+        if expr is not None:
+            value = Codon.unwrap(expr)
             value_class = value.type.require_cls
-            expected_class = wrapped_type.require_cls
+            expected_cls = Codon.unwrap(wrapped_type).require_cls
             changes = ast.types.Type.UnifyContext()
-            if match_callable(ctx, value_class, call_args, expected_class[1], changes) < 0:
+            if match_callable(ctx, value_class, call_args, expected_cls[1], changes) < 0:
                 raise TypecheckError(
-                    value, f"'{value_class}' does not match expected type '{expected_class}'"
+                    value, f"'{value_class}' does not match expected type '{expected_cls}'"
                 )
-            callable_args = expected_class[0].require_cls
+            callable_args = expected_cls[0].require_cls
             value_partial = value_class.partial
 
             ret_fn: ast.Expr | None = None
             data_arg: ast.Expr | None = None
             data_type = ast.IndexExpr(ast.IdExpr(Stdlib.Ptr), ast.IdExpr(Stdlib.UInt8))
             if value_partial:
-                value_class = infer.realize(ctx, value_class, force=True)
-                assert value_class
+                realized_vc = infer.realize(ctx, value_class, force=True)
+                assert realized_vc
+                value_class = Codon.unwrap(realized_vc).require_cls
                 fn_name = value_class.realized_name()
                 ret_fn = ast.IndexExpr(
                     ast.CallExpr(
@@ -735,8 +852,9 @@ def can_wrap_expr(
                 ret_fn = ast.IdExpr(fn_name)
                 data_arg = ast.CallExpr(data_type.clone())
             elif value_class.name == ast.types.Stdlib.Function:
-                value_class = infer.realize(ctx, value_class, force=True)
-                assert value_class
+                realized_vc = infer.realize(ctx, value_class, force=True)
+                assert realized_vc
+                value_class = Codon.unwrap(realized_vc).require_cls
                 fn_name = value_class.realized_name()
                 ret_fn = ast.CallExpr(
                     ast.IdExpr(value_class.realized_name()),
@@ -746,7 +864,7 @@ def can_wrap_expr(
                 assert False, f"bad type: {value_class!r}"
 
             # One stored template can adapt to several input/return signatures.
-            fn_name = f".proxy.{fn_name}.{expected_class.realized_name()}"
+            fn_name = f".proxy.{fn_name}.{expected_cls.realized_name()}"
             if not ctx.find_at(fn_name):
                 proxy = ast.FunctionStmt(
                     fn_name,
@@ -756,17 +874,20 @@ def can_wrap_expr(
                     ],
                     suite=ast.SuiteStmt(
                         ast.ReturnStmt(
-                            expr=ast.CallExpr(ret_fn, items=[ast.StarExpr(ast.IdExpr("args"))])
+                            expr=ast.CallExpr(
+                                Codon.unwrap(ret_fn), items=[ast.StarExpr(ast.IdExpr("args"))]
+                            )
                         )
                     ),
                 )
                 TypeVisitor(ctx).visit_stmt(proxy)
-            return ast.CallExpr(
+            wrapped_expr = ast.CallExpr(
                 ast.IdExpr(ast.types.Stdlib.Callable),
-                items=[ast.IdExpr(fn_name), data_arg or value],
+                items=[
+                    cast(ast.Expr, ast.IdExpr(fn_name)),
+                    Codon.unwrap(data_arg) if data_arg is not None else value,
+                ],
             )
-
-        wrapper = wrap_callable
     elif (
         callee
         and expr_class
@@ -776,19 +897,19 @@ def can_wrap_expr(
         # Wrap raw Codon functions into Partial(...) call for easy realization.
         # Special case: Codon functions are embedded (via lambda!)
         if expected_class:
-            wrapped_type = instantiate(ctx, expected_class)
+            wrapped_type = instantiate(ctx, Codon.unwrap(expected_class))
         # Create wrapper if needed
         fn_name = expr_type.func.func_name
-
-        def wrap_raw_function(value: ast.Expr) -> ast.Expr:
+        has_wrapper = True
+        if expr is not None:
+            value = Codon.unwrap(expr)
             partial_call = ast.CallExpr(
                 ast.IdExpr(fn_name), items=[ast.EllipsisExpr(ast.EllipsisExpr.Kind.Partial)]
             )
             if isinstance(value, ast.StmtExpr):
-                return ast.StmtExpr(value.items, expr=partial_call)
-            return partial_call
-
-        wrapper = wrap_raw_function
+                wrapped_expr = ast.StmtExpr(cast(ast.StmtExpr, value).items, expr=partial_call)
+            else:
+                wrapped_expr = partial_call
     elif (
         expected_class
         and expected_class.name == ast.types.Stdlib.Function
@@ -796,11 +917,13 @@ def can_wrap_expr(
         and expr_class.partial
         and expr_class.is_partial_empty
     ):
-        wrapped_type = instantiate(ctx, expected_class)
+        wrapped_type = instantiate(ctx, Codon.unwrap(expected_class))
         empty_fn_name = expr_class.partial_func.ast.name
         empty_fn_type = instantiate(ctx, ctx[empty_fn_name].type)
         if wrapped_type.unify(empty_fn_type) >= 0:
-            wrapper = lambda _: ast.IdExpr(empty_fn_name)
+            has_wrapper = True
+            if expr is not None:
+                wrapped_expr = ast.IdExpr(empty_fn_name)
         else:
             wrapped_type = None
     elif (
@@ -811,90 +934,102 @@ def can_wrap_expr(
         and not expected_class.union
     ):
         # Extract union types via Union._get
-        if not (expected_class := infer.realize(ctx, expected_class)):
-            return False, None, None
-        expr_class = infer.realize(ctx, expr_class)
-        if not expr_class or not expr_class.union:
-            return False, None, None
-        union_types = expr_class.union.get_realization_types()
+        expected_r = infer.realize(ctx, Codon.unwrap(expected_class))
+        if not expected_r:
+            return False, None, None, False
+        exp_u = Codon.unwrap(expected_r).require_cls
+        expr_r = infer.realize(ctx, Codon.unwrap(expr_class))
+        if not expr_r or not expr_r.union:
+            return False, None, None, False
+        union_types = expr_r.union.get_realization_types()
         if any(
-            item.unify(expected_class) >= 0
+            item.unify(exp_u) >= 0
             or (
                 item == ast.types.Stdlib.Optional
                 and (
-                    expected_class == ast.types.Stdlib.NoneType
-                    or item.require_cls[0].unify(expected_class, None) >= 0
+                    exp_u == ast.types.Stdlib.NoneType
+                    or item.require_cls[0].unify(exp_u, None) >= 0
                 )
             )
             for item in union_types
         ):
-            wrapped_type = expected_class
-            wrapper = lambda value: ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get")),
-                items=[
-                    value,
-                    ast.IdExpr(expected_class.realized_name()),
-                ],
-            )
+            wrapped_type = exp_u
+            has_wrapper = True
+            if expr is not None:
+                wrapped_expr = ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get")),
+                    items=[
+                        Codon.unwrap(expr),
+                        ast.IdExpr(exp_u.realized_name()),
+                    ],
+                )
     elif expr_class and expected_class and expected_class.union:
         # Make union types via Union._new
-        if not (expected_class := infer.realize(ctx, expected_class)):
-            return False, None, None
-        if not (expected_class | expr_class):
-            wrapped_type = expected_class
-            wrapper = lambda value: ast.CallExpr(
-                ast.DotExpr(ast.IdExpr(ast.types.Stdlib.Union), member="_new"),
-                items=[value, ast.IdExpr(expected_class.realized_name())],
-            )
+        expected_r = infer.realize(ctx, Codon.unwrap(expected_class))
+        if not expected_r:
+            return False, None, None, False
+        exp_union = Codon.unwrap(expected_r).require_cls
+        if not (exp_union | Codon.unwrap(expr_class)):
+            wrapped_type = exp_union
+            has_wrapper = True
+            if expr is not None:
+                wrapped_expr = ast.CallExpr(
+                    ast.DotExpr(ast.IdExpr(ast.types.Stdlib.Union), member="_new"),
+                    items=[Codon.unwrap(expr), ast.IdExpr(exp_union.realized_name())],
+                )
     elif (
         expr_class
         and expr_class == ast.types.Stdlib.Type
         and expected_class
         and expected_class == ast.types.Stdlib.TypeWrap
     ):
-        wrapped_type = instantiate(ctx, ast.types.Stdlib.TypeWrap, [expr_class])
-        wrapper = lambda value: ast.CallExpr(
-            ast.IdExpr(ast.types.Stdlib.TypeWrap),
-            items=[value],
+        wrapped_type = instantiate(
+            ctx, ast.types.Stdlib.TypeWrap, [cast(ast.types.Type, Codon.unwrap(expr_class))]
         )
+        has_wrapper = True
+        if expr is not None:
+            wrapped_expr = ast.CallExpr(
+                ast.IdExpr(ast.types.Stdlib.TypeWrap),
+                items=[Codon.unwrap(expr)],
+            )
     elif expr_class and expected_class:
-        source = expr_class
-        destination = expected_class
+        source: ast.types.Class | None = expr_class
+        destination: ast.types.Class | None = expected_class
         optional = source == ast.types.Stdlib.Optional and destination == ast.types.Stdlib.Optional
         if optional:
             source = source[0].cls
             destination = destination[0].cls
-        if source and destination and source.name != destination.name:
-            source_data = get_class(ctx, source)
+        if source is not None and destination is not None and source.name != destination.name:
+            src_u = Codon.unwrap(source)
+            dst_u = Codon.unwrap(destination)
+            source_data = get_class(ctx, src_u)
             assert source_data
             # Cast derived classes to base classes
             for mro in source_data.mro[1:]:
-                base = instantiate(ctx, mro, source)
-                if base.unify(destination) >= 0:
-                    base |= destination
-                    wrapped_type = expected_class
-
-                    def cast_base(value: ast.Expr, base_type: ast.types.Type = base) -> ast.Expr:
-                        base_class = base_type.require_cls
-                        type_expr = ast.IdExpr(
+                base = instantiate(ctx, mro, src_u)
+                if base.unify(dst_u) >= 0:
+                    base |= dst_u
+                    wrapped_type = Codon.unwrap(expected_class)
+                    has_wrapper = True
+                    if expr is not None:
+                        base_class = base.require_cls
+                        type_expr: ast.Expr = ast.IdExpr(
                             base_class.name, type=instantiate_type_var(ctx, base_class)
                         )
                         if optional:
                             type_expr = ast.InstantiateExpr(
                                 ast.IdExpr(ast.types.Stdlib.Optional), items=[type_expr]
                             )
-                        return TypeVisitor(ctx).visit_expr(
+                        wrapped_expr = TypeVisitor(ctx).visit_expr(
                             ast.CallExpr(
                                 ast.IdExpr(
                                     ast.types.mangle("std.internal.types.rtti", func="force_cast")
                                 ),
-                                items=[value, type_expr],
+                                items=[Codon.unwrap(expr), type_expr],
                             )
                         )
-
-                    wrapper = cast_base
                     break
-    return True, wrapped_type, wrapper
+    return True, wrapped_type, wrapped_expr, has_wrapper
 
 
 def unpack_tuple_types(
@@ -904,7 +1039,7 @@ def unpack_tuple_types(
     Unpack a Tuple or KwTuple expression into (name, type) vector.
     Name is empty when handling Tuple; otherwise it matches names of KwTuple.
     """
-    result = []
+    result: List[Tuple[str, ast.types.Type]] = []
     match expr.orig or expr:
         case ast.TupleExpr(items=items):
             for idx, arg in enumerate(items):
@@ -912,7 +1047,8 @@ def unpack_tuple_types(
                 if not arg.cls:
                     return None
                 items[idx] = arg
-                result.append(("", arg.type))
+                assert arg.type
+                result.append(("", Codon.unwrap(arg.type)))
             return result
         case ast.CallExpr():
             value = extract_class_type(visitor.ctx, expr.type)
@@ -938,7 +1074,7 @@ def unpack_tuple_types(
 @dataclass
 class RecordField:
     name: str
-    path: Tuple[str, ...]
+    path: List[str]
 
 
 def get_record_fields(ctx: TypeContext, cls: ast.types.Class) -> List[RecordField]:
@@ -946,10 +1082,10 @@ def get_record_fields(ctx: TypeContext, cls: ast.types.Class) -> List[RecordFiel
         shape = cls[0].require_int
         assert 0 <= shape < len(ctx.cache.generated_tuple_names), f"bad id: {shape}"
         return [
-            RecordField(name, ("_values", f"item{index + 1}"))
+            RecordField(name, ["_values", f"item{index + 1}"])
             for index, name in enumerate(ctx.cache.generated_tuple_names[shape])
         ]
-    return [RecordField(field.name, (field.name,)) for field in get_class_fields(ctx, cls)]
+    return [RecordField(field.name, [field.name]) for field in get_class_fields(ctx, cls)]
 
 
 def get_record_field(expr: ast.Expr, field: RecordField) -> ast.Expr:
@@ -961,8 +1097,7 @@ def get_record_field(expr: ast.Expr, field: RecordField) -> ast.Expr:
 def extract_record(ctx: TypeContext, expr: ast.Expr) -> List[Tuple[str, ast.Expr]]:
     assert expr.cls
     return [
-        (field.name, get_record_field(expr, field))
-        for field in get_record_fields(ctx, expr.cls)
+        (field.name, get_record_field(expr, field)) for field in get_record_fields(ctx, expr.cls)
     ]
 
 
@@ -976,7 +1111,7 @@ def get_class_fields(ctx: TypeContext, cls: ast.types.Class) -> List[cache.Class
 
 
 def get_class_field_types(ctx: TypeContext, cls: ast.types.Class) -> List[ast.types.Type]:
-    result = []
+    result: List[ast.types.Type] = []
     with with_class_generics(ctx, cls):
         for field in get_class_fields(ctx, cls):
             field_type = instantiate_class_field(ctx, field, cls)
@@ -1012,7 +1147,7 @@ def extract_type(ctx: TypeContext, value) -> ast.types.Type:
         case ast.Expr():
             return extract_type(ctx, value.type)
         case ast.types.Type():
-            result = value
+            result: ast.types.Type = cast(ast.types.Type, value)
             while result == ast.types.Stdlib.Type and not is_metaclass_type(result):
                 result = result.require_cls[0]
             return result
@@ -1030,8 +1165,11 @@ def extract_class_type(ctx: TypeContext, value) -> ast.types.Class:
     return cls
 
 
-def is_unbound(value: ast.types.Type | ast.Expr) -> bool:
-    typ = value.type if isinstance(value, ast.Expr) else value
+def is_unbound(value) -> bool:
+    if value is None:
+        return False
+    v = Codon.unwrap(value)
+    typ: ast.types.Type | None = v.type if isinstance(v, ast.Expr) else v
     return typ is not None and typ.unbound is not None
 
 
@@ -1056,19 +1194,19 @@ def get_user_facing_name(ctx: TypeContext, name: str) -> str:
     return result
 
 
-def get_class(ctx: TypeContext, value: str | ast.types.Type) -> cache.ClassData | None:
-    if isinstance(value, ast.types.Type):
-        name = value.require_cls.name
-    else:
+def get_class(ctx: TypeContext, value) -> cache.ClassData | None:
+    if isinstance(value, str):
         name = value
+    else:
+        name = value.require_cls.name
     return ctx.cache.classes.get(name)
 
 
-def get_function(ctx: TypeContext, value: str | ast.types.Type) -> cache.FunctionData | None:
-    if isinstance(value, ast.types.Type):
-        name = value.require_func.func_name
-    else:
+def get_function(ctx: TypeContext, value) -> cache.FunctionData | None:
+    if isinstance(value, str):
         name = value
+    else:
+        name = value.require_func.func_name
     return ctx.cache.functions.get(name)
 
 
@@ -1103,21 +1241,24 @@ def get_import_module(ctx: TypeContext, name: str) -> cache.Import:
     return module
 
 
-def is_dispatch(value: str | ast.FunctionStmt | ast.types.Type):
-    if isinstance(value, str):
-        return value.endswith(cache.FN_DISPATCH_SUFFIX)
-    if isinstance(value, ast.FunctionStmt):
-        return value.name.endswith(cache.FN_DISPATCH_SUFFIX)
-    typ = value.func
-    return typ and typ.ast and typ.ast.name.endswith(cache.FN_DISPATCH_SUFFIX)
+def is_dispatch(value):
+    if value is None:
+        return False
+    v = Codon.unwrap(value)
+    if isinstance(v, str):
+        return v.endswith(cache.FN_DISPATCH_SUFFIX)
+    if isinstance(v, ast.FunctionStmt):
+        return v.name.endswith(cache.FN_DISPATCH_SUFFIX)
+    typ = v.func
+    return bool(typ and typ.ast and typ.ast.name.endswith(cache.FN_DISPATCH_SUFFIX))
 
 
-def is_dispatch_stmt(stmt: ast.FunctionStmt | None):
-    return stmt and is_dispatch(stmt.name)
+def is_dispatch_stmt(stmt: ast.FunctionStmt | None) -> bool:
+    return bool(stmt and is_dispatch(stmt.name))
 
 
-def is_dispatch_type(typ: ast.types.Type):
-    return typ.func and is_dispatch_stmt(typ.func.ast)
+def is_dispatch_type(typ: ast.types.Type) -> bool:
+    return bool(typ.func and is_dispatch_stmt(typ.func.ast))
 
 
 def is_heterogenous(ctx: TypeContext, typ: ast.types.Class):
@@ -1148,8 +1289,10 @@ def add_class_generics(
     def add_generic(generic: ast.types.Generic):
         typ = generic.type
         if instantiate:
-            if isinstance(typ, ast.types.Link) and typ.kind is ast.types.Link.Kind.Generic:
-                typ = ast.types.Link(kind=ast.types.Link.Kind.Unbound, src=typ)
+            if (link := typ.link) and link.kind is ast.types.Link.Kind.Generic:
+                lx = copy.copy(link)
+                lx.kind = ast.types.Link.Kind.Unbound
+                typ = lx
         assert generic.static_kind is ast.types.Type.Behaviour.Runtime or not typ.is_runtime
         if generic.static_kind is ast.types.Type.Behaviour.Runtime and (
             typ != ast.types.Stdlib.Type or is_metaclass_type(typ)
@@ -1165,14 +1308,17 @@ def add_class_generics(
     if function and typ.func:
         parent = typ.func.func_parent
         while parent is not None:
-            if isinstance(parent, ast.types.Function):
+            parent_u = Codon.unwrap(parent)
+            if isinstance(parent_u, ast.types.Function):
+                fn_parent = cast(ast.types.Function, parent_u)
                 # Add parent function generics
-                for generic in parent.func_generics:
+                for generic in fn_parent.func_generics:
                     add_generic(generic)
-                parent = parent.func_parent
-            elif isinstance(parent, ast.types.Class):
+                parent = fn_parent.func_parent
+            elif isinstance(parent_u, ast.types.Class):
+                cls_parent = cast(ast.types.Class, parent_u)
                 # Add parent class generics
-                for generic in parent.generics:
+                for generic in cls_parent.generics:
                     add_generic(generic)
                 break
             else:
@@ -1220,23 +1366,28 @@ def get_self_type(ctx, typ):
 
 def is_literal_tuple_param(ctx, param):
     return bool(
-        param.type and param.type.type and param.get_name_with_stars()[0] == 1
+        param.type
+        and param.type.type
+        and param.get_name_with_stars()[0] == 1
         and extract_type(ctx, param.type) == ast.types.Stdlib.LiteralTuple
     )
 
 
-def make_literal_tuple_type(ctx, elements, storage=None):
+def make_literal_tuple_type(
+    ctx: TypeContext, elements: List[ast.types.Type], storage: ast.types.Class | None = None
+) -> ast.types.Class:
     from .classes import generate_tuple
 
     if storage is None:
         storage = instantiate(ctx, generate_tuple(ctx, len(elements)), elements).require_cls
-    pack = ast.types.Class(base=storage)
+    pack = ast.types.Class(base=Codon.unwrap(storage))
     pack.literal_tuple = True
     pack._cached_name = ""
     for index, element in enumerate(elements):
         if literal := element.literal:
-            pack.generics[index].type = literal
-            pack.generics[index].static_kind = literal.static_kind
+            lit_u = Codon.unwrap(literal)
+            pack.generics[index].type = lit_u
+            pack.generics[index].static_kind = lit_u.static_kind
     return pack
 
 
@@ -1251,7 +1402,9 @@ def get_tuple_storage_type(ctx, tuple_type):
 
 
 def cast_tuple_representation(ctx, value, target):
-    annotation = ast.IdExpr(target.realized_name(), type=instantiate_type_var(ctx, target), done=True)
+    annotation = ast.IdExpr(
+        target.realized_name(), type=instantiate_type_var(ctx, target), done=True
+    )
     return ast.CallExpr(
         ast.IdExpr(ast.types.mangle(cls=ast.types.Stdlib.Type, func="_force_value_cast")),
         [value, annotation],
@@ -1318,7 +1471,7 @@ def has_side_effect(expr: ast.Expr):
 def get_head_expr(expr: ast.Expr) -> ast.Expr:
     result = expr
     while isinstance(result, ast.StmtExpr):
-        result = result.expr
+        result = cast(ast.StmtExpr, result).expr
     return result
 
 
@@ -1355,12 +1508,12 @@ def instantiate_unbound(
     )
 
 
-def instantiate[T: ast.types.Type](
+def instantiate(
     ctx: TypeContext,
-    root: T | str,
-    generics: List[ast.types.Type] | ast.types.Class | None = None,
+    root,
+    generics=None,
     info: ast.Node.SrcInfo | None = None,
-) -> T:
+):
     """
     Call `type->instantiate`.
     Prepare the generic instantiation table with the given a generic parameter.
@@ -1368,32 +1521,42 @@ def instantiate[T: ast.types.Type](
     T=int.
     """
 
-    typ = get_stdlib_type(ctx, root) if isinstance(root, str) else root
+    typ: ast.types.Type = (
+        get_stdlib_type(ctx, root)
+        if isinstance(root, str)
+        else cast(ast.types.Type, Codon.unwrap(root))
+    )
     instantiate_ctx = ast.types.Type.InstantiateContext(ctx.cache)
 
-    cls_type = None
-    if isinstance(generics, List):
-        typ = typ.require_cls
-        if len(generics) != len(typ.generics):
-            raise TypeError(
-                f"generic mismatch for "
-                f"{get_user_facing_name(ctx, typ.name)}: "
-                f"expected {len(typ.generics)}, got {len(generics)}"
-            )
-        # dummy generic type
-        cls_type = ast.types.Class(cache=ctx.cache, name="")
-        for idx, generic_type in enumerate(generics):
-            generic = typ.generics[idx]
-            assert generic.type is not None, "generic is null"
-            if generic.is_runtime and generic_type.literal:
-                generic_type = generic_type.literal.runtime_type
-            cls_type.generics.append(
-                ast.types.Generic(generic.name, generic_type, generic.id, generic.static_kind)
-            )
-    elif isinstance(generics, ast.types.Class):
-        cls_type = get_underlying_static_type(ctx, generics).require_cls
+    cls_type: ast.types.Class | None = None
+    if generics is not None:
+        g = Codon.unwrap(generics) if hasattr(generics, "__val__") else generics
+        if isinstance(g, List):
+            cls_root = typ.require_cls
+            typ = cls_root
+            if len(g) != len(cls_root.generics):
+                raise TypeError(
+                    f"generic mismatch for "
+                    f"{get_user_facing_name(ctx, cls_root.name)}: "
+                    f"expected {len(cls_root.generics)}, got {len(g)}"
+                )
+            # dummy generic type
+            cls_type = ast.types.Class(cache=ctx.cache, name="")
+            for idx, generic_type in enumerate(g):
+                generic = cls_root.generics[idx]
+                assert generic.type is not None, "generic is null"
+                g_type: ast.types.Type = Codon.unwrap(generic_type)
+                if generic.is_runtime and g_type.literal:
+                    g_type = g_type.literal.runtime_type
+                cls_type.generics.append(
+                    ast.types.Generic(generic.name, g_type, generic.id, generic.static_kind)
+                )
+        elif isinstance(g, ast.types.Class):
+            cls_type = get_underlying_static_type(ctx, g).require_cls
 
-    if cls_type:
+    if cls_type is not None:
+        cls_u = Codon.unwrap(cls_type)
+
         def bind_generics(scope):
             for generic in scope.generics:
                 if generic.type is None:
@@ -1401,15 +1564,15 @@ def instantiate[T: ast.types.Type](
                 if not ((link := generic.type.link) and link.kind is ast.types.Link.Kind.Generic):
                     instantiate_ctx.cache[generic.id] = generic.type
 
-        bind_generics(cls_type)
+        bind_generics(cls_u)
         if fn := typ.func:
             # Methods belong to the defining class. Bind its specialized generics through the MRO.
             parent = fn.func_parent
             while parent and parent.func:
                 parent = parent.func.func_parent
             enclosing = parent.cls if parent else None
-            if enclosing and enclosing.generics and enclosing.name != cls_type.name:
-                if receiver := get_class(ctx, cls_type):
+            if enclosing and enclosing.generics and enclosing.name != cls_u.name:
+                if receiver := get_class(ctx, cls_u):
                     for base in receiver.mro:
                         if base.name == enclosing.name:
                             bind_generics(base.instantiate(ctx.typecheck_level, instantiate_ctx).require_cls)
@@ -1417,15 +1580,19 @@ def instantiate[T: ast.types.Type](
             # Self binds to the static receiver, including non-polymorphic tuple types.
             for generic in fn.func_generics:
                 if get_unmangled_name(ctx, generic.name) == "Self":
-                    instantiate_ctx.cache[generic.id] = get_self_type(ctx, cls_type)
+                    if self_type := get_self_type(ctx, cls_u):
+                        instantiate_ctx.cache[generic.id] = Codon.unwrap(self_type)
 
     instantiated = typ.instantiate(ctx.typecheck_level, instantiate_ctx)
     for value in instantiate_ctx.cache.values():
         if isinstance(value, ast.types.Link):
-            value.info = info or ctx.info
-            if value.default_type and ctx.base:
-                ctx.base.pending_defaults.setdefault(0, set()).add(value)
-    return cast(T, instantiated)
+            link_val = cast(ast.types.Link, value)
+            link_val.info = info or ctx.info
+            if link_val.default_type and ctx.base:
+                ctx.base.pending_defaults.setdefault(0, set()).add(link_val)
+    if isinstance(root, str):
+        return cast(ast.types.Class, instantiated)
+    return cast(type(Codon.unwrap(root)), instantiated)
 
 
 def find_method(
@@ -1538,7 +1705,7 @@ def reorder_named_args(
         args
         and (not args[-1].name)
         and isinstance(args[-1].value, ast.EllipsisExpr)
-        and args[-1].value.is_partial()
+        and cast(ast.EllipsisExpr, args[-1].value).is_partial()
     )
 
     layout = fn.ast.call_layout
@@ -1546,7 +1713,7 @@ def reorder_named_args(
     star_idx, keyword_star_idx = layout.star, layout.kwstar
     score = layout.variadic_penalty
 
-    slots = [[] for _ in fn.ast.items]
+    slots: List[List[int]] = [[] for _ in fn.ast.items]
     extra: List[int] = []
     named_args: Dict[str, int] = {}
     extra_named_args: Dict[str, int] = {}
@@ -1627,7 +1794,9 @@ def reorder_named_args(
     # return score + done_score if done_score != -1 else -1
 
 
-def accepts_call_shape(ctx, fn, args):
+def accepts_call_shape(
+    ctx: TypeContext, fn: ast.types.Function, args: List[ast.CallExpr.Arg]
+) -> bool:
     """Reject impossible arities before allocating a speculative instantiation."""
     # Ellipsis/captured calls have additional slot rules. Leave them to the
     # existing full matcher, without making a speculative arity decision here.
@@ -1635,14 +1804,19 @@ def accepts_call_shape(ctx, fn, args):
         return True
     layout = fn.ast.call_layout
     assert layout, "function call layout was not initialized"
-    positional = sum(not arg.name for arg in args)
+    positional = sum(int(not arg.name) for arg in args)
     if positional > layout.positional_limit and layout.star == -1:
         return False
-    named_slots = []
+    named_slots: List[int] = []
     for arg in args:
         if not arg.name:
             continue
-        slot = next((idx for name, idx in reversed(layout.keywords) if name == arg.name), -1)
+        slot = -1
+        # TODO: replace with next as before
+        for name, idx in reversed(layout.keywords):
+            if name == arg.name:
+                slot = idx
+                break
         if slot == -1:
             if layout.kwstar == -1:
                 return False
@@ -1661,7 +1835,7 @@ def extract_function(typ: ast.types.Type) -> ast.types.Function | None:
     if fn := typ.func:
         return fn
     if partial := typ.partial:
-        return partial.partial_func
+        return Codon.unwrap(partial).partial_func
     return None
 
 
@@ -1674,10 +1848,13 @@ def find_typecheck_errors(ctx: TypeContext, node: ast.Stmt) -> ParserErrors:
             self.unfinished = []
 
         def visit(self, node):
-            if isinstance(node, ast.Expr) and not node.done:
-                self.unfinished.append(node)
-            elif node and not (isinstance(node, ast.Stmt) and node.done):
-                super().visit(node)
+            if node is None:
+                return
+            n = Codon.unwrap(node)
+            if isinstance(n, ast.Expr) and not cast(ast.Expr, n).done:
+                self.unfinished.append(cast(ast.Expr, n))
+            elif not (isinstance(n, ast.Stmt) and cast(ast.Stmt, n).done):
+                n.accept(self)
 
     v = UnfinishedVisitor()
     v.visit(node)
@@ -1727,7 +1904,7 @@ def get_mro(ctx: TypeContext, class_type: ast.types.Class | None) -> List[ast.ty
     The first type in the list is the most recently inherited type.
     """
 
-    result = []
+    result: List[ast.types.Type] = []
     if not class_type:
         return result
     cls_data = get_class(ctx, class_type)

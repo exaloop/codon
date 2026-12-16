@@ -19,6 +19,17 @@ if __codon__:
         def any_members(self: Any):
             yield from self.members
 
+        def shallow_copy(obj):
+            result = __magic__.new(type(obj))
+            for key, value in static.vars(obj):
+                setattr(result, key, value)
+            return result
+
+        def is_exact_type(obj, T: type) -> bool:
+            if static.has_rtti(obj):
+                return RTTIType._typeinfo(obj).id == T.__id__
+            return type(obj) is T
+
     CODON: Literal[bool] = True
 
     def class_name(o):

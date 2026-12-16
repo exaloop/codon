@@ -104,7 +104,11 @@ class Node:
             )
 
     class Attribute:
-        pass
+        def dump_fields(self) -> list[tuple[str, str]]:
+            return []
+
+        def clone_attr(self) -> Any:
+            return Any(self) if CODON else self
 
     info: SrcInfo
     attributes: dict[Attr, Any | None]
@@ -169,14 +173,20 @@ class Node:
         return self.info.end_col
 
     def set(self, key: Attr, value=None):
-        self.attributes[key] = True if value is None else value
+        if value is None:
+            self.attributes[key] = True
+        elif CODON:
+            self.attributes[key] = value if isinstance(value, Any) else Codon.unwrap(value)
+        else:
+            self.attributes[key] = value
 
     def has(self, key: Attr):
         return key in self.attributes
 
     def get[T](self, key: Attr, typ: type[T], default: T | None = None) -> T | None:
         if key in self.attributes:
-            return cast(T, self.attributes[key])
+            val = self.attributes[key]
+            return None if val is None else cast(T, Codon.unwrap(val))
         return default
 
     def setdefault[T](self, key: Attr, default: T | None = None) -> T:
@@ -197,7 +207,7 @@ class Node:
 
     def __deepcopy__(self, memo):
         if CODON:
-            assert memo
+            assert memo is not None
             memo = Codon.unwrap(memo)
             result = __magic__.new(type(self))
             memo[id(self)] = result.__raw__()
@@ -222,6 +232,28 @@ class Node:
                     self, FunctionStmt
                 ):
                     setattr(result, key, None)
+                elif key == "attributes":
+                    attrs_copy: dict[Attr, Any | None] = {}
+                    for ak, av in value.items():
+                        if av is None:
+                            attrs_copy[ak] = Optional[Any]()
+                        else:
+                            unwrapped = Codon.unwrap(av)
+                            if isinstance(unwrapped, Node.Attribute):
+                                attrs_copy[ak] = Optional[Any](
+                                    cast(Node.Attribute, unwrapped).clone_attr()
+                                )
+                            elif isinstance(unwrapped, list[str]):
+                                attrs_copy[ak] = Optional[Any](
+                                    Any(cast(list[str], unwrapped).copy())
+                                )
+                            elif isinstance(unwrapped, dict[str, str]):
+                                attrs_copy[ak] = Optional[Any](
+                                    Any(cast(dict[str, str], unwrapped).copy())
+                                )
+                            else:
+                                attrs_copy[ak] = av
+                    setattr(result, key, attrs_copy)
                 else:
                     setattr(result, key, copy.deepcopy(value, memo))
             return result
@@ -475,30 +507,29 @@ class IntExpr(Expr):
         self.int_value = None
         if isinstance(value, int):
             # The numeric C++ constructor takes int64_t, including folded results.
-            self.int_value = (value + (1 << 63)) % (1 << 64) - (1 << 63)
+            self.int_value = value if CODON else (value + (1 << 63)) % (1 << 64) - (1 << 63)
             self.value = str(self.int_value)
         elif isinstance(value, str):
             self.int_value = None
             self.value = value.replace("_", "")
             try:
+                base = 0
                 if self.value.startswith(("0b", "0B")):
-                    self.int_value = int(self.value, 2)
+                    base = 2
                 elif self.value.startswith(("0o", "0O")):
-                    self.int_value = int(self.value, 8)
+                    base = 8
                 elif self.value.startswith(("0x", "0X")):
-                    self.int_value = int(self.value, 16)
+                    base = 16
+                if CODON:
+                    self.int_value = int(UInt[64](self.value, base))
                 else:
-                    self.int_value = int(self.value, 0)
-                if self.int_value < 0 or self.int_value > (1 << 64) - 1:
-                    self.int_value = None
-                else:
-                    # Make int_value 64-bit signed integer
-                    width = 64
-                    self.int_value &= (1 << width) - 1
-                    sign = 1 << (width - 1)
-                    self.int_value = (
-                        self.int_value - (1 << width) if self.int_value & sign else self.int_value
-                    )
+                    val = int(self.value, base)
+                    if 0 <= val <= (1 << 64) - 1:
+                        # Make int_value 64-bit signed integer
+                        width = 64
+                        val &= (1 << width) - 1
+                        sign = 1 << (width - 1)
+                        self.int_value = val - (1 << width) if val & sign else val
             except ValueError:
                 pass
         else:
@@ -551,7 +582,7 @@ class FloatExpr(Expr):
         self.float_value = None
         if isinstance(value, float):
             self.float_value = value
-            self.value = f"{self.float_value:g}"
+            self.value = f"{value:g}"
         elif isinstance(value, str):
             self.float_value = None
             self.value = value.replace("_", "")
@@ -836,17 +867,18 @@ class GeneratorExpr(Expr):
         i: Stmt = self.loops
         while True:
             match i:
-                case ForStmt(suite=s):
-                    if for_fn:
+                case ForStmt(suite=s) if s is not None:
+                    if for_fn is not None:
                         for_fn(i)
-                    i = s
-                case IfStmt(if_suite=s):
-                    if if_fn:
+                    i = Codon.unwrap(s)
+                case IfStmt(if_suite=s) if s is not None:
+                    if if_fn is not None:
                         if_fn(i)
-                    i = s
+                    i = Codon.unwrap(s)
                 case SuiteStmt(items=[*_, ExprStmt(expr=e)]) as suite:
-                    if expr_fn:
-                        if en := expr_fn(e):
+                    if expr_fn is not None:
+                        en = expr_fn(e)
+                        if isinstance(en, Stmt):
                             suite.items[-1] = en
                     return
                 case SuiteStmt(items=[*_, s]):
@@ -864,10 +896,10 @@ class GeneratorExpr(Expr):
         self.iter_blocks(for_fn=inc, if_fn=inc)
         return cnt
 
-    def final_expr(self):
-        expr = None
+    def final_expr(self) -> Expr | None:
+        expr: Expr | None = None
 
-        def catch(e):
+        def catch(e: Expr):
             nonlocal expr
             expr = e
 
@@ -1067,8 +1099,8 @@ class CallExpr(Expr, ItemIterator):
             if self.info == Node.SrcInfo():
                 self.info = self.value.info
 
-    expr: Expr
     items: list[CallExpr.Arg]
+    expr: Expr
     # True if type-checker has processed and re-ordered args.
     ordered: bool = False
     # True if the call is partial.
@@ -1085,7 +1117,10 @@ class CallExpr(Expr, ItemIterator):
         super().__init__(**kwargs)
         self.items = []
         if items:
-            for i in items:
+            for item in items:
+                if item is None:
+                    continue
+                i = Codon.unwrap(item)
                 if isinstance(i, CallExpr.Arg):
                     self.items.append(CallExpr.Arg(i.value, name=i.name, info=i.info))
                 elif isinstance(i, Expr):
@@ -1305,10 +1340,10 @@ class StmtExpr(Expr, ItemIterator):
     items: list[Stmt]
     expr: Expr
 
-    def __init__(self, items: Stmt | list[Stmt], expr: Expr, **kwargs):
+    def __init__(self, items, expr: Expr, **kwargs):
         super().__init__(**kwargs)
         if isinstance(items, Stmt):
-            self.items = [items]
+            self.items = [cast(Stmt, items)]
         else:
             self.items = items
         self.expr = expr
@@ -1326,8 +1361,8 @@ class InstantiateExpr(Expr, ItemIterator):
             return visitor.visit_InstantiateExpr(self)
         return visitor.generic_visit(self)
 
-    expr: Expr
     items: list[Expr]
+    expr: Expr
 
     def __init__(self, expr: Expr, items: list[Expr] | None = None, **kwargs):
         super().__init__(**kwargs)
@@ -1376,10 +1411,12 @@ class SuiteStmt(Stmt, ItemIterator):
 
     items: list[Stmt]
 
-    def __init__(self, *items: Stmt | None, **kwargs):
+    def __init__(self, *items, **kwargs):
         super().__init__(**kwargs)
         self.items = []
-        if static.len(items) > 0:
+        if static.len(items) == 1 and isinstance(items[0], list):
+            self.items = [cast(Stmt, Codon.unwrap(i)) for i in items[0] if i]
+        elif static.len(items) > 0:
             self.items = [cast(Stmt, Codon.unwrap(i)) for i in items if i]
 
     def first_in_block(self) -> Stmt | None:
@@ -1394,25 +1431,27 @@ class SuiteStmt(Stmt, ItemIterator):
                 flattened.append(item)
         self.items = flattened
 
-    def add(self, node: Expr | Stmt | None):
+    def add(self, node: Node | None):
         if node is None:
             return
-        elif isinstance(node, Expr):
-            self.items.append(ExprStmt(expr=node, done=node.done, ctx=node))
+        n = Codon.unwrap(node)
+        if isinstance(n, Expr):
+            expr = cast(Expr, n)
+            self.items.append(ExprStmt(expr=expr, done=expr.done, ctx=expr))
+            self.done = self.done and expr.done
         else:
-            self.items.append(node)
-        self.done = self.done and node.done
+            stmt = cast(Stmt, n)
+            self.items.append(stmt)
+            self.done = self.done and stmt.done
 
     @staticmethod
     def wrap(stmt: Stmt | None):
         if stmt is None:
             return None
-        if isinstance(stmt, SuiteStmt):
-            return stmt
-        # SuiteStmt::wrap uses Cache::NS rather than TypecheckVisitor::N, so the
-        # wrapper copies the wrapped statement's source but not the visitor's
-        # generated-statement metadata.
-        return SuiteStmt(stmt, info=stmt)
+        s = Codon.unwrap(stmt)
+        if isinstance(s, SuiteStmt):
+            return cast(SuiteStmt, s)
+        return SuiteStmt(s, info=s)
 
 
 @dataclass(init=False)
@@ -1640,7 +1679,7 @@ class WhileStmt(Stmt):
         return visitor.generic_visit(self)
 
     cond: Expr
-    suite: SuiteStmt
+    suite: SuiteStmt | None = None
     else_suite: SuiteStmt | None = None
     # Set if a while loop is used to emulate goto statement
     # (as `while gotoVar: ...`).
@@ -1677,7 +1716,7 @@ class ForStmt(Stmt):
 
     var: Expr
     iter: Expr
-    suite: SuiteStmt
+    suite: SuiteStmt | None = None
     else_suite: SuiteStmt | None = None
     decorator: Expr | None = None
     omp_args: List[CallExpr.Arg]
@@ -1730,7 +1769,7 @@ class IfStmt(Stmt):
         return visitor.generic_visit(self)
 
     cond: Expr
-    if_suite: SuiteStmt
+    if_suite: SuiteStmt | None = None
     else_suite: SuiteStmt | None = None
 
     def __init__(
@@ -1765,7 +1804,7 @@ class MatchStmt(Stmt, ItemIterator):
 
         pattern: Expr
         guard: Expr | None = None
-        suite: SuiteStmt
+        suite: SuiteStmt | None = None
 
         def __init__(
             self,
@@ -1779,8 +1818,8 @@ class MatchStmt(Stmt, ItemIterator):
             self.guard = guard
             self.suite = SuiteStmt.wrap(suite)
 
-    expr: Expr
     items: list[MatchStmt.Case]
+    expr: Expr
 
     def __init__(self, expr: Expr, items: list[MatchStmt.Case] | None = None, **kwargs):
         super().__init__(**kwargs)
@@ -1810,8 +1849,8 @@ class ImportStmt(Stmt):
             return visitor.visit_ImportStmt(self)
         return visitor.generic_visit(self)
 
-    what: Expr | None = None
     from_expr: Expr | None = None
+    what: Expr | None = None
     # Function argument types for C imports.
     args: list[Param]
     # Function return type for C imports.
@@ -1896,7 +1935,7 @@ class TryStmt(Stmt, ItemIterator):
         # empty string if an except is unnamed.
         var: str = ""
         exc: Expr | None
-        suite: SuiteStmt
+        suite: SuiteStmt | None = None
 
         def __init__(
             self,
@@ -1910,8 +1949,8 @@ class TryStmt(Stmt, ItemIterator):
             self.exc = exc
             self.suite = SuiteStmt.wrap(suite)
 
-    suite: SuiteStmt
     items: list[TryStmt.Except]
+    suite: SuiteStmt | None = None
     else_suite: SuiteStmt | None = None
     finally_suite: SuiteStmt | None = None
 
@@ -2015,10 +2054,10 @@ class FunctionStmt(Stmt, ItemIterator):
             self.required_values = []
             self.optional = []
 
+    items: list[Param]
     name: str = ""
     ret: Expr | None = None
-    items: list[Param]
-    suite: SuiteStmt
+    suite: SuiteStmt | None = None
     decorators: list[Expr]
     async_: bool = False
     # Cache non-inferrable generics for speed.
@@ -2213,8 +2252,9 @@ class FunctionStmt(Stmt, ItemIterator):
         return result
 
     def has_function_attr(self, attribute: str):
-        if a := self.get(Attr.FunctionAttributes, dict[str, Attr]):
+        if a := self.get(Attr.FunctionAttributes, dict[str, str]):
             return attribute in a
+        return False
 
 
 @dataclass(init=False)
@@ -2232,9 +2272,9 @@ class ClassStmt(Stmt, ItemIterator):
             return visitor.visit_ClassStmt(self)
         return visitor.generic_visit(self)
 
-    name: str = ""
     items: list[Param]
-    suite: SuiteStmt
+    name: str = ""
+    suite: SuiteStmt | None = None
     decorators: list[Expr]
     base_classes: list[Expr]
 
@@ -2420,7 +2460,7 @@ class WithStmt(Stmt):
     items: list[Expr]
     # empty string if a corresponding item is unnamed
     vars: list[str]
-    suite: SuiteStmt
+    suite: SuiteStmt | None = None
     async_: bool = False
 
     def __init__(
@@ -2453,7 +2493,7 @@ class CustomStmt(Stmt):
 
     keyword: str = ""
     expr: Expr | None = None
-    suite: SuiteStmt
+    suite: SuiteStmt | None = None
 
     def __init__(
         self,
@@ -2627,6 +2667,11 @@ def dump(
     def _format(node, level=0) -> tuple[str, bool]:
         if node is None:
             return "", True
+        if CODON and isinstance(node, Any) and Any.is_optional(node):
+            n = cast(Any | None, node)
+            if n is None:
+                return "", True
+            return _format(Codon.unwrap(n), level)
         if not isinstance(node, Expr):
             return _format_node(node, level)
         key = id(cast(Expr, node))  # cast to Expr to avoid Any id; TODO: Any uses underlying id?
@@ -2658,11 +2703,36 @@ def dump(
         return prefix + sep.join(items), False
 
     def format_args(node, level):
-        if not hasattr(node, "attributes"):
+        if not isinstance(node, Node):
             return "", True
         allsimple = True
-        if not CODON:
-            attrs = []
+        attrs = []
+        if CODON:
+            node_attrs = cast(Node, node).attributes
+            for key, opt_val in node_attrs.items():
+                if opt_val is None:
+                    attrs.append(key.name)
+                    continue
+                val = Codon.unwrap(opt_val)
+                if isinstance(val, bool):
+                    if cast(bool, val):
+                        attrs.append(key.name)
+                elif isinstance(val, dict[str, str]):
+                    items = ", ".join(
+                        f"{_quote_dump_string(str(name))}: {_quote_dump_string(str(value))}"
+                        for name, value in sorted(cast(dict[str, str], val).items())
+                    )
+                    attrs.append(f"{key.name}=KeyValueAttribute(attributes={{{items}}})")
+                elif key is Attr.ClassDeduce and isinstance(val, list[str]):
+                    sorted_list = sorted(cast(list[str], val))
+                    value, simple = _format(Any(sorted_list), level + 2)
+                    allsimple = allsimple and simple
+                    attrs.append(f"{key.name}={value}" if value else key.name)
+                else:
+                    value, simple = _format(val, level + 2)
+                    allsimple = allsimple and simple
+                    attrs.append(f"{key.name}={value}" if value else key.name)
+        else:
             for key, val in node.attributes.items():
                 if key is Attr.ClassDeduce and isinstance(val, list):
                     # This attribute is collected from a set, not an ordered field list.
@@ -2682,10 +2752,10 @@ def dump(
                         attrs.append(f"{key.name}={value}")
                     else:
                         attrs.append(f"{key.name}")
-            attrs.sort()
-            if attrs:
-                fs = format_items(attrs, allsimple, level=level + 1)
-                return f"attrs=({fs[0]})", fs[1]
+        attrs.sort()
+        if attrs:
+            fs = format_items(attrs, allsimple, level=level + 1)
+            return f"attrs=({fs[0]})", fs[1]
         return "", True
 
     def _format_node(node, level=0) -> tuple[str, bool]:
@@ -2697,6 +2767,21 @@ def dump(
             if key not in formatted_types:
                 formatted_types[key] = node.to_string(mode=2)
             return formatted_types[key], True
+        elif CODON and isinstance(node, StringExpr.FormatSpec):
+            fs_node = cast(StringExpr.FormatSpec, node)
+            return (
+                f"StringExpr.FormatSpec(text={_quote_dump_string(fs_node.text)}, "
+                f"conversion={_quote_dump_string(fs_node.conversion)}, "
+                f"spec={_quote_dump_string(fs_node.spec)})",
+                True,
+            )
+        elif CODON and isinstance(node, Node.Attribute):
+            attr_obj = cast(Node.Attribute, node)
+            attr_args = [
+                f"{k}={v}" if annotate_fields else v for k, v in attr_obj.dump_fields() if v
+            ]
+            fs = format_items(attr_args, True, level=level)
+            return f"{class_name(node)}({fs[0]})", fs[1]
         elif isinstance(node, Node) or (not CODON and isinstance(node, Node.Attribute)):
             if isinstance(node, SuiteStmt):
                 node = cast(SuiteStmt, node)
@@ -2742,14 +2827,15 @@ def dump(
                 args.append(value)
             args = [arg for arg in args if arg]
 
-            name, braces = class_name(node), "()"
+            name, braces = class_name(node).split(".")[-1], "()"
             if isinstance(node, SuiteStmt):
                 name, braces = "", "[]"
             elif isinstance(node, StringExpr.FormatSpec):
                 name = "StringExpr.FormatSpec"
-            if hasattr(node, "done"):
-                if getattr(node, "done", False):
-                    name += "*"
+            if (isinstance(node, Expr) and cast(Expr, node).done) or (
+                isinstance(node, Stmt) and cast(Stmt, node).done
+            ):
+                name += "*"
             if isinstance(node, StringExpr.FormatSpec) and not args:
                 return "", True
             fs = format_items(args, allsimple, level=level)

@@ -6,7 +6,7 @@ from enum import Enum
 from sys import intern
 from typing import TYPE_CHECKING, cast
 
-from ..bridge import Callable, abstractmethod
+from ..bridge import CODON, Codon, abstractmethod
 from . import nodes as ast
 
 if TYPE_CHECKING:
@@ -247,19 +247,19 @@ class Type:
         Note that the generalized type keeps the unbound type's ID.
         """
 
-    @dataclass
+    @dataclass(init=False)
     class InstantiateContext:
         cache: dict[int, Type]
-        next_unbound: Callable[[], int]
+        _cache: Cache
 
-        def __init__(self, cache):
-            def incr():
-                i = cache.unbound_count
-                cache.unbound_count += 1
-                return i
-
+        def __init__(self, cache: Cache):
             self.cache = {}
-            self.next_unbound = incr
+            self._cache = cache
+
+        def next_unbound(self) -> int:
+            i = self._cache.unbound_count
+            self._cache.unbound_count += 1
+            return i
 
     # Instantiate all generic types. Inverse of generalize(): it replaces all
     # generic types with new unbound types (e.g. T1 -> ?1234).
@@ -336,7 +336,8 @@ class Type:
     def cls(self) -> Class | None:
         t = self.follow()
         if isinstance(t, Class):
-            return t.canonical_optional() or t
+            c = cast(Class, t)
+            return c.canonical_optional() or c
         return None
 
     @property
@@ -382,7 +383,7 @@ class Type:
     def link(self) -> Link | None:
         # TODO: why not follow here?
         if isinstance(self, Link):
-            return self
+            return cast(Link, self)
         return None
 
     @property
@@ -394,29 +395,29 @@ class Type:
     @property
     def unbound(self) -> Link | None:
         t = self.follow()
-        if isinstance(t, Link) and t.kind is Link.Kind.Unbound:
-            return t
+        if isinstance(t, Link) and cast(Link, t).kind is Link.Kind.Unbound:
+            return cast(Link, t)
         return None
 
     @property
     def int(self) -> int | None:
         t = self.follow()
         if isinstance(t, IntLiteral):
-            return t.value
+            return cast(IntLiteral, t).value
         return None
 
     @property
     def str(self) -> str | None:
         t = self.follow()
         if isinstance(t, StrLiteral):
-            return t.value
+            return cast(StrLiteral, t).value
         return None
 
     @property
     def bool(self) -> bool | None:
         t = self.follow()
         if isinstance(t, BoolLiteral):
-            return t.value
+            return cast(BoolLiteral, t).value
         return None
 
     @property
@@ -448,14 +449,22 @@ class Type:
                 return cls.name == value
             return False
         else:
-            return super().__eq__(value)
+            return self is value
+
+    def __ne__(self, value):
+        return not self.__eq__(value)
 
     @property
     def static_kind(self) -> Type.Behaviour:
-        if isinstance(self, Literal):
-            return self.static_kind
-        if isinstance((link := self.follow()), Link):
-            return link.static_kind
+        t = self.follow()
+        if isinstance(t, IntLiteral):
+            return Type.Behaviour.Int
+        if isinstance(t, StrLiteral):
+            return Type.Behaviour.String
+        if isinstance(t, BoolLiteral):
+            return Type.Behaviour.Bool
+        if isinstance(t, Link):
+            return cast(Link, t)._static_kind
         return Type.Behaviour.Runtime
 
     def __or__(self, other: Type):
@@ -474,7 +483,7 @@ class Type:
         return self.static_kind is Type.Behaviour.Runtime
 
     def __hash__(self):
-        return super().__hash__()
+        return id(self)
 
 
 @dataclass(init=False, eq=False)
@@ -539,25 +548,27 @@ class Link(Type):
         """
         # Closure captures and function signatures share earlier types. Visit each node
         # once per check, including its level adjustment, rather than expanding the DAG.
-        visited = set()
+        visited: set[int] = set()
 
-        def check(typ):
+        def check(typ: Type) -> bool:
             if id(typ) in visited:
                 return False
             visited.add(id(typ))
             match typ:
                 case Link(kind=Link.Kind.Unbound, id=uid) if uid == self.id:
                     return True
-                case Link(kind=Link.Kind.Unbound, trait=trait) if trait and check(trait):
+                case Link(kind=Link.Kind.Unbound, trait=trait) if trait is not None and check(
+                    Codon.unwrap(trait)
+                ):
                     return True
                 case Link(kind=Link.Kind.Unbound, level=level):
                     if undo is not None and level > self.level:
                         undo.leveled.append((typ, level))
-                        typ.level = self.level
+                        cast(Link, typ).level = self.level
                     return False
                 case Link(kind=Link.Kind.Link, type=type):
-                    assert type, "type is None"
-                    return check(type)
+                    assert type is not None, "type is None"
+                    return check(Codon.unwrap(type))
                 case Literal():
                     return False
                 case Class(generics=generics):
@@ -620,22 +631,25 @@ class Link(Type):
             what = what.follow()
             assert (
                 not isinstance(what, Link)
-                or what.kind is not Link.Kind.Unbound
-                or what.id <= self.id
+                or cast(Link, what).kind is not Link.Kind.Unbound
+                or cast(Link, what).id <= self.id
             ), "type unification is not consistent"
             self.type = what
             # Link current type to what and ensure that this modification is recorded in undo.
-            if (
-                isinstance(self.type, Link)
-                and self.trait
-                and self.type.kind is Link.Kind.Unbound
-                and not self.type.trait
-            ):
-                undo.traits.append(self.type)
-                self.type.trait = self.trait
+            if self.type is not None and isinstance(Codon.unwrap(self.type), Link) and self.trait:
+                link_type = cast(Link, Codon.unwrap(self.type))
+                if link_type.kind is Link.Kind.Unbound and not link_type.trait:
+                    undo.traits.append(link_type)
+                    link_type.trait = self.trait
         return 0
 
-    def generalize(self, level: int):
+    def __copy__(self):
+        return Codon.shallow_copy(self)
+
+    def __bool__(self) -> bool:
+        return True
+
+    def generalize(self, level: int) -> Type:
         if self.kind is Link.Kind.Generic:
             return self
         if self.kind is Link.Kind.Unbound:
@@ -660,7 +674,7 @@ class Link(Type):
             return self.type.generalize(level)
         assert False, "link is null"
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
         if self.kind is Link.Kind.Link and self.type:
             return self.type.instantiate(level, ctx)
         if self.kind is not Link.Kind.Generic:
@@ -725,15 +739,6 @@ class Link(Type):
         assert self.type, "unexpected generic link"
         return self.type.realized_name()
 
-    @property
-    def static_kind(self) -> Type.Behaviour:
-        link = self.follow()
-        if isinstance(link, Link):
-            return link._static_kind
-        else:
-            # >0 if a type is a static type (e.g. N in Int[N: int]); 0 otherwise.
-            return link.static_kind
-
 
 @dataclass(init=False)
 class Generic:
@@ -754,6 +759,12 @@ class Generic:
         self.type = type
         self.id = id
         self.static_kind = static_kind
+
+    def __copy__(self):
+        return Codon.shallow_copy(self)
+
+    def __bool__(self) -> bool:
+        return True
 
     def generalize(self, level: int):
         if self.is_runtime and (literal := self.type.literal):
@@ -818,12 +829,13 @@ class Class(Type):
         literal_tuple: bool = False,
         _cached_name: str = "",
         immutable: bool = False,
-        **kwargs,
+        base: Class | None = None,
+        cache: Cache | None = None,
+        info: ast.Node.SrcInfo | None = None,
     ):
-        base = kwargs.pop("base", None)
-        if base:
-            kwargs.setdefault("cache", base.cache)
-        super().__init__(**kwargs)
+        resolved_cache = cache if cache is not None else (base.cache if base is not None else None)
+        assert resolved_cache is not None
+        super().__init__(cache=resolved_cache, info=info)
         if base:
             self.name = base.name
             # C++ copies the Generic values, retaining their shared Type pointers.
@@ -844,7 +856,10 @@ class Class(Type):
             return True
         # Do not freeze mutable function signatures, unions, NTuple expansion, or
         # stored templates.
-        if type(self) is not Class or self.name in {Stdlib.UnrealizedType, Stdlib.NTuple}:
+        if not Codon.is_exact_type(self, Class) or self.name in {
+            Stdlib.UnrealizedType,
+            Stdlib.NTuple,
+        }:
             return False
 
         def stable(generic):
@@ -856,7 +871,7 @@ class Class(Type):
             if generic.type.link:
                 return False
             child = generic.type.cls
-            return bool(child and child.freeze())
+            return child is not None and child.freeze()
 
         if not all(stable(g) for g in self.generics):
             return False
@@ -969,10 +984,8 @@ class Class(Type):
             score += part
         return score
 
-    def generalize(self, level: int):
-        if self.immutable or (
-            not self.generics and type(self) is Class
-        ):
+    def generalize(self, level: int) -> Type:
+        if self.immutable or (not self.generics and Codon.is_exact_type(self, Class)):
             return self
         # A plain monomorphic leaf has no inference variables or generic slots to
         # substitute. Derived function/union types must retain their own behavior.
@@ -988,10 +1001,8 @@ class Class(Type):
             info=self.info,
         )
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
-        if self.immutable or (
-            not self.generics and type(self) is Class
-        ):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
+        if self.immutable or (not self.generics and Codon.is_exact_type(self, Class)):
             return self
         # Share unrealized links as in generalize(), rather than copying their graphs.
         if self.name == Stdlib.UnrealizedType and self.generics and self[0] and self[0].cls:
@@ -1009,9 +1020,7 @@ class Class(Type):
         if self.name == Stdlib.UnrealizedType:
             return False
         return any(
-            generic.type.has_unbounds(include_generics)
-            for generic in self.generics
-            if generic.type
+            generic.type.has_unbounds(include_generics) for generic in self.generics if generic.type
         )
 
     def get_unbounds(self, include_generics: bool) -> list[Link]:
@@ -1020,7 +1029,7 @@ class Class(Type):
             return result
         for generic in self.generics:
             if generic.type:
-                result[0:0] = generic.type.get_unbounds(include_generics)
+                result = generic.type.get_unbounds(include_generics) + result
         return result
 
     def can_realize(self):
@@ -1030,20 +1039,12 @@ class Class(Type):
             return True
         if self.name == Stdlib.UnrealizedType:
             return bool(self[0].cls)
-        return all(
-            generic.type.can_realize()
-            for generic in self.generics
-            if generic.type
-        )
+        return all(generic.type.can_realize() for generic in self.generics if generic.type)
 
     def is_instantiated(self):
         if self.name == Stdlib.UnrealizedType:
             return bool(self[0].cls)
-        return all(
-            generic.type.is_instantiated()
-            for generic in self.generics
-            if generic.type
-        )
+        return all(generic.type.is_instantiated() for generic in self.generics if generic.type)
 
     def to_string(self, mode: int) -> str:
         if canonical := self.canonical_optional():
@@ -1093,7 +1094,8 @@ class Class(Type):
         else:
             values = [
                 g.to_string(2 if self.literal_tuple and not g.is_runtime else mode)
-                for g in self.generics if g.name
+                for g in self.generics
+                if g.name
             ]
             name = self.name
             # Special formatting for Functions and Tuples
@@ -1120,7 +1122,8 @@ class Class(Type):
             else:
                 values = [
                     g.to_string(2) if self.literal_tuple and not g.is_runtime else g.realized_name()
-                    for g in self.generics if g.name
+                    for g in self.generics
+                    if g.name
                 ]
             if self.literal_tuple:
                 result = f"{Stdlib.LiteralTuple}[{','.join(values)}]"
@@ -1191,12 +1194,9 @@ class Literal(Class):
         pass
 
     @property
-    def static_kind(self) -> Type.Behaviour:
-        return Type.Behaviour.Runtime
-
-    @property
     def runtime_type(self) -> Class:
-        cls = self.cache.find_class(self.name)
+        name = Stdlib.Int64 if isinstance(self, IntLiteral) else self.name
+        cls = self.cache.find_class(name)
         assert cls
         return cls
 
@@ -1209,7 +1209,7 @@ class IntLiteral(Literal):
         super().__init__(**kwargs)
         self.name = Stdlib.Int
         self._cached_name = Stdlib.Int64
-        self.value = (value + (1 << 63)) % (1 << 64) - (1 << 63)
+        self.value = value if CODON else (value + (1 << 63)) % (1 << 64) - (1 << 63)
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
         if isinstance(what, IntLiteral):
@@ -1221,25 +1221,17 @@ class IntLiteral(Literal):
         else:
             return -1
 
-    def generalize(self, level: int):
+    def generalize(self, level: int) -> Type:
         return self
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
         return self
-
-    @property
-    def runtime_type(self):
-        return self.cache.find_class(Stdlib.Int64)
 
     def to_string(self, mode: int):
         return f"{self.value}" if mode < 2 else f"Literal[{self.value}]"
 
     def get_static_expr(self) -> ast.Expr:
         return ast.IntExpr(self.value)
-
-    @property
-    def static_kind(self) -> Type.Behaviour:
-        return Type.Behaviour.Int
 
 
 @dataclass(init=False, eq=False)
@@ -1261,10 +1253,10 @@ class StrLiteral(Literal):
         else:
             return -1
 
-    def generalize(self, level: int):
+    def generalize(self, level: int) -> Type:
         return self
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
         return self
 
     def to_string(self, mode: int):
@@ -1289,10 +1281,6 @@ class StrLiteral(Literal):
     def get_static_expr(self) -> ast.Expr:
         return ast.StringExpr(value=self.value)
 
-    @property
-    def static_kind(self) -> Type.Behaviour:
-        return Type.Behaviour.String
-
 
 @dataclass(init=False, eq=False)
 class BoolLiteral(Literal):
@@ -1313,10 +1301,10 @@ class BoolLiteral(Literal):
         else:
             return -1
 
-    def generalize(self, level: int):
+    def generalize(self, level: int) -> Type:
         return self
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
         return self
 
     def to_string(self, mode: int):
@@ -1326,10 +1314,6 @@ class BoolLiteral(Literal):
 
     def get_static_expr(self) -> ast.Expr:
         return ast.BoolExpr(self.value)
-
-    @property
-    def static_kind(self) -> Type.Behaviour:
-        return Type.Behaviour.Bool
 
 
 @dataclass(init=False, eq=False)
@@ -1384,7 +1368,7 @@ class Function(Class):
         part = super().unify(what, undo)
         return part if part < 0 else score + part
 
-    def generalize(self, level: int):
+    def generalize(self, level: int) -> Type:
         return Function(
             self.ast,
             [g.generalize(level) for g in self.func_generics],
@@ -1396,10 +1380,11 @@ class Function(Class):
             info=self.info,
         )
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
-        func_generics = []
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
+        func_generics: list[Generic] = []
         for g in self.func_generics:
-            func_generics.append(t := g.instantiate(level, ctx))
+            t = g.instantiate(level, ctx)
+            func_generics.append(t)
             if ctx.cache and t and g.id in ctx.cache:
                 ctx.cache[g.id] = t.type
         return Function(
@@ -1427,20 +1412,20 @@ class Function(Class):
         result: list[Link] = []
         for generic in self.func_generics:
             if generic.type:
-                result[0:0] = generic.type.get_unbounds(include_generics)
+                result = generic.type.get_unbounds(include_generics) + result
         if self.func_parent:
-            result[0:0] = self.func_parent.get_unbounds(include_generics)
+            result = self.func_parent.get_unbounds(include_generics) + result
         # Important: return type unbounds are not important, so skip them.
         for generic in self:
             if generic:
-                result[0:0] = generic.get_unbounds(include_generics)
+                result = generic.get_unbounds(include_generics) + result
         return result
 
     def can_realize(self):
         # Self must not defer __init__
         allow_passthrough = self.ast.has(ast.Attr.AllowPassThrough)
 
-        def can_realize(typ):
+        def can_realize(typ: Type) -> bool:
             if typ.can_realize():
                 return True
             if not allow_passthrough:
@@ -1482,21 +1467,22 @@ class Function(Class):
 
     def is_instantiated(self):
         ret_type = self.ret_type
-        removed = None
-        if isinstance(ret_type, Function) and ret_type.func_parent is self:
-            removed = ret_type.func_parent
-            ret_type.func_parent = None
+        removed: Type | None = None
+        if isinstance(ret_type, Function) and cast(Function, ret_type).func_parent is self:
+            ret_fn = cast(Function, ret_type)
+            removed = ret_fn.func_parent
+            ret_fn.func_parent = None
         result = all(g.type.is_instantiated() for g in self.func_generics if g.type)
         if self.func_parent:
             result = result and self.func_parent.is_instantiated()
         result = result and super().is_instantiated()
         if removed:
             assert isinstance(ret_type, Function)
-            ret_type.func_parent = removed
+            cast(Function, ret_type).func_parent = removed
         return result
 
     def to_string(self, mode: int) -> str:
-        generic_values = []
+        generic_values: list[str] = []
         for generic in self.func_generics:
             if generic.name:
                 assert generic.type
@@ -1506,7 +1492,7 @@ class Function(Class):
                     generic_values.append(
                         f"{self.cache.rev(generic.name)}={generic.type.to_string(mode)}"
                     )
-        values = []
+        values: list[str] = []
         ret = self.ret_type
         # Important: return type does not have to be realized.
         if mode == 2:
@@ -1572,17 +1558,32 @@ class Function(Class):
 
 @dataclass(init=False, eq=False)
 class Union(Class):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.name = Stdlib.Union
-        self.is_tuple = True
+    def __init__(
+        self,
+        generics: list[Generic] | None = None,
+        cache: Cache | None = None,
+        info: ast.Node.SrcInfo | None = None,
+    ):
+        super().__init__(
+            name=Stdlib.Union,
+            generics=generics,
+            is_tuple=True,
+            cache=cache,
+            info=info,
+        )
 
-    def generalize(self, level: int):
-        return Union(generics=super().generalize(level).generics, cache=self.cache, info=self.info)
-
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def generalize(self, level: int) -> Type:
         return Union(
-            generics=super().instantiate(level, ctx).generics, cache=self.cache, info=self.info
+            generics=cast(Class, super().generalize(level)).generics,
+            cache=self.cache,
+            info=self.info,
+        )
+
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
+        return Union(
+            generics=cast(Class, super().instantiate(level, ctx)).generics,
+            cache=self.cache,
+            info=self.info,
         )
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
@@ -1620,17 +1621,17 @@ class Union(Class):
     def get_realization_types(self) -> list[Class]:
         assert self.can_realize(), f"cannot realize {self.to_string(2)}"
         assert self.generics and self[0].cls, "union realization tuple is null"
-        realization = {}
+        realization: dict[str, Class] = {}
         for generic in self[0].require_cls.generics:
             if generic.type:
-                realization[generic.type.realized_name()] = generic.type
+                realization[generic.type.realized_name()] = generic.type.require_cls
         return [realization[key] for key in sorted(realization)]
 
 
 @dataclass(init=False, eq=False)
 class Trait(Type):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, cache: Cache | None = None, info: ast.Node.SrcInfo | None = None):
+        super().__init__(cache=cache, info=info)
 
     def can_realize(self):
         return False
@@ -1646,8 +1647,13 @@ class Trait(Type):
 class CallableTrait(Trait):
     args: list[Type]
 
-    def __init__(self, args: list[Type] | None = None, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(
+        self,
+        args: list[Type] | None = None,
+        cache: Cache | None = None,
+        info: ast.Node.SrcInfo | None = None,
+    ):
+        super().__init__(cache=cache, info=info)
         self.args = [] if args is None else args
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
@@ -1663,10 +1669,11 @@ class CallableTrait(Trait):
 
             from ..passes.typecheck import utils
 
+            assert self.cache is not None and self.cache.type_ctx is not None
             return (
                 1
                 if utils.match_callable(
-                    self.cache.type_ctx,
+                    Codon.unwrap(self.cache.type_ctx),
                     what,
                     [
                         ast.CallExpr.Arg(value=ast.NoneExpr(type=g.type))
@@ -1679,26 +1686,35 @@ class CallableTrait(Trait):
                 else -1
             )
         if link := what.link:
-            if link.kind is Link.Kind.Link:
-                return self.unify(link.type, undo)
-            if link.kind is Link.Kind.Unbound:
-                if link.trait:
-                    if not isinstance(link.trait, CallableTrait) or len(link.trait.args) != len(
-                        self.args
-                    ):
+            link_u = Codon.unwrap(link)
+            if link_u.kind is Link.Kind.Link:
+                assert link_u.type
+                return self.unify(Codon.unwrap(link_u.type), undo)
+            if link_u.kind is Link.Kind.Unbound:
+                if link_u.trait:
+                    trait_u = Codon.unwrap(link_u.trait)
+                    if not isinstance(trait_u, CallableTrait) or len(
+                        cast(CallableTrait, trait_u).args
+                    ) != len(self.args):
                         return -1
-                    for arg, other in zip(self.args, link.trait.args):
+                    for arg, other in zip(self.args, cast(CallableTrait, trait_u).args):
                         if arg.unify(other, undo) == -1:
                             return -1
                 return 1
         return -1
 
-    def generalize(self, level: int):
+    def __copy__(self):
+        return Codon.shallow_copy(self)
+
+    def __bool__(self) -> bool:
+        return True
+
+    def generalize(self, level: int) -> Type:
         ret = copy.copy(self)
         ret.args = [arg.generalize(level) for arg in self.args]
         return ret
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
         ret = copy.copy(self)
         ret.args = [arg.instantiate(level, ctx) for arg in self.args]
         return ret
@@ -1713,8 +1729,10 @@ class CallableTrait(Trait):
 class TypeTrait(Trait):
     type: Type
 
-    def __init__(self, type: Type, **kwargs):
-        super().__init__(cache=kwargs["cache"] if "cache" in kwargs else type.cache, **kwargs)
+    def __init__(
+        self, type: Type, cache: Cache | None = None, info: ast.Node.SrcInfo | None = None
+    ):
+        super().__init__(cache=cache if cache is not None else type.cache, info=info)
         self.type = type
 
     def unify(self, what: Type, undo: Type.UnifyContext | None = None) -> int:
@@ -1727,12 +1745,18 @@ class TypeTrait(Trait):
             return 0
         return -1
 
-    def generalize(self, level: int):
+    def __copy__(self):
+        return Codon.shallow_copy(self)
+
+    def __bool__(self) -> bool:
+        return True
+
+    def generalize(self, level: int) -> Type:
         ret = copy.copy(self)
         ret.type = self.type.generalize(level)
         return ret
 
-    def instantiate(self, level: int, ctx: Type.InstantiateContext):
+    def instantiate(self, level: int, ctx: Type.InstantiateContext) -> Type:
         ret = copy.copy(self)
         ret.type = self.type.instantiate(level, ctx)
         return ret

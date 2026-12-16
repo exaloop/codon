@@ -1,12 +1,12 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from ...ast.types import Stdlib
 from ... import ast, cache
+from ...ast.types import Stdlib
+from ...bridge import Codon, Tuple
 from ...error import TypecheckError
 from ..scope import Bindings
 from . import infer, ops, utils
@@ -37,14 +37,18 @@ def typecheck_assign(self: TypeVisitor, node: ast.AssignStmt) -> ast.Stmt:
     """
 
     if isinstance(node.lhs, (ast.TupleExpr, ast.ListExpr)):
-        assert node.rhs
-        unpacked = unpack_assignment(self, node.lhs, node.rhs)
+        assert node.rhs is not None
+        unpacked = unpack_assignment(self, node.lhs, Codon.unwrap(node.rhs))
         return self.visit_stmt(unpacked)
 
     must_update = node.is_update() or node.is_atomic_update()
     must_update = must_update or node.lhs.has(ast.Attr.ExprDominated)
     must_update = must_update or node.lhs.has(ast.Attr.ExprDominatedUsed)
-    if isinstance(node.rhs, ast.BinaryExpr) and node.rhs.in_place:
+    if (
+        node.rhs is not None
+        and isinstance(Codon.unwrap(node.rhs), ast.BinaryExpr)
+        and cast(ast.BinaryExpr, Codon.unwrap(node.rhs)).in_place
+    ):
         # Update case: a += b
         assert node.type_expr is None, f"invalid AssignStmt {node}"
         must_update = True
@@ -58,7 +62,7 @@ def typecheck_assign(self: TypeVisitor, node: ast.AssignStmt) -> ast.Stmt:
         if node.rhs:
             used_assign = ast.AssignStmt(
                 ast.IdExpr(
-                    f"{utils.get_unmangled_name(self.ctx, node.lhs.value)}{cache.VAR_USED_SUFFIX}"
+                    f"{utils.get_unmangled_name(self.ctx, cast(ast.IdExpr, node.lhs).value)}{cache.VAR_USED_SUFFIX}"
                 ),
                 rhs=ast.BoolExpr(True),
                 update=ast.AssignStmt.Mode.Update,
@@ -67,7 +71,7 @@ def typecheck_assign(self: TypeVisitor, node: ast.AssignStmt) -> ast.Stmt:
     return result
 
 
-def typecheck_del(self: TypeVisitor, node: ast.DelStmt) -> ast.Node:
+def typecheck_del(self: TypeVisitor, node: ast.DelStmt) -> ast.Stmt:
     """
     Transform deletions.
     @example
@@ -99,7 +103,9 @@ def typecheck_del(self: TypeVisitor, node: ast.DelStmt) -> ast.Node:
             raise TypecheckError(node, "cannot delete given expression")
 
 
-def unpack_assignment(self, lhs, rhs, is_loop_target=False):
+def unpack_assignment(
+    self: TypeVisitor, lhs: ast.Expr, rhs: ast.Expr, is_loop_target: bool = False
+) -> ast.Stmt:
     """
     Unpack an assignment expression `lhs = rhs` into a list of simple assignment
     expressions (e.g., `a = b`, `a.x = b`, or `a[x] = b`).
@@ -115,28 +121,31 @@ def unpack_assignment(self, lhs, rhs, is_loop_target=False):
     Compiler-owned loop tuples can be read directly when their arity is known,
     preserving the field-read pattern used by loop optimizations.
     """
-    if not isinstance(lhs, (ast.TupleExpr, ast.ListExpr)):
+    if isinstance(lhs, ast.TupleExpr):
+        left = list(cast(ast.TupleExpr, lhs).items)
+    elif isinstance(lhs, ast.ListExpr):
+        left = list(cast(ast.ListExpr, lhs).items)
+    else:
         return ast.AssignStmt(lhs, rhs)
 
-    # Case: (a, b) = ... / [a, b] = ...
-    left = list(lhs.items)
     # Prepare the right-side expression
-    with self.ctx.substitute("node_stack", self.ctx.node_stack + [rhs]):
+    with self.ctx.substitute("node_stack", self.ctx.node_stack + [cast(ast.Node, rhs)]):
         block, assignments = ast.SuiteStmt(), ast.SuiteStmt()
         # Consume each nested unpacking source once, including generators
         has_star = any(isinstance(item, ast.StarExpr) for item in left)
         tmp = ast.IdExpr(utils.get_temporary_var(self.ctx, "assign"))
-        known_shape = (
-            type(rhs) is ast.TupleExpr
-            and not any(isinstance(item, ast.StarExpr) for item in rhs.items)
-            and (len(rhs.items) >= len(left) - 1 if has_star else len(rhs.items) == len(left))
-        )
+        known_shape = False
+        if Codon.is_exact_type(rhs, ast.TupleExpr):
+            rhs_items = cast(ast.TupleExpr, rhs).items
+            known_shape = not any(isinstance(item, ast.StarExpr) for item in rhs_items) and (
+                len(rhs_items) >= len(left) - 1 if has_star else len(rhs_items) == len(left)
+            )
         direct = False
         if is_loop_target and rhs.type and rhs.type == ast.types.Stdlib.Tuple:
             count = len(utils.get_class_fields(self.ctx, rhs.type.require_cls))
             direct = count >= len(left) - 1 if has_star else count == len(left)
         if not direct:
-            src = rhs.clone()
+            src: ast.Expr = rhs.clone()
             if not known_shape:
                 src = ast.CallExpr(
                     ast.IdExpr(
@@ -144,13 +153,17 @@ def unpack_assignment(self, lhs, rhs, is_loop_target=False):
                             "std.internal.types.collections.list", cls="List", func="_unpack"
                         )
                     ),
-                    [src, ast.IntExpr(len(left) - has_star), ast.BoolExpr(has_star)],
+                    [
+                        src,
+                        cast(ast.Expr, ast.IntExpr(len(left) - int(has_star))),
+                        cast(ast.Expr, ast.BoolExpr(has_star)),
+                    ],
                 )
             block.add(ast.AssignStmt(tmp, src))
             rhs = tmp
-        starred_snapshot = None
+        starred_snapshot: ast.Stmt | None = None
 
-        def add_assignment(target, value, starred=False):
+        def add_assignment(target: ast.Expr, value: ast.Expr, starred: bool = False):
             nonlocal starred_snapshot
             if has_star:
                 snapshot = ast.IdExpr(utils.get_temporary_var(self.ctx, "unpack"))
@@ -184,7 +197,7 @@ def unpack_assignment(self, lhs, rhs, is_loop_target=False):
                 ),
                 [ast.IndexExpr(rhs.clone(), ast.SliceExpr(ast.IntExpr(idx), stop))],
             )
-            add_assignment(left[idx].expr, value, True)
+            add_assignment(cast(ast.StarExpr, left[idx]).expr, value, True)
             idx += 1
             # Process remaining assignments. They will use negative indices (-1, -2 etc.)
             # because we do not know how big is StarExpr
@@ -217,81 +230,103 @@ def transform_assignment(
     match stmt.lhs:
         case ast.IndexExpr(expr=expr, index=index):  # a[x] = b
             assert stmt.type_expr is None, "unexpected type annotation"
+            result_stmt: ast.Stmt
             if (
-                isinstance(stmt.rhs, ast.BinaryExpr)
+                stmt.rhs is not None
+                and isinstance(Codon.unwrap(stmt.rhs), ast.BinaryExpr)
                 and must_exist
-                and stmt.rhs.in_place
-                and not isinstance(stmt.rhs.rexpr, ast.IdExpr)
+                and cast(ast.BinaryExpr, Codon.unwrap(stmt.rhs)).in_place
+                and not isinstance(cast(ast.BinaryExpr, Codon.unwrap(stmt.rhs)).rexpr, ast.IdExpr)
             ):
+                rhs_bin = cast(ast.BinaryExpr, Codon.unwrap(stmt.rhs))
                 # Case: a[x] += b (inplace operator)
                 name = utils.get_temporary_var(self.ctx, "assign")
-                result = ast.SuiteStmt(
+                result_stmt = ast.SuiteStmt(
                     ast.AssignStmt(ast.IdExpr(name), rhs=index),
                     ast.ExprStmt(
                         ast.CallExpr(
                             ast.DotExpr(expr, member="__setitem__"),
                             items=[
-                                ast.IdExpr(name),
-                                ast.BinaryExpr(
-                                    ast.IndexExpr(expr.clone(), index=ast.IdExpr(name)),
-                                    op=stmt.rhs.op,
-                                    rexpr=stmt.rhs.rexpr,
-                                    in_place=True,
+                                cast(ast.Expr, ast.IdExpr(name)),
+                                cast(
+                                    ast.Expr,
+                                    ast.BinaryExpr(
+                                        ast.IndexExpr(expr.clone(), index=ast.IdExpr(name)),
+                                        op=rhs_bin.op,
+                                        rexpr=rhs_bin.rexpr,
+                                        in_place=True,
+                                    ),
                                 ),
                             ],
                         )
                     ),
                 )
             else:
-                result = ast.ExprStmt(
-                    ast.CallExpr(ast.DotExpr(expr, member="__setitem__"), items=[index, stmt.rhs])
+                result_stmt = ast.ExprStmt(
+                    ast.CallExpr(
+                        ast.DotExpr(expr, member="__setitem__"),
+                        items=[index, Codon.unwrap(stmt.rhs)],
+                    )
                 )
-            return self.visit_stmt(result)
+            return self.visit_stmt(result_stmt)
         case ast.DotExpr(expr=expr, member=member):  # a.x = b
             expr = self.visit_expr(expr, type_allowed=True)
             assert stmt.rhs
-            rhs = self.visit_expr(stmt.rhs)
+            rhs = self.visit_expr(Codon.unwrap(stmt.rhs))
             transformed = ast.AssignMemberStmt(
                 expr, member=member, rhs=rhs, type_expr=stmt.type_expr
             )
             return self.visit_stmt(transformed)
         case ast.IdExpr():  # a (: T) = b
-            var = stmt.lhs
+            var = cast(ast.IdExpr, stmt.lhs)
             # Never do undef checks on assignments!
             var.set(ast.Attr.ExprNoUndefCheck)
             # continues below...
         case _:
             raise TypecheckError(stmt, "cannot assign to given expression")
 
+    assert var is not None
+    var_u = Codon.unwrap(var)
     # Ensure that captured values are in a Capsule
     if self.ctx.in_function and stmt.rhs and not must_exist:
         base = self.ctx.base
         if base.func and (bindings := base.func.get(ast.Attr.Bindings, Bindings)):
             # TODO: C++ compat, do not do setdefault later
-            binding = bindings.bindings.setdefault(var.value, Bindings.Binding())
+            binding = bindings.bindings.setdefault(var_u.value, Bindings.Binding())
             if binding.is_nonlocal:
                 stmt.type_expr = (
-                    ast.IndexExpr(ast.IdExpr(ast.types.Stdlib.Capsule), index=stmt.type_expr)
-                    if stmt.type_expr
-                    else ast.IdExpr(ast.types.Stdlib.Capsule)
+                    cast(
+                        ast.Expr,
+                        ast.IndexExpr(
+                            ast.IdExpr(ast.types.Stdlib.Capsule), index=Codon.unwrap(stmt.type_expr)
+                        ),
+                    )
+                    if stmt.type_expr is not None
+                    else cast(ast.Expr, ast.IdExpr(ast.types.Stdlib.Capsule))
                 )
 
     is_thread_local = False
-    type_expr = self.visit_expr(stmt.type_expr, enforce_type=True) if stmt.type_expr else None
+    type_expr = (
+        self.visit_expr(Codon.unwrap(stmt.type_expr), enforce_type=True)
+        if stmt.type_expr is not None
+        else None
+    )
     if type_expr and utils.extract_type(self.ctx, type_expr) == ast.types.Stdlib.ThreadLocal:
         is_thread_local = True
-        if isinstance(stmt.type_expr, ast.IndexExpr):
-            type_expr = self.visit_expr(stmt.type_expr.index, enforce_type=True)
+        if stmt.type_expr is not None and isinstance(Codon.unwrap(stmt.type_expr), ast.IndexExpr):
+            type_expr = self.visit_expr(
+                cast(ast.IndexExpr, Codon.unwrap(stmt.type_expr)).index, enforce_type=True
+            )
         else:
             type_expr = None
 
     # Make sure that existing values that cannot be shadowed are only updated
     if must_exist:
-        value = self.ctx.find_at(var.value, self.ctx.time)
+        value = self.ctx.find_at(var_u.value, self.ctx.time)
         if not value:
             raise TypecheckError(
-                var,
-                f"local variable '{var.value}' referenced before assignment at {var.info}",
+                var_u,
+                f"local variable '{var_u.value}' referenced before assignment at {var_u.info}",
             )
         update = ast.AssignStmt(stmt.lhs, rhs=stmt.rhs, type_expr=type_expr)
         base = self.ctx.base
@@ -303,19 +338,25 @@ def transform_assignment(
 
     # Generate new canonical variable name for this assignment and add it to the context
     # Construct collection literals with their declared union storage (union_*_layout).
-    if type_expr and isinstance(stmt.rhs, (ast.ListExpr, ast.SetExpr, ast.DictExpr)):
+    if (
+        type_expr
+        and stmt.rhs is not None
+        and isinstance(Codon.unwrap(stmt.rhs), (ast.ListExpr, ast.SetExpr, ast.DictExpr))
+    ):
         stmt.rhs.expected_type = utils.extract_type(self.ctx, type_expr)
-    stmt.rhs = self.visit_expr(stmt.rhs, type_allowed=True) if stmt.rhs else None
+    stmt.rhs = (
+        self.visit_expr(Codon.unwrap(stmt.rhs), type_allowed=True) if stmt.rhs is not None else None
+    )
     stmt.type_expr = type_expr
-    if var.value.endswith(cache.VAR_USED_SUFFIX):
-        found = self.ctx[var.value.removesuffix(cache.VAR_USED_SUFFIX)]
+    if var_u.value.endswith(cache.VAR_USED_SUFFIX):
+        found = self.ctx[var_u.value.removesuffix(cache.VAR_USED_SUFFIX)]
         canonical = f"{found.canonical}{cache.VAR_USED_SUFFIX}"
     else:
-        canonical = self.ctx.generate_canonical_name(var.value)
+        canonical = self.ctx.generate_canonical_name(var_u.value)
     lhs = ast.IdExpr(canonical)
-    lhs.attributes.update(var.attributes)
+    lhs.attributes.update(var_u.attributes)
     assignment = ast.AssignStmt(lhs, rhs=stmt.rhs, type_expr=stmt.type_expr)
-    lhs.type = var.type or utils.instantiate_unbound(self.ctx, lhs.info)
+    lhs.type = var_u.type or utils.instantiate_unbound(self.ctx, lhs.info)
     if is_thread_local:
         assignment.set_thread_local()
 
@@ -347,35 +388,37 @@ def transform_assignment(
         time=self.ctx.time,
         info=self.ctx.node_stack[-1].info,
     )
-    self.ctx.add(var.value, value)
+    self.ctx.add(var_u.value, value)
     self.ctx.add_always_visible(value)
 
-    if assignment.rhs:  # not a declaration
+    if assignment.rhs is not None:  # not a declaration
         # Inferred chain temporaries preserve compile-time comparison operands
         if stmt.has(ast.Attr.MaybeLiteral):
             if unbound := assignment.lhs.type.unbound:
                 unbound._static_kind = assignment.rhs.type.static_kind
             assignment.set(ast.Attr.MaybeLiteral)
         # Check if we can wrap the expression (e.g., `a: float = 3` -> `a = float(3)`)
-        can_wrap, assignment.rhs = utils.wrap_expr(self.ctx, assignment.rhs, lhs.type)
-        if can_wrap and assignment.rhs.type:
-            utils.unify(self.ctx, lhs.type, assignment.rhs.type)
+        can_wrap, wrapped_rhs = utils.wrap_expr(self.ctx, Codon.unwrap(assignment.rhs), lhs.type)
+        assignment.rhs = wrapped_rhs
+        if can_wrap and wrapped_rhs.type:
+            utils.unify(self.ctx, lhs.type, wrapped_rhs.type)
 
         # Generalize non-variable types. That way we can support cases like:
         # `a = foo(x, ...); a(1); a('s')`
         if not value.is_var():
             value.type = value.type.generalize(self.ctx.typecheck_level - 1)
             # See capture_function_partial_proper_realize test
-            lhs.type = assignment.rhs.type = value.type
+            lhs.type = value.type
+            assignment.rhs.type = value.type
 
     # Mark declarations or generalized type/functions as done
     if (assignment.rhs is None or assignment.rhs.done) and lhs.type.can_realize():
         realized = infer.realize(self.ctx, lhs.type)
         if realized:
             # overwrite types to remove dangling unbounds with some partials...
-            lhs.type = realized
+            lhs.type = Codon.unwrap(realized)
             if assignment.rhs:
-                assignment.rhs.type = realized
+                assignment.rhs.type = Codon.unwrap(realized)
             assignment.done = True
     elif assignment.rhs and not value.is_var() and not value.type.has_unbounds(False):
         assignment.done = True
@@ -450,8 +493,10 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
     """
 
     node.lhs = self.visit_expr(node.lhs)
-    if (lhs_type := utils.extract_type(self.ctx, node.lhs).cls) is None:
+    lhs_type_opt = utils.extract_type(self.ctx, node.lhs).cls
+    if lhs_type_opt is None:
         return node  # delay
+    lhs_type = Codon.unwrap(lhs_type_opt)
 
     from .classes import is_enum
 
@@ -492,7 +537,8 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
         return self.visit_stmt(
             ast.ExprStmt(
                 ast.CallExpr(
-                    ast.DotExpr(node.lhs, "_setattr"), [ast.StringExpr(node.member), node.rhs]
+                    ast.DotExpr(node.lhs, "_setattr"),
+                    [cast(ast.Expr, ast.StringExpr(node.member)), node.rhs],
                 )
             )
         )
@@ -502,17 +548,24 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
         static_name._static_kind = ast.types.Type.Behaviour.String
         value_type = utils.instantiate_unbound(self.ctx)
         setattr_method = utils.best_method(
-            self.ctx, lhs_type, "__setattr__", [lhs_type, static_name, value_type]
+            self.ctx,
+            lhs_type,
+            "__setattr__",
+            [
+                cast(ast.types.Type, lhs_type),
+                cast(ast.types.Type, static_name),
+                cast(ast.types.Type, value_type),
+            ],
         )
         if (
             setattr_method
             and setattr_method.func_generics
-            and utils.extract_func_generic(setattr_method).static_kind
+            and utils.extract_func_generic(Codon.unwrap(setattr_method)).static_kind
             is ast.types.Type.Behaviour.String
         ):
             setattr_call = ast.CallExpr(
                 ast.DotExpr(node.lhs, member="__setattr__"),
-                items=[ast.StringExpr(node.member), node.rhs],
+                items=[cast(ast.Expr, ast.StringExpr(node.member)), node.rhs],
             )
             return self.visit_stmt(ast.ExprStmt(setattr_call))
 
@@ -524,20 +577,23 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
         raise TypecheckError(node, "cannot modify tuple attributes")
 
     node.rhs = self.visit_expr(node.rhs)
-    node.type_expr = self.visit_expr(node.type_expr, enforce_type=True) if node.type_expr else None
+    node.type_expr = (
+        self.visit_expr(Codon.unwrap(node.type_expr), enforce_type=True) if node.type_expr else None
+    )
     if node.type_expr:
         assert node.rhs.type
+        type_expr_u = Codon.unwrap(node.type_expr)
         utils.unify(
             self.ctx,
             node.rhs.type,
             utils.instantiate(
-                self.ctx, utils.extract_type(self.ctx, node.type_expr), info=node.type_expr.info
+                self.ctx, utils.extract_type(self.ctx, type_expr_u), info=type_expr_u.info
             ),
         )
     field_type = utils.instantiate_class_field(self.ctx, member, lhs_type)
     if not field_type.can_realize() and member.type_expr:
         with utils.with_class_generics(self.ctx, lhs_type):
-            member_type = self.visit_expr(member.type_expr.clone(clean=True))
+            member_type = self.visit_expr(Codon.unwrap(member.type_expr).clone(clean=True))
         utils.unify(self.ctx, field_type, utils.extract_type(self.ctx, member_type))
 
     can_wrap, node.rhs = utils.wrap_expr(self.ctx, node.rhs, field_type)
@@ -550,7 +606,9 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
     return node
 
 
-def transform_inplace_update(self: TypeVisitor, stmt: ast.AssignStmt):
+def transform_inplace_update(
+    self: TypeVisitor, stmt: ast.AssignStmt
+) -> Tuple[bool, ast.Stmt | None]:
     """
     Transform in-place and atomic updates.
     @example
@@ -566,8 +624,11 @@ def transform_inplace_update(self: TypeVisitor, stmt: ast.AssignStmt):
     expression, and (2) the replacement expression.
     """
 
-    match stmt.lhs, stmt.rhs:
-        case ast.CallExpr(expr=expr), _ if utils.is_function_expr(
+    def ok(res: ast.Stmt | None) -> Tuple[bool, ast.Stmt | None]:
+        return True, res
+
+    match (stmt.lhs, stmt.rhs):
+        case (ast.CallExpr(expr=expr), _) if utils.is_function_expr(
             expr, ast.types.mangle(cls=Stdlib.Capsule, func="_get")
         ):
             # Case: capsule operations
@@ -575,88 +636,114 @@ def transform_inplace_update(self: TypeVisitor, stmt: ast.AssignStmt):
                 ast.IndexExpr(
                     ast.CallExpr(
                         ast.IdExpr(ast.types.mangle(cls=Stdlib.Capsule, func="_ptr")),
-                        items=[stmt.lhs.items[0].value],
+                        items=[cast(ast.CallExpr, stmt.lhs).items[0].value],
                     ),
                     index=ast.IntExpr(0),
                 ),
                 rhs=stmt.rhs,
             )
-            return True, self.visit_stmt(transformed)
-        case _, ast.BinaryExpr(in_place=True) as binary:
+            return ok(self.visit_stmt(transformed))
+        case (_, binary) if (
+            binary is not None
+            and isinstance(Codon.unwrap(binary), ast.BinaryExpr)
+            and cast(ast.BinaryExpr, Codon.unwrap(binary)).in_place
+        ):
+            bin_u = cast(ast.BinaryExpr, Codon.unwrap(binary))
             # Case: in-place updates (e.g., `a += b`).
             # They are stored as `Update(a, Binary(a + b, inPlace=true))`
-            binary.lexpr, binary.rexpr = (
-                self.visit_expr(binary.lexpr),
-                self.visit_expr(binary.rexpr),
+            bin_u.lexpr, bin_u.rexpr = (
+                self.visit_expr(bin_u.lexpr),
+                self.visit_expr(bin_u.rexpr),
             )
-            if not isinstance(binary.type, ast.types.Type):
-                binary.type = utils.instantiate_unbound(self.ctx)
-            if binary.lexpr.cls and binary.rexpr.cls:
+            if bin_u.type is None:
+                bin_u.type = utils.instantiate_unbound(self.ctx)
+            if bin_u.lexpr.cls and bin_u.rexpr.cls:
                 if replacement := ops.transform_binary_inplace_magic(
-                    self, binary, stmt.is_atomic_update()
+                    self, bin_u, stmt.is_atomic_update()
                 ):
-                    assert stmt.rhs.type and replacement.type
+                    assert stmt.rhs and stmt.rhs.type and replacement.type
                     utils.unify(self.ctx, stmt.rhs.type, replacement.type)
-                    transformed = self.visit_stmt(ast.ExprStmt(replacement))
-                    return True, transformed
+                    transformed_expr = self.visit_stmt(ast.ExprStmt(replacement))
+                    return ok(transformed_expr)
                 if not stmt.is_atomic_update():
                     return False, None
                 # If atomic, call normal magic and then use __atomic_xchg__ below.
             else:
-                assert stmt.rhs.type and stmt.lhs.type
+                assert stmt.rhs and stmt.rhs.type and stmt.lhs.type
                 # Delay
                 utils.unify(self.ctx, stmt.rhs.type, utils.instantiate_unbound(self.ctx))
                 utils.unify(self.ctx, stmt.lhs.type, stmt.rhs.type)
                 return True, None
     lhs_type = utils.extract_type(self.ctx, stmt.lhs).cls
-    match stmt.lhs, stmt.rhs:
-        case ast.IdExpr(value=name), ast.CallExpr(
-            expr=ast.IdExpr(value="min" | "max" as fn_name),
-            items=[first, other],
-        ) if stmt.is_atomic_update():
+    match (stmt.lhs, stmt.rhs):
+        case (
+            ast.IdExpr(value=name),
+            ast.CallExpr(
+                expr=ast.IdExpr(value=fn_name),
+                items=[first, other],
+            ),
+        ) if stmt.is_atomic_update() and fn_name in ("min", "max") and lhs_type is not None:
+            lhs_u = Codon.unwrap(lhs_type)
             # Case: atomic min/max operations.
             # Note: check only `a = min(a, b)`; does NOT check `a = min(b, a)`
             first.value = self.visit_expr(first.value)
-            if isinstance(first.value, ast.IdExpr) and first.value.value == name:
+            if isinstance(first.value, ast.IdExpr) and cast(ast.IdExpr, first.value).value == name:
                 # `type(a).__atomic_min__(__ptr__(a), b)`
                 pointer = utils.instantiate(
                     self.ctx,
                     utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr),
-                    [lhs_type],
+                    [lhs_u],
                     stmt.lhs.info,
                 )
                 other.value = self.visit_expr(other.value)
                 rhs_type = utils.extract_type(self.ctx, other.value).cls
                 if method := utils.best_method(
-                    self.ctx, lhs_type, f"__atomic_{fn_name}__", [pointer, rhs_type]
+                    self.ctx,
+                    lhs_u,
+                    f"__atomic_{fn_name}__",
+                    [cast(ast.types.Class | None, pointer), rhs_type],
                 ):
-                    transformed = ast.ExprStmt(
+                    transformed_mm = ast.ExprStmt(
                         ast.CallExpr(
                             ast.IdExpr(method.func_name),
-                            items=[ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[stmt.lhs]), other],
+                            items=[
+                                ast.CallExpr.Arg(
+                                    ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[stmt.lhs])
+                                ),
+                                other,
+                            ],
                         )
                     )
-                    return True, self.visit_stmt(transformed)
+                    return ok(self.visit_stmt(transformed_mm))
     # Case: atomic assignments
-    if stmt.is_atomic_update() and lhs_type:
-        stmt.rhs = self.visit_expr(stmt.rhs)
+    if stmt.is_atomic_update() and lhs_type is not None and stmt.rhs is not None:
+        lhs_u = Codon.unwrap(lhs_type)
+        stmt.rhs = self.visit_expr(Codon.unwrap(stmt.rhs))
         assert stmt.rhs.type
         if rhs_type := stmt.rhs.type.cls:
             pointer = utils.instantiate(
                 self.ctx,
                 utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr),
-                [lhs_type],
+                [lhs_u],
                 stmt.lhs.info,
             )
             # `type(a).__atomic_xchg__(__ptr__(a), b)`
             if method := utils.best_method(
-                self.ctx, lhs_type, "__atomic_xchg__", [pointer, rhs_type]
+                self.ctx,
+                lhs_u,
+                "__atomic_xchg__",
+                [cast(ast.types.Class | None, pointer), rhs_type],
             ):
-                transformed = ast.ExprStmt(
+                transformed_at = ast.ExprStmt(
                     ast.CallExpr(
                         ast.IdExpr(method.func_name),
-                        items=[ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[stmt.lhs]), stmt.rhs],
+                        items=[
+                            cast(
+                                ast.Expr, ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[stmt.lhs])
+                            ),
+                            Codon.unwrap(stmt.rhs),
+                        ],
                     )
                 )
-                return True, self.visit_stmt(transformed)
+                return ok(self.visit_stmt(transformed_at))
     return False, None

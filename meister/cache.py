@@ -3,18 +3,14 @@
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .ast import nodes as ast
 from .ast import types
 from .bridge import CODON, Callable
 
-
-# if not CODON:
-#     if TYPE_CHECKING:
-#         from .passes.typecheck.ctx import TypeContext
-class TypeContext:
-    pass
+if TYPE_CHECKING:
+    from .passes.typecheck.ctx import TypeContext
 
 
 FILE_GENERATED: str = "<generated>"
@@ -126,6 +122,9 @@ class Import:
         self.content = [] if content is None else content
         self.loaded_at_toplevel = loaded_at_toplevel
 
+    def __bool__(self) -> bool:
+        return True
+
 
 @dataclass(init=False)
 class ClassData:
@@ -145,6 +144,9 @@ class ClassData:
         def get_type(self):
             return self.type
 
+        def __bool__(self) -> bool:
+            return True
+
     @dataclass(init=False)
     class Realization:
         # Realized class type.
@@ -162,6 +164,8 @@ class ClassData:
         vtable: dict[int, types.Function]
         # Realization ID
         id: int = 0
+        value_accessed: bool = False
+        value_methods: dict[int, types.Function]
 
         def __init__(
             self,
@@ -180,6 +184,9 @@ class ClassData:
             self.id = id
             self.value_accessed = False
             self.value_methods = {}
+
+        def __bool__(self) -> bool:
+            return True
 
     # Module information
     module: str = ""
@@ -237,6 +244,9 @@ class ClassData:
     def has_rtti(self):
         return len(self.mro) > 1 or self.ast.name == types.Stdlib.Object
 
+    def __bool__(self) -> bool:
+        return True
+
 
 @dataclass(init=False)
 class FunctionData:
@@ -269,6 +279,9 @@ class FunctionData:
             self.ir = ir
             self.captures = [] if captures is None else captures
             self.check_initialization = check_initialization
+
+        def __bool__(self) -> bool:
+            return True
 
     # Module information
     module: str = ""
@@ -304,6 +317,9 @@ class FunctionData:
         self.is_toplevel = is_toplevel
         self.realizations = {} if realizations is None else realizations
         self.captures = set() if captures is None else captures
+
+    def __bool__(self) -> bool:
+        return True
 
 
 @dataclass
@@ -352,7 +368,7 @@ class Cache:
     imports: dict[str, Import]
     # Set of unique (canonical) global identifiers for marking such variables as global
     # in code-generation step and in JIT.
-    globals: dict[str, object]
+    globals: dict[str, object | None]
     # Class lookup table that maps a canonical class identifier to the corresponding
     # Class instance.
     classes: dict[str, ClassData]
@@ -397,7 +413,7 @@ class Cache:
         compiler: object | None = None,
         module: object | None = None,
         imports: dict[str, Import] | None = None,
-        globals: dict[str, object] | None = None,
+        globals: dict[str, object | None] | None = None,
         classes: dict[str, ClassData] | None = None,
         class_realization_cnt: int = 0,
         thunk_ids: dict[str, int] | None = None,
@@ -420,8 +436,7 @@ class Cache:
         py_module: object | None = None,
         options: FrontendOptions | None = None,
     ):
-        if not CODON:
-            from .passes.typecheck.ctx import TypeContext
+        from .passes.typecheck.ctx import TypeContext
 
         self.argv0 = argv0
         self.fs = fs or Filesystem(argv0=self.argv0)
@@ -446,10 +461,7 @@ class Cache:
         self.super_call_signatures = {}
         self.functions = {} if functions is None else functions
         self.overloads = {} if overloads is None else overloads
-        if CODON:
-            self.type_ctx = None
-        else:
-            self.type_ctx = type_ctx or TypeContext(self, ".root")
+        self.type_ctx = type_ctx or TypeContext(self, ".root")
         self.codegen_ctx = codegen_ctx
         self.pending_realizations = set() if pending_realizations is None else pending_realizations
         self.custom_block_stmts = {} if custom_block_stmts is None else custom_block_stmts
@@ -520,7 +532,7 @@ class Cache:
         """
         Get file contents at the given location.
         """
-        if not (imported := self.imports.get(info.file, None)):
+        if not (imported := self.imports.get(info.file)):
             return ""
         content = imported.content[
             max(0, info.line - 1) : min(info.end_line, len(imported.content))
@@ -552,10 +564,9 @@ class Cache:
         """
         if self.type_ctx is None:
             return None
-        if not CODON:
-            if (item := self.type_ctx.get(name)) and item.is_type:
-                if (cls := item.type.cls) and cls.generics:
-                    return cls[0].cls
+        if (item := self.type_ctx.get(name)) and item.is_type:
+            if (cls := item.type.cls) and cls.generics:
+                return cls[0].cls
         return None
 
     def find_function(self, name: str) -> types.Function | None:
@@ -585,16 +596,15 @@ class Cache:
 
     # Given a class type and the matching generic vector, instantiate the type and
     # realize it.
-    def realize_type(self, typ: types.Class | str, generics: list[types.Type] | None = None):
+    def realize_type(self, typ, generics: list[types.Type] | None = None):
         from .passes.typecheck.infer import realize
         from .passes.typecheck.utils import get_stdlib_type, instantiate
 
         assert self.type_ctx
 
-        if isinstance(typ, str):
-            typ = get_stdlib_type(self.type_ctx, typ)
+        cls_type = get_stdlib_type(self.type_ctx, typ) if isinstance(typ, str) else typ
 
-        if realized := realize(self.type_ctx, instantiate(self.type_ctx, typ, generics or [])):
+        if realized := realize(self.type_ctx, instantiate(self.type_ctx, cls_type, generics or [])):
             if cls := realized.cls:
                 return self.classes[cls.name].realizations[cls.realized_name()].ir
         return None
@@ -723,50 +733,44 @@ class Cache:
 
         node = parse(code=expr, rule="expressions")
         assert isinstance(node, ast.Expr)
-        return node
+        return cast(ast.Expr, node)
 
     def parse(self, file: str | None = None, code: str | None = None) -> ast.Stmt:
         from .parser import parse
 
         node = parse(file=file, code=code)
         assert isinstance(node, ast.Stmt)
-        return node
-
-        # try:
-        #     # startLine=
-        #     node = parse_code(self, "<internal>", code, 0)
-        # except ParserException:
-        #     raise
-        # context = self.imports[MAIN_IMPORT].ctx
-        # checked = TypecheckVisitor.apply(context, node)
-        # old = list(self.codegen_ctx.series)
-        # self.codegen_ctx.series.clear()
-        # TranslateVisitor(self.codegen_ctx).initialize_globals()
-        # TranslateVisitor(self.codegen_ctx).translate_stmts(checked)
-        # current = list(self.codegen_ctx.series)
-        # self.codegen_ctx.series = old
-        # return current
+        return cast(ast.Stmt, node)
 
     def scope(
         self, node: ast.Stmt, globals: dict[str, int] | None = None, dominate_all: bool = False
     ):
+        import time
+
+        from .parser import TIMES
         from .passes import scope
 
-        # Count number of shadowed names to know which names change or not later on
-        ctx = scope.ScopeContext(self, scope=[])
-        visitor = scope.ScopingVisitor(ctx)
-        with visitor.conditional(node, block_id=0):
-            visitor.visit(node)
-            visitor.process_child_captures()
-            if dominate_all:
-                for name in ctx.map:
-                    visitor.dominate(name, report_errors=False)
-            if globals is not None:
-                for name, values in ctx.map.items():
-                    if (count := sum(1 for v in values if not v.ignore)) > 1:
-                        globals[name] = count
+        TIMES.setdefault("S", 0.0)
 
-    def typecheck[T: ast.Stmt | ast.Expr](self, node: T, ctx: TypeContext | None = None) -> T:
+        t = time.time()
+        try:
+            # Count number of shadowed names to know which names change or not later on
+            ctx = scope.ScopeContext(self, scope=[])
+            visitor = scope.ScopingVisitor(ctx)
+            with visitor.conditional(node, block_id=0):
+                visitor.visit(node)
+                visitor.process_child_captures()
+                if dominate_all:
+                    for name in ctx.map:
+                        visitor.dominate(name, report_errors=False)
+                if globals is not None:
+                    for name, values in ctx.map.items():
+                        if (count := sum(1 for v in values if not v.ignore)) > 1:
+                            globals[name] = count
+        finally:
+            TIMES["S"] += time.time() - t
+
+    def typecheck(self, node, ctx: TypeContext | None = None):
         from .passes.typecheck import TypeVisitor
 
         ctx = ctx or self.type_ctx
@@ -907,13 +911,14 @@ class Cache:
             plugin = path / requested
             init = plugin / "stdlib" / requested / "__init__.codon"
             if self.fs.exists(plugin / "plugin.toml") and self.fs.exists(init):
-                self.plugins.load(plugin)
+                if not CODON:
+                    self.plugins.load(plugin)
                 paths.append(self.fs.canonical(init))
 
         if not paths:
             # Load a plugin maybe
             check_plugin(parent_relative_to, what)
-        for stdlib_path in tuple(self.fs.get_stdlib_paths()):
+        for stdlib_path in self.fs.get_stdlib_paths()[:]:
             path = (stdlib_path / what).with_suffix(".codon")
             if self.fs.exists(path):
                 paths.append(self.fs.canonical(path))
@@ -945,7 +950,13 @@ class Filesystem:
             self.add_search_path(codon_path)
         if self.argv0:
             root = self.executable_path(self.argv0).parent
-            for location in ("../lib/codon/stdlib", "../stdlib", "stdlib"):
+            for location in (
+                "../lib/codon/stdlib",
+                "../build/stdlib",
+                "build/stdlib",
+                "../stdlib",
+                "stdlib",
+            ):
                 self.add_search_path(str(root / location))
             for location in ("../lib/codon/plugins", "../plugins", "plugins"):
                 self.add_search_path(str(root / location))

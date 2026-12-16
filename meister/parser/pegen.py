@@ -1110,7 +1110,9 @@ class Parser(BaseParser):
         # string for every other target (codon/parser/ast/stmt.cpp:791).
         values = [item[0] for item in items]
         names = [
-            cast(ast.IdExpr, item[1]).value if isinstance(item[1], ast.IdExpr) else ""
+            cast(ast.IdExpr, Codon.unwrap(item[1])).value
+            if item[1] is not None and isinstance(Codon.unwrap(item[1]), ast.IdExpr)
+            else ""
             for item in items
         ]
         return ast.WithStmt(

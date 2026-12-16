@@ -1,16 +1,20 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
-from ...ast.types import Stdlib
+from typing import cast
+
 from ... import ast, cache
+from ...ast.types import Stdlib
+from ...bridge import CODON, Codon
 from ...error import TypecheckError
 from .. import scope
 from . import TypeContext, classes, utils
 from .ctx import Base, Item
 
 
-def join_nullable_types(ctx, left, right):
+def join_nullable_types(
+    ctx: TypeContext, left: ast.types.Type, right: ast.types.Type
+) -> ast.types.Type | None:
     """
     Select a nullable target without committing unresolved payloads or coercing values.
     Ordinary wrapping/unification still checks payload compatibility at each use.
@@ -124,16 +128,19 @@ def infer_types(
             # e.g. compiler-generated variable placeholders with default NoneType)
             unbounds = base.pending_defaults[default_level]
             for unbound in list(unbounds):
-                if isinstance(unbound, ast.types.Link) and unbound.default_type:
-                    undo = ast.types.Type.UnifyContext()
-                    # type[] or generic
-                    target = (
-                        utils.extract_class_type(ctx, unbound.default_type)
-                        if isinstance(unbound.default_type, ast.types.Class)
-                        else unbound.default_type
-                    )
-                    if unbound.unify(target, undo) >= 0:
-                        another_round = True
+                if isinstance(unbound, ast.types.Link):
+                    link_u = cast(ast.types.Link, unbound)
+                    if link_u.default_type is not None:
+                        undo = ast.types.Type.UnifyContext()
+                        dt = Codon.unwrap(link_u.default_type)
+                        # type[] or generic
+                        target: ast.types.Type = (
+                            utils.extract_class_type(ctx, dt)
+                            if isinstance(dt, ast.types.Class)
+                            else dt
+                        )
+                        if link_u.unify(target, undo) >= 0:
+                            another_round = True
             unbounds.clear()
             if another_round:
                 break
@@ -152,51 +159,59 @@ def realize_expr_type(ctx: TypeContext, typ):
     return realize(ctx, typ)
 
 
-def realize[T](ctx: TypeContext, typ: T, force: bool = False) -> T | None:
+def realize(ctx: TypeContext, typ, force: bool = False) -> ast.types.Type | None:
     """
     Realize a type and create IR type stub. If type is a function type, also realize the
     underlying function and generate IR function stub.
     @return realized type or nullptr if the type cannot be realized
     """
-    if not isinstance(typ, ast.types.Type):
+    if typ is None:
         return None
+    t = Codon.unwrap(typ)
+    if not isinstance(t, ast.types.Type):
+        return None
+
+    typ: ast.types.Type = t
     if not typ.can_realize():
         return None
 
     try:
         if fn := typ.func:
-            if realized := realize_func(ctx, fn, force):
+            if realized := realize_func(ctx, Codon.unwrap(fn), force):
                 # Realize Function[..] type as well
-                class_type = ast.types.Class(base=realized, info=realized.info)
+                realized_u = Codon.unwrap(realized)
+                class_type = ast.types.Class(base=realized_u, info=realized_u.info)
                 realize_type(ctx, class_type)
                 # Needed for return type unification
                 ret_type = fn.ret_type
-                ret_type |= realized.ret_type
-                return realized  # type: ignore
+                ret_type |= realized_u.ret_type
+                return realized_u
         elif cls := typ.cls:
-            return realize_type(ctx, cls)  # type: ignore
+            res = realize_type(ctx, Codon.unwrap(cls))
+            return None if res is None else Codon.unwrap(res)
     except TypecheckError as err:
         assert err.errors.errors
         backtrace = err.errors.errors[-1]
         if fn := typ.func:
-            if fn.ast.has(ast.Attr.HiddenFromUser):
+            fn_u = Codon.unwrap(fn)
+            if fn_u.ast.has(ast.Attr.HiddenFromUser):
                 backtrace.trace[-1].info = ctx.node_stack[-1].info
             else:
                 args = []
                 arg_idx = 0
                 generic_idx = 0
-                for param in fn.ast.items:
+                for param in fn_u.ast.items:
                     stars, name = param.get_name_with_stars()
                     if param.is_generic():
-                        param_type = utils.extract_func_generic(fn, generic_idx)
+                        param_type = utils.extract_func_generic(fn_u, generic_idx)
                         generic_idx += 1
                     else:
-                        param_type = fn[arg_idx]
+                        param_type = fn_u[arg_idx]
                         arg_idx += 1
                     args.append(
                         f"{'*' * stars}{utils.get_user_facing_name(ctx, name)}: {param_type}"
                     )
-                name = fn.func_name
+                name = fn_u.func_name
                 name_args = ""
                 if name.startswith("%_import_"):
                     for imported in ctx.cache.imports.values():
@@ -208,7 +223,7 @@ def realize[T](ctx: TypeContext, typ: T, force: bool = False) -> T | None:
                             break
                     name = f"<import {name}>"
                 else:
-                    name = utils.get_user_facing_name(ctx, fn.ast.name)
+                    name = utils.get_user_facing_name(ctx, fn_u.ast.name)
                     name_args = f"({', '.join(args)})"
                 backtrace.add(
                     f"during the realization of {name}{name_args}", ctx.node_stack[-1].info
@@ -286,10 +301,10 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
                     return None
 
     # A base may still have unresolved generics even when the subclass has none.
-    bases = []
+    bases: list[ast.types.Class] = []
     for parent in cls_data.mro[1:]:
         # Generics are not yet generalized when parsing methods.
-        instantiated_parent = utils.instantiate(ctx, parent.generalize(0), realized)
+        instantiated_parent = utils.instantiate(ctx, parent.generalize(0), realized).require_cls
         if not instantiated_parent.can_realize():
             if instantiated_parent.has_unbounds(True):
                 name = utils.get_user_facing_name(ctx, instantiated_parent.name)
@@ -300,7 +315,7 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
     # Realizations should always be visible, so add them to the toplevel
     # TODO: also make it nicer (remove Class manual override)!
     realized_name = ast.types.Class.realized_name(typ)
-    generalized = realized.generalize(0)
+    generalized = realized.generalize(0).require_cls
     generalized.freeze()
     item = Item(realized_name, base="", module=ctx.module_name, typ=generalized)
     if generalized != ast.types.Stdlib.Type or utils.is_metaclass_type(generalized):
@@ -316,7 +331,9 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
     cls_data.realizations[realized_name] = realization
 
     # Create LLVM stub
-    ir_type = make_ir_type(ctx, realized)
+    ir_type = None
+    if not CODON:
+        ir_type = make_ir_type(ctx, realized)
     # Publish the field slots before typechecking __init__.
     for idx, field in enumerate(fields):
         if not field.type and field.base_class != realized.name:
@@ -347,23 +364,25 @@ def realize_type(ctx: TypeContext, typ: ast.types.Class) -> ast.types.Class | No
                 f"type of attribute '{fields[idx].name}' of object '{realized}' cannot be inferred",
             )
         names.append(fields[idx].name)
-        ir_field_types.append(make_ir_type(ctx, field_type.require_cls))
-        member_info[fields[idx].name] = field_type.info
+        if not CODON:
+            ir_field_types.append(make_ir_type(ctx, field_type.require_cls))
+            member_info[fields[idx].name] = field_type.info
 
-    # Set IR attributes
-    from ... import ir
+    if not CODON:
+        # Set IR attributes
+        from ... import ir
 
-    if names and (reference := ir.cast(ir.RefType, ir_type)):
-        reference.contents.realize(ir_field_types, names)
-        reference.set_attribute(ir.MemberAttribute(member_info))
-        reference.contents.set_attribute(ir.MemberAttribute(member_info))
-    for field in fields:
-        owner = ir_type
-        for base in ir_type.runtime_info.mro:
-            if base.ast_type.require_cls.name == field.base_class:
-                owner = base
-                break
-        ir_type.runtime_info.field_owners.append(owner)
+        if names and (reference := ir.cast(ir.RefType, ir_type)):
+            reference.contents.realize(ir_field_types, names)
+            reference.set_attribute(ir.MemberAttribute(member_info))
+            reference.contents.set_attribute(ir.MemberAttribute(member_info))
+        for field in fields:
+            owner = ir_type
+            for base in ir_type.runtime_info.mro:
+                if base.ast_type.require_cls.name == field.base_class:
+                    owner = base
+                    break
+            ir_type.runtime_info.field_owners.append(owner)
     return generalized
 
 
@@ -442,10 +461,10 @@ def _realize_func_body(
 
     # Internal functions have no AST that can be realized
     has_ast = fn_ast.suite is not None and not fn_ast.has(ast.Attr.Internal)
-    if bindings := fn_ast.attributes.get(ast.Attr.Bindings):
-        assert isinstance(bindings, scope.Bindings)
-        for captured, capture_type in sorted(bindings.captures.items()):
-            if capture_type is Bindings.Scope.Global:
+    bindings = fn_ast.get(ast.Attr.Bindings, scope.Bindings)
+    if bindings is not None:
+        for captured, capture_type in sorted(bindings.captures.items(), key=lambda x: x[0]):
+            if capture_type is scope.Bindings.Scope.Global:
                 captured_item = ctx.find_at(captured)
                 if not captured_item:
                     raise TypecheckError(fn_ast, f"name '{captured}' is not defined")
@@ -510,9 +529,10 @@ def _realize_func_body(
     if base:
         base.suite = fn_ast.suite
     if has_ast and base:
+        fn_suite = Codon.unwrap(fn_ast.suite)
         # Prepare captured entry bindings once per realization, before inference retries.
-        declared = fn_ast.suite.get(ast.Attr.Bindings, Bindings)
-        prepend = []
+        declared = fn_suite.get(ast.Attr.Bindings, scope.Bindings)
+        prepend: list[ast.Stmt] = []
         for param in fn_ast.items:
             if not param.is_value():
                 continue
@@ -534,9 +554,10 @@ def _realize_func_body(
                     del declared.bindings[name]
         # Entry bindings must be visible throughout the body, regardless of call time.
         for stmt in prepend:
-            stmt.set(ast.Attr.ExprTime, fn_ast.suite.get(ast.Attr.ExprTime, int, 0))
-            stmt.info = fn_ast.suite.info
-        fn_ast.suite.items[0:0] = prepend
+            stmt.set(ast.Attr.ExprTime, fn_suite.get(ast.Attr.ExprTime, int, 0))
+            stmt.info = fn_suite.info
+        if prepend:
+            fn_suite.items = prepend + fn_suite.items
         with ctx.substitute("block_level", 0):
             inferred = infer_types(ctx, base.suite)
         base = ctx.base
@@ -599,7 +620,7 @@ def _realize_func_body(
     )
     realized_ast.attributes = dict(fn_ast.attributes)
     realization.ast = realized_ast
-    generalized = typ.generalize(0)
+    generalized = typ.generalize(0).require_func
     new_key = generalized.realized_name()
     pending_key = (generalized.func_name, new_key)
     if pending_key not in ctx.cache.pending_realizations:
@@ -609,7 +630,7 @@ def _realize_func_body(
     if force and new_key in fn_data.realizations:
         fn_data.realizations[new_key].ast = realized_ast
     realization.type = generalized
-    if not realization.ir:
+    if not CODON and not realization.ir:
         realization.ir = make_ir_function(ctx, realization)
     ctx.add_always_visible(Item(new_key, base="", module=ctx.module_name, typ=generalized), True)
     return realization.type
@@ -795,7 +816,7 @@ def make_ir_function(ctx: TypeContext, real: cache.FunctionData.Realization):
     elif real.ast.has(ast.Attr.LLVM):
         fn = module.nr(ir.LLVMFunc, real.type.realized_name())
     elif real.ast.has(ast.Attr.C):
-        attrs = real.ast.get(ast.Attr.FunctionAttributes, dict, {})
+        attrs = real.ast.get(ast.Attr.FunctionAttributes, dict[str, str], {})
         if link := attrs.get(ast.types.mangle("std.internal.c_stubs", func="linkname")):
             name = utils.extract_func_generic(ctx.cache.find_function(link)).require_str
         fn = module.nr(ir.ExternalFunc, real.type.realized_name())

@@ -1,13 +1,15 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
-from __future__ import annotations
 
 import copy
-from sys import intern
-
-from ... import ast, cache
 from contextlib import contextmanager
 from dataclasses import dataclass
-from ...bridge import Dict, List, Set
+from sys import intern
+from typing import cast
+
+from ... import cache
+from ...ast import nodes as ast
+from ...ast import types
+from ...bridge import Codon, Dict, List, Literal, Set, static
 from ...cache import Import
 
 
@@ -25,7 +27,7 @@ class Item:
     # Full module name
     module: str
     # Type
-    type: ast.types.Type
+    type: types.Type
     # Information about number of nested conditionals (blocks).
     block_level: int = 0
     # Specifies at which time the name was added to the context.
@@ -44,7 +46,7 @@ class Item:
         canonical: str,
         base: str,
         module: str,
-        typ: ast.types.Type,
+        typ: types.Type,
         block_level: int = 0,
         time: int = 0,
         generic: bool = False,
@@ -61,6 +63,12 @@ class Item:
         self.alternative = alternative
         self.info = info or ast.Node.SrcInfo()
 
+    def __bool__(self) -> bool:
+        return True
+
+    def __copy__(self):
+        return Codon.shallow_copy(self)
+
     def is_var(self):
         return not self.generic and not self.func and not self.is_type
 
@@ -70,7 +78,7 @@ class Item:
 
     @property
     def is_type(self):
-        return self.type == ast.types.Stdlib.Type
+        return self.type == types.Stdlib.Type
 
     def is_global(self):
         """True if we are at the toplevel."""
@@ -85,7 +93,7 @@ class Item:
         return self.block_level > 0
 
     @property
-    def static_kind(self) -> ast.types.Type.Behaviour:
+    def static_kind(self) -> types.Type.Behaviour:
         return self.type.static_kind
 
 
@@ -110,6 +118,12 @@ class Base:
         # Used for flattening static loops.
         flat: bool = True
 
+        def __bool__(self) -> bool:
+            return True
+
+        def __copy__(self):
+            return Codon.shallow_copy(self)
+
     @dataclass
     class DeduceData:
         # Set if the base is class base and if class is marked with @deduce.
@@ -122,9 +136,9 @@ class Base:
     # Canonical name of a function or a class that owns this base.
     name: str = ""
     # Function type
-    type: ast.types.Type | None = None
+    type: types.Type | None = None
     # The return type of currently realized function
-    return_type: ast.types.Type | None = None
+    return_type: types.Type | None = None
     # Typechecking iteration
     iteration: int = 0
     # Only set for functions.
@@ -141,19 +155,19 @@ class Base:
     # variable created while parsing a loop-else construct. If a loop has no else
     # block, the corresponding loop variable is empty.
     loops: List[LoopData]
-    pending_defaults: Dict[int, Set[ast.types.Type]]
+    pending_defaults: Dict[int, Set[types.Type]]
     # Collect reached returns before committing to a result type or wrapping them.
     infer_return_type: bool
     # Reached returns and whether each was originally bare, for nullable joining.
     return_statements: List[tuple[ast.ReturnStmt, bool]]
-    recursive_dependencies: Set[ast.types.Type]
+    recursive_dependencies: Set[types.Type]
     NONE_ARGUMENT_DEFAULT_PRIORITY = -1
 
     def __init__(
         self,
         name: str = "",
-        type: ast.types.Type | None = None,
-        return_type: ast.types.Type | None = None,
+        type: types.Type | None = None,
+        return_type: types.Type | None = None,
         iteration: int = 0,
         func: ast.FunctionStmt | None = None,
         suite: ast.Stmt | None = None,
@@ -161,7 +175,7 @@ class Base:
         deduce: DeduceData | None = None,
         py_captures: Set[str] | None = None,
         loops: List[LoopData] | None = None,
-        pending_defaults: Dict[int, Set[ast.types.Type]] | None = None,
+        pending_defaults: Dict[int, Set[types.Type]] | None = None,
     ):
         self.name = intern(name)
         self.type = type
@@ -178,6 +192,12 @@ class Base:
         self.return_statements = []
         self.recursive_dependencies = set()
 
+    def __bool__(self) -> bool:
+        return True
+
+    def __copy__(self):
+        return Codon.shallow_copy(self)
+
     @property
     def loop(self) -> LoopData | None:
         return None if not self.loops else self.loops[-1]
@@ -193,8 +213,7 @@ class TypeContext:
     Context class that tracks identifiers during the typechecking.
     """
 
-    _checkpoints = {}
-
+    @dataclass(init=False)
     class BindingCheckpoint:
         """
         Track bindings changed during a speculative realization.
@@ -203,12 +222,17 @@ class TypeContext:
         and other inference state are saved separately by TypeContext.
         """
 
-        def __init__(self, ctx):
+        ctx: TypeContext
+        bindings: Dict[str, List[Item] | None]
+        saved: TypeContext | None
+        previous: TypeContext.BindingCheckpoint | None
+
+        def __init__(self, ctx: TypeContext):
             self.ctx = ctx
             self.bindings = {}
             self.saved = None
-            self.previous = TypeContext._checkpoints.get(id(ctx))
-            TypeContext._checkpoints[id(ctx)] = self
+            self.previous = ctx._checkpoint
+            ctx._checkpoint = self
 
         def prepare(self):
             if self.saved is None:
@@ -224,45 +248,49 @@ class TypeContext:
                     self.ctx.map[name] = [current[-1]]
                 else:
                     self.ctx.map.pop(name, None)
-            self.ctx.restore_inference_state(self.saved)
+            self.ctx.restore_inference_state(Codon.unwrap(self.saved))
 
         def close(self):
-            if self.previous:
-                TypeContext._checkpoints[id(self.ctx)] = self.previous
-            else:
-                TypeContext._checkpoints.pop(id(self.ctx), None)
+            self.ctx._checkpoint = self.previous
+
+    def __bool__(self) -> bool:
+        return True
 
     def prepare_checkpoint(self):
-        checkpoint = self._checkpoints.get(id(self))
-        while checkpoint:
-            checkpoint.prepare()
-            checkpoint = checkpoint.previous
+        checkpoint = self._checkpoint
+        while checkpoint is not None:
+            cp = Codon.unwrap(checkpoint)
+            cp.prepare()
+            checkpoint = cp.previous
 
-    def record_binding(self, name):
-        checkpoint = self._checkpoints.get(id(self))
-        while checkpoint:
-            checkpoint.prepare()
-            if name not in checkpoint.bindings:
+    def record_binding(self, name: str):
+        checkpoint = self._checkpoint
+        while checkpoint is not None:
+            cp = Codon.unwrap(checkpoint)
+            cp.prepare()
+            if name not in cp.bindings:
                 values = self.map.get(name)
-                checkpoint.bindings[name] = values.copy() if values is not None else None
-            checkpoint = checkpoint.previous
+                cp.bindings[name] = values.copy() if values is not None else None
+            checkpoint = cp.previous
+
+    @dataclass(init=False)
+    class CheckpointGroup:
+        checkpoints: List[TypeContext.BindingCheckpoint]
+
+        def __init__(self, checkpoints: List[TypeContext.BindingCheckpoint]):
+            self.checkpoints = checkpoints
+
+        def rollback(self):
+            for checkpoint in self.checkpoints:
+                checkpoint.rollback()
+                checkpoint.close()
 
     @contextmanager
     def binding_checkpoint_group(self, contexts):
-        checkpoints = [self.BindingCheckpoint(ctx) for ctx in contexts]
-        previous_errors = copy.copy(getattr(self.cache, "errors", None))
-
-        class Group:
-            def rollback(group):
-                for checkpoint in checkpoints:
-                    checkpoint.rollback()
-                    checkpoint.close()
-                if previous_errors is not None:
-                    self.cache.errors = previous_errors
-
+        checkpoints = [TypeContext.BindingCheckpoint(ctx) for ctx in contexts]
         try:
             self.prepare_checkpoint()
-            yield Group()
+            yield TypeContext.CheckpointGroup(checkpoints)
         finally:
             for checkpoint in reversed(checkpoints):
                 checkpoint.close()
@@ -310,7 +338,7 @@ class TypeContext:
     # Current statement time.
     time: int = 0
     # Type to be expected upon completed typechecking.
-    expected_type: ast.types.Type | None = None
+    expected_type: types.Type | None = None
     auto_python: bool = False
     # True if no side-effects allowed
     simple_types: bool = False
@@ -319,6 +347,7 @@ class TypeContext:
     preamble: ast.SuiteStmt
     # Statements to prepend before the current statement.
     prepend_stmts: List[List[ast.Stmt]]
+    _checkpoint: TypeContext.BindingCheckpoint | None = None
 
     def __init__(
         self,
@@ -338,7 +367,7 @@ class TypeContext:
         return_early: bool = False,
         static_loops: List[str] | None = None,
         time: int = 0,
-        expected_type: ast.types.Type | None = None,
+        expected_type: types.Type | None = None,
         auto_python: bool = False,
         simple_types: bool = False,
         global_shadows: Dict[str, int] | None = None,
@@ -352,7 +381,7 @@ class TypeContext:
         self.stack = [[]] if stack is None else stack
         self.flags = set() if flags is None else flags
         # Always have srcInfo() around
-        self.node_stack = [ast.NoneExpr()] if node_stack is None else node_stack
+        self.node_stack = [cast(ast.Node, ast.NoneExpr())] if node_stack is None else node_stack
         self.bases = [Base()] if bases is None else bases
         self.module = module or Import.File(Import.File.Status.External)
         self.is_stdlib_loading = is_stdlib_loading
@@ -373,12 +402,13 @@ class TypeContext:
         self.iteration_times = {} if iteration_times is None else iteration_times
         self.preamble = preamble or ast.SuiteStmt()
         self.prepend_stmts = []
+        self._checkpoint = None
 
     def __copy__(self):
-        result = object.__new__(type(self))
-        result.__dict__ = self.__dict__.copy()
-        for name, value in self.__dict__.items():
-            if isinstance(value, (list, dict, set)):
+        result = Codon.shallow_copy(self)
+        result._checkpoint = None
+        for name, value in static.vars(self):
+            if isinstance(value, list) or isinstance(value, dict) or isinstance(value, set):
                 setattr(result, name, value.copy())
 
         # Copy map, stack and bases (need its own copies)
@@ -402,9 +432,11 @@ class TypeContext:
         finally:
             self.map = bindings
 
-    def restore_inference_state(self, saved):
+    def restore_inference_state(self, saved: TypeContext):
         saved.map = self.map
-        self.__dict__.update(saved.__dict__)
+        saved._checkpoint = self._checkpoint
+        for name, value in static.vars(saved):
+            setattr(self, name, value)
 
     def add(self, name: str, variable: Item):
         """Add an object to the top of the stack."""
@@ -465,7 +497,7 @@ class TypeContext:
         self,
         name: str,
         canonical_name: str,
-        typ: ast.types.Type,
+        typ: types.Type,
         time: int = 0,
         info: ast.Node.SrcInfo | None = None,
     ) -> Item:
@@ -546,7 +578,7 @@ class TypeContext:
         # Item is not found in the current module. Time to look in the standard library!
         # Note: the standard library items cannot be dominated.
         stdlib_ctx = self.cache.imports[cache.STDLIB_IMPORT].ctx
-        if stdlib_ctx is not self and (values := stdlib_ctx.map.get(name, None)):
+        if stdlib_ctx is not self and (values := stdlib_ctx.map.get(name)):
             return values[0]
         # Maybe we are looking for a canonical identifier?
         type_ctx = self.cache.type_ctx
@@ -663,7 +695,7 @@ class TypeContext:
         print(f"current module: {self.module_name} ({self.module_path})")
         base = self.base_name
         print(f"current base:   {self.realization_stack_name} / {base}")
-        for name, items in sorted(self.map.items()):
+        for name, items in sorted(self.map.items(), key=lambda x: x[0]):
             item = items[0]
             print(f"{' ' * (pad * 2)}{name:.<25}")
             print(
@@ -685,7 +717,7 @@ class TypeContext:
         self.bases.pop()
 
     @contextmanager
-    def substitute(self, name, value):
+    def substitute(self, name: Literal[str], value):
         old = getattr(self, name)
         setattr(self, name, value)
         yield

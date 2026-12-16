@@ -5,7 +5,7 @@ from enum import Enum
 from typing import cast
 
 from .. import ast
-from ..bridge import Codon
+from ..bridge import CODON, Any, Codon
 from ..cache import Cache
 from ..error import ScopeError
 
@@ -38,6 +38,30 @@ class Bindings(ast.Node.Attribute):
         self.captures = {} if captures is None else captures
         self.bindings = {} if bindings is None else bindings
         self.local_renames = {} if local_renames is None else local_renames
+
+    def dump_fields(self) -> list[tuple[str, str]]:
+        caps = ", ".join(f"{k!r}: <Scope.{v.name}: {v.value}>" for k, v in self.captures.items())
+        binds = ", ".join(
+            f"{k!r}: Bindings.Binding(name={v.name!r}, count={v.count}, is_nonlocal={v.is_nonlocal})"
+            for k, v in self.bindings.items()
+        )
+        rens = ", ".join(f"{k!r}: {v!r}" for k, v in self.local_renames.items())
+        return [
+            ("captures", "{" + caps + "}"),
+            ("bindings", "{" + binds + "}"),
+            ("local_renames", "{" + rens + "}"),
+        ]
+
+    def clone_attr(self) -> Any:
+        cloned = Bindings(
+            captures=self.captures.copy(),
+            bindings={
+                k: Bindings.Binding(v.name, v.count, v.is_nonlocal)
+                for k, v in self.bindings.items()
+            },
+            local_renames=self.local_renames.copy(),
+        )
+        return Any(cloned) if CODON else cloned
 
 
 @dataclass(init=False)
@@ -169,10 +193,11 @@ class ScopingVisitor(ast.NodeVisitor):
 
     def visit(self, node):
         if node:
-            if isinstance(node, ast.Stmt):
+            n = Codon.unwrap(node)
+            if isinstance(n, ast.Stmt):
                 self.ctx.time += 1
-                node.set(ast.Attr.ExprTime, self.ctx.time)
-            return node.accept(self)
+                n.set(ast.Attr.ExprTime, self.ctx.time)
+            return n.accept(self)
 
     def visit_IdExpr(self, node: ast.IdExpr):
         if self.ctx.assignment and self.ctx.temp_scope:
@@ -320,7 +345,7 @@ class ScopingVisitor(ast.NodeVisitor):
                 self.visit(pattern)
 
     def visit_WhileStmt(self, node: ast.WhileStmt):
-        seen = set()
+        seen: set[str] = set()
         with self.conditional(node.suite):
             self.ctx.scope[-1].seen_names = set()
             self.visit(node.cond)
@@ -455,15 +480,14 @@ class ScopingVisitor(ast.NodeVisitor):
             if not node.items[0].type:
                 # Append default generic Self
                 node.items[0].type = ast.IdExpr("Self")
-            first = node.items[0].type
-            if (
-                node.items[0].type
-                and (first := Codon.unwrap(node.items[0].type))
-                and isinstance(first, ast.IdExpr)
-                and cast(ast.IdExpr, first).value == "Self"
-                and not any(p.name == "Self" for p in node.items)
-            ):
-                node.add_param(ast.Param("Self", ast.IdExpr(ast.types.Stdlib.Type)))
+            if node.items[0].type is not None:
+                first = Codon.unwrap(node.items[0].type)
+                if (
+                    isinstance(first, ast.IdExpr)
+                    and cast(ast.IdExpr, first).value == "Self"
+                    and not any(p.name == "Self" for p in node.items)
+                ):
+                    node.add_param(ast.Param("Self", ast.IdExpr(ast.types.Stdlib.Type)))
         if not any(
             isinstance(d, ast.IdExpr) and cast(ast.IdExpr, d).value == "overload"
             for d in node.decorators

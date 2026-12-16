@@ -1,8 +1,11 @@
+import time
 from sys import intern
 
 from .. import ast
 from ..bridge import Codon, Literal
 from . import parser, pegen, tokenize
+
+TIMES: dict[str, float] = {}
 
 
 def parse(
@@ -43,10 +46,15 @@ def parse(
                 pending.extend(ast.iter_child_nodes(node))
         return tree
 
-    if code is None:
-        with open(file) as f:
-            gen = tokenize.generate_tokens(f)
+    TIMES.setdefault("P", 0.0)
+    t = time.time()
+    try:
+        if code is None:
+            with open(file) as f:
+                gen = tokenize.generate_tokens(f)
+                return helper(gen)
+        else:
+            gen = tokenize.generate_tokens([l + "\n" for l in code.split("\n")])
             return helper(gen)
-    else:
-        gen = tokenize.generate_tokens([l + "\n" for l in code.split("\n")])
-        return helper(gen)
+    finally:
+        TIMES["P"] += time.time() - t

@@ -33,6 +33,15 @@ class Codon:
             for i in self.__dict__.items():
                 yield i
 
+    def shallow_copy(obj):
+        cls = obj.__class__
+        result = cls.__new__(cls)
+        result.__dict__ = obj.__dict__.copy()
+        return result
+
+    def is_exact_type(obj, T) -> bool:
+        return type(obj) is T
+
 
 class TypeGetter:
     def __getitem__(self, i):

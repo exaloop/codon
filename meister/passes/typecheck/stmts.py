@@ -1,10 +1,10 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
-from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ... import ast, cache
+from ...bridge import Codon, Dict, List
 from ...error import TypecheckError
 from .. import scope
 from . import utils
@@ -19,14 +19,15 @@ def typecheck_stmt(self: TypeVisitor, node: ast.StmtExpr) -> ast.Expr:
     assert node.type
 
     done = True
-    statements = []
+    statements: List[ast.Stmt] = []
     for stmt in node.items:
         transformed = self.visit_stmt(stmt)
         statements.append(transformed)
         done = done and transformed.done
     node.items = statements
     node.expr = self.visit_expr(node.expr)
-    node.type |= node.expr.type
+    assert node.expr.type
+    node.type |= Codon.unwrap(node.expr.type)
     if done and node.expr.done:
         node.done = True
     return node
@@ -38,10 +39,10 @@ def typecheck_suite(self: TypeVisitor, node: ast.SuiteStmt) -> ast.Stmt:
     """
 
     # for filtering out nullptr statements
-    output = []
+    output: List[ast.Stmt] = []
     if bindings := node.get(ast.Attr.Bindings, scope.Bindings):
-        prepended = []
-        for name, binding in sorted(bindings.bindings.items()):
+        prepended: List[ast.Stmt] = []
+        for name, binding in sorted(Codon.unwrap(bindings).bindings.items(), key=lambda x: x[0]):
             prepended.append(ast.AssignStmt(ast.IdExpr(name)))
             if binding.count > 0:
                 prepended.append(
@@ -50,9 +51,10 @@ def typecheck_suite(self: TypeVisitor, node: ast.SuiteStmt) -> ast.Stmt:
                     )
                 )
         node.erase(ast.Attr.Bindings)
-        node.items[0:0] = prepended
-    if local_renames := node.get(ast.Attr.LocalRenames, dict[str, str]):
-        for original, renamed in sorted(local_renames.items()):
+        node.items = prepended + node.items
+    local_renames = node.get(ast.Attr.LocalRenames, Dict[str, str])
+    if local_renames:
+        for original, renamed in sorted(Codon.unwrap(local_renames).items(), key=lambda x: x[0]):
             self.ctx.add(original, self.ctx[renamed])
     try:
         done = True
@@ -62,7 +64,7 @@ def typecheck_suite(self: TypeVisitor, node: ast.SuiteStmt) -> ast.Stmt:
                 break
             transformed = self.visit_stmt(statement)
             if isinstance(transformed, ast.SuiteStmt):
-                for nested in transformed.items:
+                for nested in cast(ast.SuiteStmt, transformed).items:
                     if nested:
                         done = done and nested.done
                         output.append(nested)
@@ -74,7 +76,7 @@ def typecheck_suite(self: TypeVisitor, node: ast.SuiteStmt) -> ast.Stmt:
             node.done = True
     finally:
         if local_renames:
-            for original in sorted(local_renames):
+            for original in sorted(Codon.unwrap(local_renames)):
                 self.ctx.remove(original)
     return node
 
@@ -91,11 +93,11 @@ def typecheck_custom(self: TypeVisitor, node: ast.CustomStmt) -> ast.Stmt:
     if node.suite:
         block_callback = self.ctx.cache.custom_block_stmts.get(node.keyword)
         assert block_callback is not None, f"unknown keyword {node.keyword}"
-        result = block_callback[1](self.ctx, node)
+        result = Codon.unwrap(block_callback)[1](self.ctx, cast(ast.Stmt, node))
     else:
         expression_callback = self.ctx.cache.custom_expr_stmts.get(node.keyword)
         assert expression_callback is not None, f"unknown keyword {node.keyword}"
-        result = expression_callback(self.ctx, node.expr)
+        result = Codon.unwrap(expression_callback)(self.ctx, node.expr)
     return result
 
 

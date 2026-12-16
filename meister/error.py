@@ -3,22 +3,30 @@
 from dataclasses import dataclass
 
 from . import ast
+from .bridge import Codon
 
 
 @dataclass(init=False)
 class ErrorMessage:
     message: str = ""
     info: ast.Node.SrcInfo
+    error_code: int = -1
 
     def __init__(
         self,
         message: str = "",
-        info: ast.Node.SrcInfo | ast.Node | None = None,
+        info=None,
         error_code: int = -1,
     ):
         self.message = message
-        self.info = info.info if isinstance(info, ast.Node) else info or ast.Node.SrcInfo()
+        self.info = ast.Node.SrcInfo()
         self.error_code = error_code
+        if info is not None:
+            info = Codon.unwrap(info)
+            if isinstance(info, ast.Node):
+                self.info = info.info
+            elif isinstance(info, ast.Node.SrcInfo):
+                self.info = info
 
     @property
     def file(self) -> str:
@@ -41,6 +49,9 @@ class ErrorMessage:
     def __eq__(self, other):
         return self.message == other.message and self.info == other.info
 
+    def __ne__(self, other):
+        return not (self == other)
+
 
 @dataclass(init=False)
 class Backtrace:
@@ -52,6 +63,12 @@ class Backtrace:
     def __iter__(self):
         yield from self.trace
 
+    def __eq__(self, other):
+        return self.trace == other.trace
+
+    def __ne__(self, other):
+        return not (self == other)
+
     def add(self, message: str, info: ast.Node.SrcInfo | None = None):
         self.trace.append(ErrorMessage(message, info or ast.Node.SrcInfo()))
 
@@ -60,7 +77,11 @@ class Backtrace:
 class ParserErrors:
     errors: list[Backtrace]
 
-    def __init__(self, messages=None, errors: list[Backtrace] | None = None):
+    def __init__(
+        self,
+        messages=None,
+        errors: list[Backtrace] | None = None,
+    ):
         self.errors = []
         if isinstance(messages, ErrorMessage):
             self.errors.append(Backtrace([messages]))
@@ -73,14 +94,18 @@ class ParserErrors:
     def __iter__(self):
         yield from self.errors
 
+    def __bool__(self) -> bool:
+        return bool(self.errors)
+
     def append(self, other: ParserErrors):
         for trace in other:
             self.add_error(trace)
 
-    def add_error(self, trace: Backtrace | ErrorMessage):
+    def add_error(self, trace):
         """Add an error message to the current backtrace"""
-        if not self.errors or self.errors[-1] != trace:
-            self.errors.append(trace if isinstance(trace, Backtrace) else Backtrace([trace]))
+        bt = trace if isinstance(trace, Backtrace) else Backtrace([trace])
+        if not self.errors or self.errors[-1] != bt:
+            self.errors.append(bt)
 
     @property
     def message(self) -> str:
@@ -94,13 +119,8 @@ class ParserError(Exception):
     # These vectors (stacks) store an error stack-trace.
     errors: ParserErrors
 
-    def __init__(self, errors=None):
-        if isinstance(errors, list):
-            self.errors = ParserErrors()
-            for e in errors:
-                self.errors.add_error(e)
-        else:
-            self.errors = ParserErrors() if errors is None else errors
+    def __init__(self, errors: ParserErrors | None = None):
+        self.errors = ParserErrors() if errors is None else errors
         Exception.__init__(self, self.errors.message)
 
 
@@ -108,8 +128,14 @@ class ScopeError(ast.NodeError):
     pass
 
 
+@dataclass(init=False)
 class TypecheckError(ParserError):
-    def __init__(self, info=None, msg="", trace=None):
+    def __init__(
+        self,
+        info=None,
+        msg="",
+        trace: ParserErrors | None = None,
+    ):
         if isinstance(msg, str):
             super().__init__(
                 errors=ParserErrors()
@@ -121,4 +147,4 @@ class TypecheckError(ParserError):
         if trace:
             for e in trace:
                 self.errors.add_error(e)
-            self.args = (self.errors.message,)
+            Exception.__init__(self, self.errors.message)
