@@ -450,6 +450,7 @@ public:
   /// Memoized deferred function realizations mapped to their active
   /// recursive dependencies; invalidated when a dependent base is resolved.
   std::unordered_map<std::string, std::set<types::TypePtr>> deferredRealizations;
+  std::unordered_map<std::string, std::string> nestedFunctions;
 
   std::unordered_map<std::string, double> _timings;
   struct CTimer {

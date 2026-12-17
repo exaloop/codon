@@ -1,6 +1,7 @@
 // Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -361,9 +362,10 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     rootName = ctx->generateCanonicalName(stmt->getName(), true, isClassMember);
   // Append overload number to the name
   auto canonicalName = rootName;
-  if (!in(ctx->cache->overloads, rootName))
-    ctx->cache->overloads.insert({rootName, {}});
-  canonicalName += fmt::format(":{}", getOverloads(rootName).size());
+  auto existingOverloads = ctx->cache->overloads.find(rootName);
+  canonicalName += fmt::format(":{}", existingOverloads == ctx->cache->overloads.end()
+                                          ? 0
+                                          : existingOverloads->second.size());
   // Only the wrapper is a public overload. The original
   // gets a private name so the decorator can call it directly.
   if (decoratedMethod)
@@ -478,6 +480,10 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     origReturn = clone(stmt->getReturn());
   }
 
+  bool canReuseNested =
+      ctx->inFunction() && !hasDecorators && !stmt->hasAttribute(Attr::Overload) &&
+      !stmt->hasAttribute(Attr::LLVM) && !startswith(stmt->getName(), "%_lambda") &&
+      !stmt->getSrcInfo().file.empty();
   std::vector<Param> args;
   Stmt *suite = nullptr;
   Expr *ret = nullptr;
@@ -523,6 +529,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
           // Special case: generic defaults are evaluated as-is!
           defaultValue = transform(defaultValue);
         } else {
+          canReuseNested = false;
           auto defName = fmt::format(".default.{}.{}", canonicalName, a.getName());
           auto nctx = std::make_shared<TypeContext>(ctx->cache);
           *nctx = *ctx;
@@ -694,12 +701,32 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         suite = transformLLVMDefinition(stmt->getSuite()->firstInBlock());
       } else if (stmt->hasAttribute(Attr::C)) {
         // Do nothing
-      } else {
+      } else if (!canReuseNested) {
         suite = clone(stmt->getSuite());
       }
     }
   }
   stmt->setAttribute(Attr::Module, ctx->getModuleInfo().path);
+
+  std::string nestedReuseKey;
+  if (canReuseNested) {
+    nestedReuseKey =
+        uniqueFunctionSignature(stmt, rootName, args, explicits, baseType.get());
+    if ((canReuseNested = !nestedReuseKey.empty())) {
+      if (auto existingIt = ctx->cache->nestedFunctions.find(nestedReuseKey);
+          existingIt != ctx->cache->nestedFunctions.end()) {
+        const auto &existingCanonical = existingIt->second;
+        auto &existingFn = ctx->cache->functions.at(existingCanonical);
+        ctx->addFunc(stmt->name, existingFn.rootName, existingFn.type);
+        ctx->addFunc(existingCanonical, existingCanonical, existingFn.type);
+        getClass(VAR_CLASS_TOPLEVEL)->methods[stmt->getName()] = existingFn.rootName;
+        resultStmt = existingFn.ast;
+        return;
+      }
+    }
+    if (!suite && !stmt->hasAttribute(Attr::Internal) && !stmt->hasAttribute(Attr::C))
+      suite = clone(stmt->getSuite());
+  }
 
   // Make function AST and cache it for later realization
   auto f = N<FunctionStmt>(canonicalName, ret, args, suite, std::vector<Expr *>{},
@@ -746,6 +773,9 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   if (!decoratedMethod && (stmt->hasAttribute(Attr::Overload) || isClassMember)) {
     ctx->remove(stmt->name); // first overload will handle it!
   }
+
+  if (canReuseNested)
+    ctx->cache->nestedFunctions[nestedReuseKey] = canonicalName;
 
   // Special method handling
   if (isClassMember && !decoratedMethod) {
@@ -985,6 +1015,103 @@ std::shared_ptr<ClassType> TypecheckVisitor::getFuncTypeBase(size_t nargs) {
   unify(extractClassGeneric(baseType->getClass()),
         instantiateType(generateTuple(nargs, false)));
   return std::static_pointer_cast<types::ClassType>(baseType);
+}
+
+std::string TypecheckVisitor::uniqueFunctionSignature(
+    const FunctionStmt *stmt, const std::string &rootName,
+    const std::vector<Param> &args,
+    const std::vector<types::ClassType::Generic> &explicits,
+    types::ClassType *baseType) const {
+  // TODO: refactor/rewrite/rethink
+
+  bool valid = true;
+  std::unordered_map<int, int> linkIds;
+  std::function<void(Type *, std::string &)> normType = [&](Type *t, std::string &out) {
+    if (!t) {
+      out += "!";
+      return;
+    }
+    t = t->follow();
+    if (auto *l = t->getLink()) {
+      if (l->kind == LinkType::Unbound) {
+        valid = false;
+        return;
+      }
+      auto [it, inserted] = linkIds.emplace(l->id, static_cast<int>(linkIds.size()));
+      out += fmt::format("#{},{}", it->second, static_cast<int>(l->staticKind));
+      if (l->trait) {
+        out += ":";
+        normType(l->trait.get(), out);
+      }
+      if (l->defaultType) {
+        out += "=";
+        normType(l->defaultType.get(), out);
+      }
+    } else if (auto *s = t->getStatic()) {
+      out += s->realizedName();
+    } else if (auto *c = t->getClass()) {
+      out += c->name;
+      out += "[";
+      for (auto &g : c->generics) {
+        normType(g.type.get(), out);
+        out += ",";
+      }
+      if (auto *f = c->getFunc()) {
+        out += ";";
+        if (f->ast)
+          out += f->ast->getName();
+        out += ";";
+        for (auto &g : f->funcGenerics) {
+          normType(g.type.get(), out);
+          out += ",";
+        }
+        if (f->funcParent) {
+          out += "@";
+          normType(f->funcParent.get(), out);
+        }
+      }
+      out += "]";
+    }
+  };
+
+  const auto &si = stmt->getSrcInfo();
+  std::string key = fmt::format("{}|{}|{}:{}:{}:{}", ctx->getModule(),
+                                ctx->getBaseName(), si.file, si.line, si.col, si.len);
+  if (auto *fa = stmt->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)) {
+    key += "|FA:";
+    for (const auto &[k, v] : sorted_view(fa->attributes))
+      key += fmt::format("{}={};", k, v);
+  }
+  if (auto *b = stmt->getAttribute<BindingsAttribute>(Attr::Bindings);
+      b && !b->localRenames.empty()) {
+    key += "|LR:";
+    for (const auto &[k, v] : sorted_view(b->localRenames))
+      key += fmt::format("{}={};", k, v == rootName ? "<self>" : v);
+  }
+  key += "|P:";
+  for (size_t i = 0; i < args.size(); i++) {
+    key +=
+        fmt::format("{}:{}:{}:", (*stmt)[i].getName(), static_cast<int>(args[i].status),
+                    static_cast<int>(args[i].kind));
+    if (auto *dv = args[i].getDefault()) {
+      key += dv->toString();
+      if (dv->getType()) {
+        key += ":";
+        normType(dv->getType(), key);
+      }
+    }
+    key += ";";
+  }
+  key += "|G:";
+  for (const auto &g : explicits) {
+    key += fmt::format("{}:", static_cast<int>(g.staticKind));
+    normType(g.type.get(), key);
+    key += ";";
+  }
+  key += "|T:";
+  auto genBase = baseType->generalize(ctx->typecheckLevel);
+  normType(genBase.get(), key);
+  return valid ? key : "";
 }
 
 } // namespace codon::ast
