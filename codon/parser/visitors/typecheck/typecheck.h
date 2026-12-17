@@ -202,6 +202,11 @@ private: // Node typechecking rules
   Stmt *transformLLVMDefinition(Stmt *);
   std::tuple<bool, std::string, std::string> getDecorator(Expr *);
   std::shared_ptr<types::ClassType> getFuncTypeBase(size_t);
+  std::string uniqueFunctionSignature(
+      const FunctionStmt *stmt, const std::string &rootName,
+      const std::vector<Param> &args,
+      const std::vector<types::ClassType::Generic> &explicits,
+      types::ClassType *baseType) const;
 
 private:
   /* Classes (class.cpp) */
