@@ -1368,10 +1368,11 @@ foo()(1, 2) #: bar 1 2
 
 def methodcaller(foo: Literal[str]):
     def caller(foo: Literal[str], obj, *args, **kwargs):
-        if isinstance(getattr(obj, foo)(*args, **kwargs), None):
-            getattr(obj, foo)(*args, **kwargs)
+        res = getattr(obj, foo)(*args, **kwargs)
+        if isinstance(res, None):
+            pass
         else:
-            return getattr(obj, foo)(*args, **kwargs)
+            return res
     return caller(foo=foo, ...)
 v = [1]
 methodcaller('append')(v, 42)

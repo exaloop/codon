@@ -133,6 +133,8 @@ void ScopingVisitor::visit(DotExpr *expr) {
   bool assignment = ctx->root != nullptr;
   SetInScope s(&(ctx->root), (ASTNode *)nullptr); // to handle a.x, y = b
   CallbackASTVisitor<bool, bool>::visit(expr);
+  if (assignment && !ctx->loopMutations.empty())
+    ctx->loopMutations.back().fields.insert(expr->getMember());
   // Only deduce assignments
   if (assignment && !ctx->classDeduce.first.empty() &&
       match(expr->getExpr(), M<IdExpr>(ctx->classDeduce.first)))
@@ -140,7 +142,15 @@ void ScopingVisitor::visit(DotExpr *expr) {
 }
 
 void ScopingVisitor::visit(IndexExpr *expr) {
+  if (ctx->root && !ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   SetInScope s(&(ctx->root), (ASTNode *)nullptr); // to handle a[x], y = b
+  CallbackASTVisitor<bool, bool>::visit(expr);
+}
+
+void ScopingVisitor::visit(CallExpr *expr) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   CallbackASTVisitor<bool, bool>::visit(expr);
 }
 
@@ -440,24 +450,35 @@ bool ScopingVisitor::transformPattern(Expr *pattern) {
   return transform(pattern);
 }
 
+void ScopingVisitor::visit(AssignMemberStmt *stmt) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().fields.insert(stmt->getMember());
+  CallbackASTVisitor<bool, bool>::visit(stmt);
+}
+
 void ScopingVisitor::visit(WhileStmt *stmt) {
   std::unordered_set<std::string> seen;
   {
-    ConditionalBlock c(ctx.get(), stmt->getSuite());
-    ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
-    CHECK(transform(stmt->getCond()));
-    seen.insert(ctx->scope.back().seenVars->begin(), ctx->scope.back().seenVars->end());
+    LoopMutationScope lm(ctx.get(), stmt);
+    {
+      ConditionalBlock c(ctx.get(), stmt->getSuite());
+      ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
+      CHECK(transform(stmt->getCond()));
+      seen.insert(ctx->scope.back().seenVars->begin(),
+                  ctx->scope.back().seenVars->end());
+    }
+    for (auto &var : seen)
+      findDominatingBinding(var);
+    {
+      ConditionalBlock c(ctx.get(), stmt->getSuite());
+      ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
+      CHECK(transform(stmt->getSuite()));
+      seen.insert(ctx->scope.back().seenVars->begin(),
+                  ctx->scope.back().seenVars->end());
+    }
+    for (auto &var : seen)
+      findDominatingBinding(var);
   }
-  for (auto &var : seen)
-    findDominatingBinding(var);
-  {
-    ConditionalBlock c(ctx.get(), stmt->getSuite());
-    ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
-    CHECK(transform(stmt->getSuite()));
-    seen.insert(ctx->scope.back().seenVars->begin(), ctx->scope.back().seenVars->end());
-  }
-  for (auto &var : seen)
-    findDominatingBinding(var);
 
   CHECK(transformScope(stmt->getElse()));
 }
@@ -470,6 +491,7 @@ void ScopingVisitor::visit(ForStmt *stmt) {
 
   std::unordered_set<std::string> seen, seenDef;
   {
+    LoopMutationScope lm(ctx.get(), stmt);
     ConditionalBlock c(ctx.get(), stmt->getSuite());
 
     ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
@@ -555,7 +577,29 @@ void ScopingVisitor::visit(TryStmt *stmt) {
   CHECK(transform(stmt->getFinally()));
 }
 
-void ScopingVisitor::visit(DelStmt *stmt) { CHECK(transform(stmt->getExpr())); }
+void ScopingVisitor::visit(DelStmt *stmt) {
+  CHECK(transform(stmt->getExpr()));
+  if (!ctx->loopMutations.empty()) {
+    auto recordDel = [&](auto &&self, const Expr *e) -> void {
+      if (!e)
+        return;
+      if (auto *id = cast<IdExpr>(e)) {
+        ctx->loopMutations.back().vars.insert(id->getValue());
+      } else if (auto *dot = cast<DotExpr>(e)) {
+        ctx->loopMutations.back().fields.insert(dot->getMember());
+      } else if (cast<IndexExpr>(e)) {
+        ctx->loopMutations.back().hasCalls = true;
+      } else if (auto *tup = cast<TupleExpr>(e)) {
+        for (auto *item : *tup)
+          self(self, item);
+      } else if (auto *lst = cast<ListExpr>(e)) {
+        for (auto *item : *lst)
+          self(self, item);
+      }
+    };
+    recordDel(recordDel, stmt->getExpr());
+  }
+}
 
 /// Process `global` statements.
 void ScopingVisitor::visit(GlobalStmt *stmt) {
@@ -927,6 +971,11 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
   if (adding && ctx->inClass)
     return false;
   if (adding) {
+    if (!ctx->loopMutations.empty() && !cast<GlobalStmt>(root)) {
+      auto *as = cast<AssignStmt>(root);
+      if (!as || as->getRhs()) // skip annotation-only assign
+        ctx->loopMutations.back().vars.insert(name);
+    }
     if (auto p = in(ctx->captures, name)) {
       if (*p == BindingsAttribute::CaptureType::Read) {
         if (ctx->functionScope) {

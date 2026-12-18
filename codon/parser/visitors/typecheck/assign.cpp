@@ -73,16 +73,20 @@ void TypecheckVisitor::visit(DelStmt *stmt) {
     resultStmt = N<ExprStmt>(transform(
         N<CallExpr>(N<DotExpr>(idx->getExpr(), "__delitem__"), idx->getIndex())));
   } else if (auto ei = cast<IdExpr>(stmt->getExpr())) {
+    stmt->getExpr()->setAttribute(Attr::ExprNoNarrow);
+    auto *typeArg = clone(stmt->getExpr());
+    typeArg->setAttribute(Attr::ExprNoNarrow);
     // Assign `a` to `type(a)()` to mark it for deletion
-    resultStmt = transform(N<AssignStmt>(
-        stmt->getExpr(),
-        N<CallExpr>(N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(stmt->getExpr()))),
-        nullptr, AssignStmt::Update));
+    resultStmt = transform(
+        N<AssignStmt>(stmt->getExpr(),
+                      N<CallExpr>(N<CallExpr>(N<IdExpr>(StdlibTypes::Type), typeArg)),
+                      nullptr, AssignStmt::Update));
 
     // Allow deletion *only* if the binding is dominated
     auto val = ctx->find(ei->getValue());
     if (!val)
       E(Error::ID_NOT_FOUND, ei, ei->getValue());
+    killNarrowingPath({val->canonicalName, {}});
     // TODO: check if variable can be deleted (e.g., can you delete a variable in
     // outside scope?!)
     ctx->remove(ei->getValue());
@@ -402,15 +406,68 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
 /// statements (e.g., `a += b`).
 /// See @c transformInplaceUpdate and @c wrapExpr for details.
 Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
+  if (stmt->getLhs())
+    stmt->getLhs()->setAttribute(Attr::ExprNoNarrow);
   stmt->lhs = transform(stmt->getLhs());
+  bool lhsImm = false;
+  auto lhsPath = extractNarrowingPath(stmt->getLhs(), &lhsImm);
 
   // Check inplace updates
   auto [inPlace, inPlaceStmt] = transformInplaceUpdate(stmt);
   if (inPlace) {
+    if (lhsPath)
+      killNarrowingPath(*lhsPath);
     return inPlaceStmt;
   }
 
   stmt->rhs = transform(stmt->getRhs());
+  if (lhsPath && stmt->getRhs()) {
+    killNarrowingPath(*lhsPath);
+    if (!stmt->getTypeExpr()) {
+      // No type update, try to refresh stale flag
+      // TODO: refactor so that this logic does not repeat 5x in code
+      auto *lhsCls = extractClassType(stmt->getLhs());
+      auto *rhsTyp = stmt->getRhs()->getType();
+      auto *rhsCls = rhsTyp ? getUnderlyingStaticType(rhsTyp)->getClass() : nullptr;
+      if (lhsCls && lhsCls->canRealize() && rhsCls && rhsCls->canRealize()) {
+        std::optional<TypeContext::NarrowingFact> assignFact;
+        if (lhsCls->is(StdlibTypes::Optional) && !rhsCls->is(StdlibTypes::Optional) &&
+            !rhsCls->is(StdlibTypes::NoneType)) {
+          if (auto *inner = extractClassGeneric(lhsCls)->getClass();
+              inner && inner->canRealize()) {
+            bool ok = rhsCls->realizedName() == inner->realizedName();
+            if (!ok && getClass(inner)->hasRTTI() && getClass(rhsCls)->hasRTTI()) {
+              for (auto &m : getMRO(rhsCls)) {
+                if (m->unify(inner, nullptr) >= 0) {
+                  ok = true;
+                  break;
+                }
+              }
+            }
+            if (ok) {
+              assignFact = {rhsCls->shared_from_this(), false, lhsImm};
+            }
+          }
+        } else if (lhsCls->is(StdlibTypes::Any) && !rhsCls->is(StdlibTypes::Any) &&
+                   !rhsCls->is(StdlibTypes::NoneType)) {
+          assignFact = {rhsCls->shared_from_this(), false, lhsImm};
+        } else if (getClass(lhsCls)->hasRTTI() && getClass(rhsCls)->hasRTTI() &&
+                   lhsCls->name != rhsCls->name) {
+          for (auto &m : getMRO(rhsCls)) {
+            if (m->unify(lhsCls, nullptr) >= 0) {
+              assignFact = {rhsCls->shared_from_this(), false, lhsImm};
+              break;
+            }
+          }
+        }
+        if (assignFact) {
+          ctx->narrowings[*lhsPath] = *assignFact;
+          if (ctx->activeStmtEffect)
+            ctx->activeStmtEffect->added[*lhsPath] = *assignFact;
+        }
+      }
+    }
+  }
   stmt->type = transformType(stmt->getTypeExpr());
   if (stmt->getTypeExpr()) {
     unify(stmt->getLhs()->getType(), instantiateType(stmt->getTypeExpr()->getSrcInfo(),
@@ -510,6 +567,11 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
       E(Error::ASSIGN_UNEXPECTED_FROZEN, stmt->getLhs());
 
     stmt->rhs = transform(stmt->getRhs());
+    if (auto lhsPath = extractNarrowingPath(stmt->getLhs())) {
+      lhsPath->fields.push_back(stmt->getMember());
+      killNarrowingPath(*lhsPath);
+    }
+    killNarrowingField(stmt->getMember());
     stmt->type = transformType(stmt->getTypeExpr());
     if (stmt->getTypeExpr()) {
       unify(stmt->getRhs()->getType(),

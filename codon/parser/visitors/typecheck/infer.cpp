@@ -66,6 +66,31 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
   if (!result)
     return nullptr;
 
+  // Ensure that realizations do not interact with outer narrowings
+  struct NarrowingStateGuard {
+    std::shared_ptr<TypeContext> ctx;
+    TypeContext::NarrowingMap savedNarrowings;
+    std::unordered_map<const Expr *, TypeContext::ConditionFacts> savedCondFacts;
+    std::unordered_map<const Stmt *, TypeContext::StmtNarrowingEffect> savedStmtEffects;
+    TypeContext::StmtNarrowingEffect *savedActiveEffect;
+    explicit NarrowingStateGuard(std::shared_ptr<TypeContext> c)
+        : ctx(std::move(c)), savedNarrowings(std::move(ctx->narrowings)),
+          savedCondFacts(std::move(ctx->condFacts)),
+          savedStmtEffects(std::move(ctx->stmtEffects)),
+          savedActiveEffect(ctx->activeStmtEffect) {
+      ctx->narrowings.clear();
+      ctx->condFacts.clear();
+      ctx->stmtEffects.clear();
+      ctx->activeStmtEffect = nullptr;
+    }
+    ~NarrowingStateGuard() {
+      ctx->narrowings = std::move(savedNarrowings);
+      ctx->condFacts = std::move(savedCondFacts);
+      ctx->stmtEffects = std::move(savedStmtEffects);
+      ctx->activeStmtEffect = savedActiveEffect;
+    }
+  } narrowingGuard(ctx);
+
   for (ctx->getBase()->iteration = 1;; ctx->getBase()->iteration++) {
     LOG_TYPECHECK("[iter] {} :: {}", ctx->getBase()->name, ctx->getBase()->iteration);
     if (ctx->getBase()->iteration >= MAX_TYPECHECK_ITER) {
@@ -91,6 +116,8 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
     ctx->changedNodes = 0;
     auto returnEarly = ctx->returnEarly;
     ctx->returnEarly = false;
+    ctx->narrowings.clear();
+    ctx->activeStmtEffect = nullptr;
     auto tv = TypecheckVisitor(ctx, preamble);
     // if (preamble) {
     //   auto pt = tv.transform(preamble);

@@ -51,9 +51,29 @@ void TypecheckVisitor::visit(AssertStmt *stmt) {
 ///          f = exc; ...; break                       # PyExc
 ///          raise```
 void TypecheckVisitor::visit(TryStmt *stmt) {
+  auto savedNarrowings = ctx->narrowings;
+  auto *outerEffect = ctx->activeStmtEffect;
+  ctx->activeStmtEffect = nullptr;
+
   ctx->blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
   ctx->blockLevel--;
+  auto afterTry = std::move(ctx->narrowings);
+
+  // Make everything potentialy stale stale
+  // (any mutation/call in try may have occurred before the exception was raised).
+  auto exceptBase = savedNarrowings;
+  for (auto it = exceptBase.begin(); it != exceptBase.end();) {
+    auto aft = afterTry.find(it->first);
+    if (aft == afterTry.end()) {
+      it = exceptBase.erase(it);
+    } else {
+      if (aft->second.stale)
+        it->second.stale = true;
+      ++it;
+    }
+  }
+  auto joinedPost = exceptBase;
 
   std::vector<ExceptStmt *> catches;
   auto pyCatchStmt = N<WhileStmt>(N<BoolExpr>(true), N<SuiteStmt>());
@@ -129,9 +149,23 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
         if (val)
           unify(val->getType(), extractType(c->getException()));
       }
+      ctx->narrowings = exceptBase;
       ctx->blockLevel++;
       c->suite = SuiteStmt::wrap(transform(c->getSuite()));
       ctx->blockLevel--;
+      auto afterCatch = std::move(ctx->narrowings);
+      if (!stmtAlwaysExits(c->getSuite())) {
+        for (auto it = joinedPost.begin(); it != joinedPost.end();) {
+          auto aft = afterCatch.find(it->first);
+          if (aft == afterCatch.end()) {
+            it = joinedPost.erase(it);
+          } else {
+            if (aft->second.stale)
+              it->second.stale = true;
+            ++it;
+          }
+        }
+      }
       done &= (!c->getException() || c->getException()->isDone()) &&
               c->getSuite()->isDone();
       catches.push_back(c);
@@ -155,10 +189,35 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
   stmt->items = catches;
 
   if (stmt->getElse()) {
+    ctx->narrowings = afterTry;
     ctx->blockLevel++;
     stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
     ctx->blockLevel--;
     done &= stmt->getElse()->isDone();
+    auto afterElse = std::move(ctx->narrowings);
+    for (auto it = joinedPost.begin(); it != joinedPost.end();) {
+      auto aft = afterElse.find(it->first);
+      if (aft == afterElse.end()) {
+        it = joinedPost.erase(it);
+      } else {
+        if (aft->second.stale)
+          it->second.stale = true;
+        ++it;
+      }
+    }
+  }
+
+  ctx->activeStmtEffect = outerEffect;
+  ctx->narrowings = std::move(joinedPost);
+  for (const auto &[path, oldFact] : savedNarrowings) {
+    auto it = ctx->narrowings.find(path);
+    if (it == ctx->narrowings.end()) {
+      if (outerEffect)
+        outerEffect->killed.push_back(path);
+    } else if (it->second.stale && !oldFact.stale) {
+      if (outerEffect)
+        outerEffect->callsOccurred = true;
+    }
   }
 
   if (stmt->getFinally()) {

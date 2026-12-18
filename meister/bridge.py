@@ -9,13 +9,19 @@ if __codon__:
         def __init__(self, message: str = ""):
             super().__init__(message)
 
+    class _NoUnwrapType:
+        pass
+
     class Codon:
-        def unwrap(x, T: type = NoneType):
+        def unwrap(x, T: type = _NoUnwrapType):
+            if T is _NoUnwrapType:
+                return unwrap(x)
             return unwrap(x, T)
 
         def return_type(fn, *args) -> type:
             return type(fn(*args))
 
+        @noinline
         def any_members(self: Any):
             yield from self.members
 

@@ -328,6 +328,10 @@ def isinstance(obj, what):
     # otherwise: Literal[False]
     pass
 
+@__generated__
+def issubclass(cls, classinfo):
+    pass
+
 @__attribute__
 def overload():
     pass

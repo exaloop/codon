@@ -404,6 +404,7 @@ const std::string Import = ".Import";
 const std::string Internal = ".__internal__";
 const std::string InternalArray = ".__array__";
 const std::string IsInstance = ".isinstance";
+const std::string IsSubclass = ".issubclass";
 const std::string Literal = ".Literal";
 const std::string LiteralBool = ".Literal.bool";
 const std::string LiteralInt = ".Literal.Int[64]";

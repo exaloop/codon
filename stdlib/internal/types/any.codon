@@ -30,7 +30,7 @@ class Any:
         data = __ptr__(payload).as_byte() if self._is_inline() else payload
         return self._real_typeinfo().value_hash(data)
 
-    def __eq__(self, o):
+    def __eq__(self, o: Any):
         info = self._real_typeinfo()
         if info != o._real_typeinfo():
             return False
@@ -40,7 +40,7 @@ class Any:
         right_data = __ptr__(right).as_byte() if o._is_inline() else right
         return info.value_equal(left_data, right_data)
 
-    def __ne__(self, o):
+    def __ne__(self, o: Any):
         return not (self == o)
 
     def __repr__(self):
@@ -56,7 +56,7 @@ class Any:
         return type._force_value_cast((data, ti), Any)
 
     def __new__(obj) -> Any:
-        if isinstance(obj, Any):  # Disallow Any[Any]
+        if static.isinstance(obj, Any):  # Disallow Any[Any]
             return obj
 
         T: type = type(obj)
@@ -74,6 +74,11 @@ class Any:
         if T is Any:
             return self
         if not self._isinstance(T):
+            if static.isinstance(T, Optional):
+                if self._isinstance(NoneType):
+                    return T()
+                if self._isinstance(T.T):
+                    return T(self.__unwrap__(T.T))
             raise TypeError(f"Any.unwrap failed: requested {TypeInfo.cache(T).nice_name}, but got {self._typeinfo.nice_name} instead")
         if isinstance(T, ByVal):
             if self._is_inline():

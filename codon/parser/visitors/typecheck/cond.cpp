@@ -60,8 +60,39 @@ void TypecheckVisitor::visit(IfExpr *expr) {
     return;
   }
 
+  auto cf = extractConditionFacts(expr->getCond());
+  auto savedNarrowings = ctx->narrowings;
+  auto *savedEffect = ctx->activeStmtEffect;
+  ctx->activeStmtEffect = nullptr;
+
+  applyNarrowingFacts(cf.onTrue);
   expr->ifexpr = transform(expr->getIf());
+  auto afterIf = std::move(ctx->narrowings);
+
+  ctx->narrowings = savedNarrowings;
+  applyNarrowingFacts(cf.onFalse);
   expr->elsexpr = transform(expr->getElse());
+  auto afterElse = std::move(ctx->narrowings);
+
+  ctx->activeStmtEffect = savedEffect;
+  ctx->narrowings = std::move(savedNarrowings);
+  for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+    auto aif = afterIf.find(it->first);
+    auto ael = afterElse.find(it->first);
+    if (aif == afterIf.end() || ael == afterElse.end()) {
+      auto killedPath = it->first;
+      it = ctx->narrowings.erase(it);
+      if (ctx->activeStmtEffect)
+        ctx->activeStmtEffect->killed.push_back(killedPath);
+    } else {
+      if (aif->second.stale || ael->second.stale) {
+        it->second.stale = true;
+        if (ctx->activeStmtEffect)
+          ctx->activeStmtEffect->callsOccurred = true;
+      }
+      ++it;
+    }
+  }
 
   wrapExpr(&expr->cond, getStdLibType(StdlibTypes::Bool));
   // Add wrappers and unify both sides
@@ -110,61 +141,6 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
   stmt->getCond()->setExpectedType(getStdLibType(StdlibTypes::Bool));
   stmt->cond = transform(stmt->getCond());
 
-  if (auto ci = cast<CallExpr>(stmt->getCond())) {
-    if (auto ei = cast<IdExpr>(ci->getExpr());
-        ei && ei->getType() && ei->getType()->getFunc() &&
-        (startswith(ei->getType()->getFunc()->getFuncName(),
-                    getMangledMethod("", StdlibTypes::RTTIType, "_isinstance")) ||
-         startswith(ei->getType()->getFunc()->getFuncName(),
-                    getMangledMethod("", StdlibTypes::Any, "_isinstance")))) {
-      // Argument reordering removes the type operand from the call and binds
-      // it to the callee's first generic, leaving only the object at runtime.
-      Expr *target = nullptr;
-      if (ci->size() == 1 && ci->hasAttribute(Attr::ExprOrderedCall)) {
-        auto *fn = ei->getType()->getFunc();
-        if (!fn->funcGenerics.empty() && fn->funcGenerics.front().type->canRealize())
-          target = N<IdExpr>(fn->funcGenerics.front().type->realizedName());
-      } else if (ci->size() == 2) {
-        target = (*ci)[1].getExpr();
-      }
-      if (auto arg = target ? cast<IdExpr>((*ci)[0]) : nullptr) {
-        // isinstance(a, T) ->
-        // { if (c := isinstance(a, T)): i = getinstance(a, T)) } ; c
-        std::string tmpName =
-            ctx->generateCanonicalName(getUnmangledName(arg->getValue()));
-        std::string condName = getTemporaryVar("cond");
-        std::unordered_map<std::string, std::string> renames;
-        if (auto aliases =
-                stmt->getIf()->getAttribute<ir::KeyValueAttribute>(Attr::LocalRenames))
-          renames = aliases->attributes;
-        // Previous aliases of an Optional-unwrapped match subject must be
-        // narrowed along with that subject before accessing subclass fields.
-        auto name = getUnmangledName(arg->getValue());
-        for (auto &[_, target] : renames)
-          if (target == name || target == arg->getValue())
-            target = tmpName;
-        renames[name] = tmpName;
-        stmt->getIf()->setAttribute(
-            Attr::LocalRenames,
-            std::make_unique<ir::KeyValueAttribute>(std::move(renames)));
-        auto s = N<SuiteStmt>(
-            N<AssignStmt>(N<IdExpr>(condName), stmt->getCond()),
-            N<IfStmt>(N<IdExpr>(condName),
-                      N<SuiteStmt>(
-                          N<AssignStmt>(
-                              N<IdExpr>(tmpName),
-                              N<CallExpr>(N<IdExpr>(replace(
-                                              ei->getType()->getFunc()->getFuncName(),
-                                              "_isinstance", "_getinstance")),
-                                          (*ci)[0].getExpr(), target)),
-                          stmt->getIf()),
-                      stmt->getElse()));
-        resultStmt = transform(s);
-        return;
-      }
-    }
-  }
-
   // Static if evaluation
   if (stmt->getCond()->getType()->getStaticKind()) {
     resultStmt = evaluateStaticCondition(
@@ -181,8 +157,14 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
     return;
   }
 
+  auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
+  auto savedNarrowings = ctx->narrowings;
+  auto *outerEffect = ctx->activeStmtEffect;
+  ctx->activeStmtEffect = nullptr;
+
   ctx->blockLevel++;
+  applyNarrowingFacts(cf.onTrue);
   if (isId(stmt->getCond(), "std.typing.TYPE_CHECKING")) {
     {
       SetInScope typeOnly(&ctx->typeOnlyImports, true);
@@ -192,8 +174,76 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
   } else {
     stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
   }
+  auto afterIf = std::move(ctx->narrowings);
+
+  ctx->narrowings = savedNarrowings;
+  applyNarrowingFacts(cf.onFalse);
   stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
+  auto afterElse = std::move(ctx->narrowings);
   ctx->blockLevel--;
+  ctx->activeStmtEffect = outerEffect;
+
+  const bool ifExits = stmtAlwaysExits(stmt->getIf());
+  const bool elseExits = stmtAlwaysExits(stmt->getElse());
+  TypeContext::StmtNarrowingEffect ifEffect;
+
+  auto recordBranchDiff = [&](const TypeContext::NarrowingMap &after) {
+    for (const auto &[path, oldFact] : savedNarrowings) {
+      auto it = after.find(path);
+      if (it == after.end()) {
+        ifEffect.killed.push_back(path);
+      } else if (it->second.stale && !oldFact.stale) {
+        ifEffect.callsOccurred = true;
+      }
+    }
+    for (const auto &[path, newFact] : after) {
+      auto it = savedNarrowings.find(path);
+      if (it == savedNarrowings.end() ||
+          (it->second.targetType && newFact.targetType &&
+           it->second.targetType->canRealize() && newFact.targetType->canRealize() &&
+           it->second.targetType->realizedName() !=
+               newFact.targetType->realizedName())) {
+        ifEffect.added[path] = newFact;
+      }
+    }
+  };
+
+  if (ifExits && !elseExits) {
+    ctx->narrowings = std::move(afterElse);
+    recordBranchDiff(ctx->narrowings);
+  } else if (elseExits && !ifExits) {
+    ctx->narrowings = std::move(afterIf);
+    recordBranchDiff(ctx->narrowings);
+  } else {
+    // TODO: again see can we refactor all these union/intersect/merge
+    // operations across files
+    ctx->narrowings = std::move(savedNarrowings);
+    for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+      auto aif = afterIf.find(it->first);
+      auto ael = afterElse.find(it->first);
+      if (aif == afterIf.end() || ael == afterElse.end()) {
+        ifEffect.killed.push_back(it->first);
+        it = ctx->narrowings.erase(it);
+      } else {
+        if (aif->second.stale || ael->second.stale) {
+          it->second.stale = true;
+          ifEffect.callsOccurred = true;
+        }
+        ++it;
+      }
+    }
+  }
+  if (!ifEffect.empty()) {
+    ctx->stmtEffects[stmt] = ifEffect;
+    if (outerEffect) {
+      for (const auto &p : ifEffect.killed)
+        outerEffect->killed.push_back(p);
+      if (ifEffect.callsOccurred)
+        outerEffect->callsOccurred = true;
+      for (const auto &[p, f] : ifEffect.added)
+        outerEffect->added[p] = f;
+    }
+  }
 
   if (stmt->cond->isDone() && (!stmt->getIf() || stmt->getIf()->isDone()) &&
       (!stmt->getElse() || stmt->getElse()->isDone()))
@@ -362,25 +412,8 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
                            N<SuiteStmt>())},
                        transformPattern(N<IdExpr>(attribute), arg.getExpr(), suite)));
       }
-      // Param.type and other AST fields are optional.
-      // Unwrap only a non-None optional and keep Any subjects on their RTTI path.
-      auto temporary = getTemporaryVar("match");
-      auto optionalSuite = SuiteStmt::wrap(clone(suite));
-      optionalSuite->setAttribute(
-          Attr::LocalRenames,
-          std::make_unique<ir::KeyValueAttribute>(
-              std::unordered_map<std::string, std::string>{
-                  {getUnmangledName(cast<IdExpr>(var)->getValue()), temporary}}));
-      return N<IfStmt>(
-          isinstance(var, StdlibTypes::Optional),
-          N<IfStmt>(
-              N<BinaryExpr>(clone(var), "is not", N<NoneExpr>()),
-              N<SuiteStmt>(N<AssignStmt>(N<IdExpr>(temporary),
-                                         N<CallExpr>(N<IdExpr>("unwrap"), clone(var))),
-                           N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
-                                                 N<IdExpr>(temporary), clone(head)),
-                                     optionalSuite))),
-          N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), var, head), suite));
+      return N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), var, head),
+                       suite);
     }
   }
 

@@ -320,18 +320,18 @@ print(result)  #: hoo
 
 x: Optional[List[int]] = None
 z = x if x else []
-print(z, z.__class__.__name__)  #: [] Optional[List[int]]
+print(z, z.__class__.__name__)  #: [] List[int]
 z = x if x is not None else []
-print(z, z.__class__.__name__)  #: [] Optional[List[int]]
+print(z, z.__class__.__name__)  #: [] List[int]
 z = x or []
-print(z, z.__class__.__name__)  #: [] Optional[List[int]]
+print(z, z.__class__.__name__)  #: [] List[int]
 
 # Make sure that T|Optional[T] == T, not Union[Optional[T]]
 x = (1, 2)
 y: Optional[Tuple[int,int]] = None
 z = y or x
 print(z, z.__class__.__name__)
-#: (1, 2) Optional[Tuple[int,int]]
+#: (1, 2) Tuple[int,int]
 
 
 #%% chain_binary,barebones

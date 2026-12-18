@@ -46,7 +46,8 @@ class BaseException(object):
         elif not static.function.can_call(exit_method):
             return False
         elif is_async:
-            if isinstance(exit_method(), Coroutine):
+            # type() does not call method!
+            if issubclass(type(exit_method()), Coroutine):
                 return type(exit_method()).T is NoneType
             else:
                 return False

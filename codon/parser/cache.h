@@ -107,6 +107,7 @@ extern CODON_API const std::string Import;
 extern CODON_API const std::string Internal;
 extern CODON_API const std::string InternalArray;
 extern CODON_API const std::string IsInstance;
+extern CODON_API const std::string IsSubclass;
 extern CODON_API const std::string Literal;
 extern CODON_API const std::string LiteralBool;
 extern CODON_API const std::string LiteralInt;

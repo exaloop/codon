@@ -42,6 +42,35 @@ private:
   std::ostream &doFormat(std::ostream &os) const override { return os << "Bindings"; }
 };
 
+struct LoopMutationsAttribute : public ir::Attribute {
+  static const int AttributeID = 191;
+
+  std::unordered_set<std::string> vars;
+  std::unordered_set<std::string> fields;
+  bool hasCalls = false;
+
+  bool empty() const { return vars.empty() && fields.empty() && !hasCalls; }
+
+  void merge(const LoopMutationsAttribute &other) {
+    vars.insert(other.vars.begin(), other.vars.end());
+    fields.insert(other.fields.begin(), other.fields.end());
+    hasCalls |= other.hasCalls;
+  }
+
+  std::unique_ptr<Attribute> clone() const override {
+    auto p = std::make_unique<LoopMutationsAttribute>();
+    p->vars = vars;
+    p->fields = fields;
+    p->hasCalls = hasCalls;
+    return p;
+  }
+
+private:
+  std::ostream &doFormat(std::ostream &os) const override {
+    return os << "LoopMutations";
+  }
+};
+
 auto format_as(BindingsAttribute::CaptureType c);
 
 class ScopingVisitor : public CallbackASTVisitor<bool, bool> {
@@ -106,8 +135,29 @@ class ScopingVisitor : public CallbackASTVisitor<bool, bool> {
 
     // Time to track positions of assignments and references to them.
     int64_t time = 0;
+
+    std::vector<LoopMutationsAttribute> loopMutations;
   };
   std::shared_ptr<Context> ctx = nullptr;
+
+  struct LoopMutationScope {
+    Context *ctx;
+    Stmt *loop;
+    LoopMutationScope(Context *ctx, Stmt *loop) : ctx(ctx), loop(loop) {
+      ctx->loopMutations.emplace_back();
+    }
+    ~LoopMutationScope() {
+      auto muts = std::move(ctx->loopMutations.back());
+      ctx->loopMutations.pop_back();
+      if (!muts.empty()) {
+        if (!ctx->loopMutations.empty())
+          ctx->loopMutations.back().merge(muts);
+        if (loop)
+          loop->setAttribute(Attr::LoopMutations,
+                             std::make_unique<LoopMutationsAttribute>(std::move(muts)));
+      }
+    }
+  };
 
   struct ConditionalBlock {
     Context *ctx;
@@ -162,6 +212,7 @@ public:
   void visit(IdExpr *) override;
   void visit(DotExpr *) override;
   void visit(IndexExpr *) override;
+  void visit(CallExpr *) override;
   void visit(GeneratorExpr *) override;
   void visit(IfExpr *) override;
   void visit(BinaryExpr *) override;
@@ -170,6 +221,7 @@ public:
   void visit(AssignExpr *) override;
 
   void visit(AssignStmt *) override;
+  void visit(AssignMemberStmt *) override;
   void visit(DelStmt *) override;
   void visit(YieldStmt *) override;
   void visit(WhileStmt *) override;

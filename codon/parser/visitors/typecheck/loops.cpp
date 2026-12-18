@@ -74,14 +74,42 @@ void TypecheckVisitor::visit(WhileStmt *stmt) {
   ctx->staticLoops.push_back(stmt->gotoVar.empty() ? "" : stmt->gotoVar);
   ctx->getBase()->loops.emplace_back(breakVar);
 
+  killLoopMutations(stmt); // to avoid loop mutations messing up with narrowings
+
   stmt->getCond()->setExpectedType(getStdLibType(StdlibTypes::Bool));
   stmt->cond = transform(stmt->getCond());
+  auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
+
+  auto savedNarrowings = ctx->narrowings;
+  auto *outerEffect = ctx->activeStmtEffect;
+  ctx->activeStmtEffect = nullptr;
+  applyNarrowingFacts(cf.onTrue);
 
   ctx->blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
   ctx->blockLevel--;
   ctx->staticLoops.pop_back();
+
+  auto afterLoop = std::move(ctx->narrowings);
+  ctx->activeStmtEffect = outerEffect;
+  ctx->narrowings = std::move(savedNarrowings);
+  for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+    auto aft = afterLoop.find(it->first);
+    if (aft == afterLoop.end()) {
+      auto p = it->first;
+      it = ctx->narrowings.erase(it);
+      if (outerEffect)
+        outerEffect->killed.push_back(p);
+    } else {
+      if (aft->second.stale) {
+        it->second.stale = true;
+        if (outerEffect)
+          outerEffect->callsOccurred = true;
+      }
+      ++it;
+    }
+  }
 
   // Complete while-else clause
   if (stmt->getElse() && stmt->getElse()->firstInBlock()) {
@@ -183,7 +211,11 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
                       N<BoolExpr>(true), nullptr, AssignStmt::UpdateMode::Update),
         stmt->getSuite());
   }
+  if (stmt->getVar())
+    stmt->getVar()->setAttribute(Attr::ExprNoNarrow);
   stmt->var = transform(stmt->getVar());
+  if (auto *vid = cast<IdExpr>(stmt->getVar()))
+    killNarrowingPath({vid->getValue(), {}});
 
   // Unify iterator variable and the iterator type
   if (iterType && !isGenerator)
@@ -191,11 +223,36 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
   if (iterType)
     unify(stmt->getVar()->getType(), extractClassGeneric(iterType));
 
+  killLoopMutations(stmt);
+  auto savedNarrowings = ctx->narrowings;
+  auto *outerEffect = ctx->activeStmtEffect;
+  ctx->activeStmtEffect = nullptr;
+
   ctx->staticLoops.emplace_back();
   ctx->blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
   ctx->blockLevel--;
   ctx->staticLoops.pop_back();
+
+  auto afterLoop = std::move(ctx->narrowings);
+  ctx->activeStmtEffect = outerEffect;
+  ctx->narrowings = std::move(savedNarrowings);
+  for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+    auto aft = afterLoop.find(it->first);
+    if (aft == afterLoop.end()) {
+      auto p = it->first;
+      it = ctx->narrowings.erase(it);
+      if (outerEffect)
+        outerEffect->killed.push_back(p);
+    } else {
+      if (aft->second.stale) {
+        it->second.stale = true;
+        if (outerEffect)
+          outerEffect->callsOccurred = true;
+      }
+      ++it;
+    }
+  }
 
   if (ctx->getBase()->getLoop()->flat)
     stmt->flat = true;

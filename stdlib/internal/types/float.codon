@@ -1,5 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
+import internal.static as static
 from internal.attributes import commutative
 
 @pure
@@ -54,7 +55,7 @@ class float:
     @overload
     def __new__(what, /) -> float:
         # Keep runtime dispatch generic to avoid implicit pyobj conversion.
-        if isinstance(what, str) or isinstance(what, Optional[str]):
+        if static.isinstance(what, (str, Optional[str])):
             return float._from_str(what)
         else:
             return what.__float__()

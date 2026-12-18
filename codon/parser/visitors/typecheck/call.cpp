@@ -112,6 +112,20 @@ void TypecheckVisitor::visit(CallExpr *expr) {
     return;
   }
 
+  if (!part.isPartial && !expr->empty() && expr->begin()->getExpr()) {
+    // Don't narrow stuff for fns that do narrowing
+    const auto &fnName = calleeFn->getFuncName();
+    auto *ei = cast<IdExpr>(getHeadExpr(expr->getExpr()));
+    const bool isNoNarrowTarget =
+        (ei && (ei->getValue() == getMangledFunc("", StdlibTypes::IsInstance) ||
+                ei->getValue() == getMangledFunc("", StdlibTypes::PtrOf))) ||
+        isNarrowingExtractor(fnName, /*includeRTTI=*/false) ||
+        isNarrowingCheck(fnName, /*includeRTTI=*/false);
+    if (isNoNarrowTarget) {
+      expr->begin()->getExpr()->setAttribute(Attr::ExprNoNarrow);
+    }
+  }
+
   if (!withClassGenerics(
           calleeFn.get(), [&]() { return transformCallArgs(expr, part); }, true, true))
     return;
@@ -274,6 +288,9 @@ void TypecheckVisitor::visit(CallExpr *expr) {
   } else {
     // Case: normal function call
     unify(expr->getType(), calleeFn->getRetType());
+    if (!ctx->narrowings.empty() && !isPureNarrowingCall(calleeFn.get())) {
+      downgradeNarrowingsOnCall();
+    }
     if (done) {
       if (dispatch && dispatch->value != -1) {
         ctx->cache->superCallSignatures[dispatch->value] = calleeFn;
@@ -1236,8 +1253,12 @@ std::pair<bool, Expr *> TypecheckVisitor::transformSpecialCall(CallExpr *expr) {
     return {true, transformPtr(expr)};
   } else if (isF(ei, "", StdlibTypes::InternalArray, "__new__")) {
     return {true, transformArray(expr)};
-  } else if (isF(ei, "", StdlibTypes::IsInstance)) { // static
-    return {true, transformIsInstance(expr)};
+  } else if (isF(ei, "", StdlibTypes::IsInstance)) {
+    return {true, transformIsInstance(expr, true)};
+  } else if (isF(ei, "std.internal.static", "isinstance")) { // static
+    return {true, transformIsInstance(expr, false)};
+  } else if (isF(ei, "", StdlibTypes::IsSubclass)) { // static
+    return {true, transformIsSubclass(expr)};
   } else if (isF(ei, "std.internal.static", "len")) { // static
     return {true, transformStaticLen(expr)};
   } else if (isF(ei, "", StdlibTypes::HasAttr)) {

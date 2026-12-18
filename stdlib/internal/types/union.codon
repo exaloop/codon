@@ -48,18 +48,26 @@ class Union:
 
     def _get(union, T: type) -> T:
         for tag, TU in static.vars_types(union, with_index=True):
-            if isinstance(TU, T):
+            if static.isinstance(TU, T):
                 if Union._get_tag(union) == tag:
                     return Union._get_data(union, TU)
+            elif static.has_rtti(TU) and static.has_rtti(T):
+                if Union._get_tag(union) == tag:
+                    member = Union._get_data(union, TU)
+                    if RTTIType._isinstance(member, T):
+                        return RTTIType._getinstance(member, T)
             elif TU is Optional:
                 if Union._get_tag(union) == tag:
                     member = Union._get_data(union, TU)
                     if T is NoneType:
                         if member is None:
                             return NoneType()
-                    elif isinstance(TU.T, T):
+                    elif static.isinstance(TU.T, T):
                         if member is not None:
                             return member.__val__()
+                    elif TU.T is not NoneType and static.has_rtti(TU.T) and static.has_rtti(T):
+                        if member is not None and RTTIType._isinstance(member.__val__(), T):
+                            return RTTIType._getinstance(member.__val__(), T)
         raise TypeError(f"invalid union getter for type '{T.__name__}'")
 
     def _isinstance(union, T: type) -> bool:

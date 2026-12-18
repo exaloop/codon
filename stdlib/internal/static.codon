@@ -141,3 +141,7 @@ def loop_string(
 
 def contains(text: Literal[str], pattern: Literal[str]) -> Literal[bool]:
     pass
+
+@__generated__
+def isinstance(obj, what):
+    pass
