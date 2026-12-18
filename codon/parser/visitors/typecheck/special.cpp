@@ -743,6 +743,13 @@ Expr *TypecheckVisitor::transformHasAttr(CallExpr *expr, bool allow_dynamic) {
     exists &= findBestMethod(typ, attr, args) != nullptr;
   }
 
+  if (!exists && typ->is(StdlibTypes::Any) && !isTypeExpr((*expr)[0].getExpr()) &&
+      args.size() == 1 &&
+      (allow_dynamic || !(startswith(attr, "__") && endswith(attr, "__")))) {
+    return transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Any, "_hasattr")),
+                    expr->begin()->getExpr(), N<StringExpr>(attr)));
+  }
   if (!exists && allow_dynamic && getClass(typ)->hasRTTI()) {
     return transform(
         N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, "_hasattr")),
@@ -762,6 +769,14 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
   if (!found) {
     if (!typ)
       return nullptr;
+    if (typ->is(StdlibTypes::Any)) {
+      std::vector<Expr *> args{expr->begin()->getExpr(), N<StringExpr>(attr)};
+      if (!attrType->is(StdlibTypes::NoneType))
+        args.push_back(N<IdExpr>(attrType->realizedName()));
+      return transform(N<CallExpr>(
+          N<IdExpr>(getMangledMethod("", StdlibTypes::Any, "__getattr__")),
+          std::move(args)));
+    }
     if (getClass(typ)->hasRTTI()) {
       return transform(N<CallExpr>(
           N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, "_getattr")),

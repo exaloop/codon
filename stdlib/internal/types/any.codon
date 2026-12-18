@@ -43,6 +43,11 @@ class Any:
     def __ne__(self, o: Any):
         return not (self == o)
 
+    def __deepcopy__(self, memo):
+        payload = self._data
+        data = __ptr__(payload).as_byte() if self._is_inline() else payload
+        return self._real_typeinfo().value_deepcopy(data, memo)
+
     def __repr__(self):
         return self.__str__()
 
@@ -77,7 +82,7 @@ class Any:
             if static.isinstance(T, Optional):
                 if self._isinstance(NoneType):
                     return T()
-                if self._isinstance(T.T):
+                if T.T is Any or self._isinstance(T.T):
                     return T(self.__unwrap__(T.T))
             raise TypeError(f"Any.unwrap failed: requested {TypeInfo.cache(T).nice_name}, but got {self._typeinfo.nice_name} instead")
         if isinstance(T, ByVal):
@@ -180,8 +185,12 @@ class Any:
                 return
         raise AttributeError(f"{attr} not found")
 
-    def _hasattr(self, attr: Literal[str]):
-        return any(name == attr for name, _ in self.members)
+    def _hasattr(self, attr: str) -> bool:
+        ti = self._real_typeinfo()
+        for index in range(ti.n_slots):
+            if ti.slots[index][0] == attr:
+                return True
+        return False
 
     @property
     def __name__(self) -> str:

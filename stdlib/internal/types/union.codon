@@ -135,6 +135,12 @@ class Union:
                 return repr(Union._get_data(self, T))
         return ''
 
+    def __bool__(self) -> bool:
+        for tag, T in static.vars_types(self, with_index=True):
+            if Union._get_tag(self) == tag:
+                return bool(Union._get_data(self, T))
+        return False
+
     def __format__(self, format_spec: str) -> str:
         for tag, T in static.vars_types(self, with_index=True):
             if Union._get_tag(self) == tag:

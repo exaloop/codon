@@ -348,8 +348,7 @@ std::pair<Expr *, bool> TypecheckVisitor::getAttr(Expr *expr, const std::string 
     if (!isProperty)
       methodArgs.emplace_back(N<EllipsisExpr>(EllipsisExpr::PARTIAL));
     auto *call = N<CallExpr>(e, methodArgs);
-    if (!isProperty)
-      call->setAttribute(Attr::ExprVirtual, -1);
+    call->setAttribute(Attr::ExprVirtual, -1);
     return {transform(call), true};
   }
 }
