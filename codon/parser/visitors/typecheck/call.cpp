@@ -1214,7 +1214,7 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
 
   calleeFn->replaceArgTypes(replacements);
 
-  return done;
+  return done && wrappingDone;
 }
 
 /// Transform and typecheck the following special call expressions:

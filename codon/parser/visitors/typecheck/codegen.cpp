@@ -536,17 +536,26 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
   auto mro = getMRO(typ);
   for (auto base = std::next(mro.begin()); base != mro.end(); ++base) {
     realize(base->get());
-    callArgs[0].getExpr()->setType(*base);
-    auto methods =
-        findMatchingMethods(base->get()->getClass(),
-                            findMethod(base->get()->getClass(), attr->value), callArgs);
-    if (methods.empty())
+    auto *baseCls = base->get()->getClass();
+    std::vector<FuncType *> ownMethods;
+    for (auto *m : findMethod(baseCls, attr->value)) {
+      auto *owner = m->ast->getAttribute<ir::StringValueAttribute>(Attr::ParentClass);
+      if (owner && owner->value == baseCls->name)
+        ownMethods.push_back(m);
+    }
+    if (ownMethods.empty())
       continue;
+    callArgs[0].getExpr()->setType(typ->shared_from_this());
+    auto methods = findMatchingMethods(typ, ownMethods, callArgs);
+    Expr *callee = nullptr;
+    if (!methods.empty()) {
+      callee = N<IdExpr>(methods.front()->getFuncName());
+      callee->setType(instantiateType(methods.front(), typ));
+    } else {
+      callee = N<DotExpr>(N<IdExpr>((*base)->realizedName()), attr->value);
+    }
     auto *call = N<CallExpr>(
-        N<DotExpr>(N<IdExpr>((*base)->realizedName()), attr->value),
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_force_cast")),
-                    N<DotExpr>(N<IdExpr>("self"), "_obj"),
-                    N<IdExpr>((*base)->realizedName())),
+        callee, N<DotExpr>(N<IdExpr>("self"), "_obj"),
         N<StarExpr>(N<IdExpr>("args")), N<KeywordStarExpr>(N<IdExpr>("kwargs")));
     call->setAttribute(Attr::ExprVirtual, static_cast<int64_t>(thunkId));
     return N<SuiteStmt>(N<ReturnStmt>(call));

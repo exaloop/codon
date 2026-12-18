@@ -83,6 +83,11 @@ class TypeInfo:
         target = self._lookup_method(TypeInfo._value_method_id('_dict_value'))
         return Function[[Ptr[byte]], Dict[Any, Any]](target)(data)
 
+    def value_deepcopy(self, data: Ptr[byte], memo):
+        """Deep-copy an erased payload using this descriptor's registered adapter."""
+        target = self._lookup_method(TypeInfo._value_method_id('_deepcopy_value'))
+        return Function[[Ptr[byte], type(memo)], Any](target)(data, memo)
+
     def cache(id: int) -> TypeInfo:
         return TypeInfo._lookup(id)
 
@@ -133,6 +138,14 @@ class TypeInfo:
         for key, value in source.items():
             result[Any(key)] = Any(value)
         return result
+
+    def _deepcopy_value(data: Ptr[byte], memo, T: type):
+        from copy import deepcopy
+        value = TypeInfo._value(data, T)
+        return Any(deepcopy(value, memo))
+
+    def _unsupported_deepcopy(data: Ptr[byte], memo, T: type):
+        return Any(TypeInfo.cache(T), data)
 
     def _unsupported_equal(left: Ptr[byte], right: Ptr[byte], T: type) -> bool:
         raise TypeError(f"unsupported operand type(s) for ==: '{T.__name__}' and '{T.__name__}'")

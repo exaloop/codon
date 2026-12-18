@@ -213,14 +213,15 @@ void TypecheckVisitor::prepareVTables() {
                              typed_argument(values->generics[index].type));
     return arguments;
   };
-  auto find_target = [&](ClassType *receiver, const std::string &member,
+  auto find_target = [&](ClassType *ownerClass, ClassType *receiver,
+                         const std::string &member,
                          const std::vector<CallArg> &arguments) -> FuncType * {
     auto methods =
-        findMatchingMethods(receiver, findMethod(receiver, member), arguments);
+        findMatchingMethods(receiver, findMethod(ownerClass, member), arguments);
     for (auto *method : methods) {
       auto *owner =
           method->ast->getAttribute<ir::StringValueAttribute>(Attr::ParentClass);
-      if (owner && owner->value == receiver->name)
+      if (owner && owner->value == ownerClass->name)
         return method;
     }
     return nullptr;
@@ -347,16 +348,18 @@ void TypecheckVisitor::prepareVTables() {
           if (anchor == mro.end())
             return false;
           // super continues after the lexical class in the runtime receiver's MRO.
+          auto *runtimeReceiver = realization->getType();
           for (auto candidate = std::next(anchor); candidate != mro.end();
                ++candidate) {
-            auto *receiver = candidate->get()->getClass();
-            auto arguments = super_arguments(signature, receiver);
-            auto *target = find_target(receiver, member, arguments);
+            auto *ownerClass = candidate->get()->getClass();
+            auto arguments = super_arguments(signature, runtimeReceiver);
+            auto *target = find_target(ownerClass, runtimeReceiver, member, arguments);
             if (!target)
               continue;
-            auto *resolved = realize_target(target, arguments);
+            auto *resolved = realize_target(target, arguments,
+                                            instantiateType(target, runtimeReceiver));
             install_target(realization, id,
-                           ctx->cache->superCallSignatures.at(id).get(), receiver,
+                           ctx->cache->superCallSignatures.at(id).get(), runtimeReceiver,
                            resolved);
             return true;
           }
@@ -370,12 +373,23 @@ void TypecheckVisitor::prepareVTables() {
     auto *equalFunction = getFunction(getMangledMethod("", StdlibTypes::Any, "__eq__"));
     auto *dictFunction =
         getFunction(getMangledMethod("", StdlibTypes::TypeInfo, "value_dict"));
+    auto *deepcopyFunction =
+        getFunction(getMangledMethod("", StdlibTypes::Any, "__deepcopy__"));
     bool needHash = hashFunction && !hashFunction->realizations.empty();
     bool needEqual = equalFunction && !equalFunction->realizations.empty();
     bool needDict = dictFunction && !dictFunction->realizations.empty();
-    if (!needHash && !needEqual && !needDict)
+    bool needDeepcopy = deepcopyFunction && !deepcopyFunction->realizations.empty();
+    if (!needHash && !needEqual && !needDict && !needDeepcopy)
       return false;
     auto *dictType = needDict ? getStdLibType(StdlibTypes::Dict)->getClass() : nullptr;
+    auto pointer =
+        getClassFieldTypes(getStdLibType(StdlibTypes::Any)->getClass()).front();
+    TypePtr memoType =
+        needDeepcopy
+            ? extractFuncArgType(
+                  deepcopyFunction->realizations.begin()->second->getType(), 1)
+                  ->shared_from_this()
+            : nullptr;
     std::vector<ir::Type *> pending;
     auto *getInfo = getFunction(getMangledMethod("", StdlibTypes::TypeInfo, "_get"));
     for (const auto &[name, realization] : sorted_view(getInfo->realizations))
@@ -399,7 +413,8 @@ void TypecheckVisitor::prepareVTables() {
       pending.pop_back();
       if (!type || !seen.insert(type).second)
         continue;
-      if (type->getAstType() && type->getAstType()->is(StdlibTypes::Any))
+      if (type->getAstType() && (type->getAstType()->is(StdlibTypes::Any) ||
+                                 type->getAstType()->is(StdlibTypes::UnrealizedType)))
         continue;
       for (auto *used : type->getUsedTypes())
         pending.push_back(used);
@@ -418,17 +433,19 @@ void TypecheckVisitor::prepareVTables() {
           }
         }
       }
-      auto install = [&](const std::string &member, size_t count,
+      auto install = [&](const std::string &member,
+                         const std::vector<TypePtr> &argTypes,
                          const std::string &fallback) {
         auto id = valueMethodId(member);
         if (info->methods.count(id))
           return;
-        auto pointer =
-            getClassFieldTypes(getStdLibType(StdlibTypes::Any)->getClass()).front();
-        std::vector<CallArg> arguments;
-        for (size_t index = 0; index < count; ++index)
-          arguments.emplace_back("", typed_argument(pointer));
-        arguments.emplace_back("", N<IdExpr>(receiver->realizedName()));
+        auto makeArgs = [&]() {
+          std::vector<CallArg> arguments;
+          for (const auto &argType : argTypes)
+            arguments.emplace_back("", typed_argument(argType));
+          arguments.emplace_back("", N<IdExpr>(receiver->realizedName()));
+          return arguments;
+        };
         auto oldContext = ctx;
         auto oldLevel = getLogger().level;
         auto oldErrors = ctx->cache->errors;
@@ -450,7 +467,11 @@ void TypecheckVisitor::prepareVTables() {
         CallExpr *call = nullptr;
         try {
           call = cast<CallExpr>(transform(N<CallExpr>(
-              N<IdExpr>(getMangledMethod("", "TypeInfo", member)), arguments)));
+              N<IdExpr>(getMangledMethod("", "TypeInfo", member)), makeArgs())));
+          auto *resolved = call ? call->getExpr()->getType()->getFunc() : nullptr;
+          if (!resolved || !realize(resolved) ||
+              !in(getFunction(resolved)->realizations, resolved->realizedName()))
+            E(Error::CUSTOM, getSrcInfo(), "cannot realize value method '{}'", member);
         } catch (const exc::ParserException &) {
           ctx = oldContext;
           getLogger().level = oldLevel;
@@ -470,7 +491,9 @@ void TypecheckVisitor::prepareVTables() {
           if (fallback.empty())
             throw;
           call = cast<CallExpr>(transform(N<CallExpr>(
-              N<IdExpr>(getMangledMethod("", "TypeInfo", fallback)), arguments)));
+              N<IdExpr>(getMangledMethod("", "TypeInfo", fallback)), makeArgs())));
+          if (auto *fb = call ? call->getExpr()->getType()->getFunc() : nullptr)
+            realize(fb);
         }
         auto *resolved = call->getExpr()->getType()->getFunc();
         info->methods[id] =
@@ -478,14 +501,16 @@ void TypecheckVisitor::prepareVTables() {
         added = true;
       };
       if (needHash)
-        install("_hash_value", 1, "_unsupported_hash");
+        install("_hash_value", {pointer}, "_unsupported_hash");
       if (needEqual)
-        install("_equal_values", 2, "_unsupported_equal");
+        install("_equal_values", {pointer, pointer}, "_unsupported_equal");
       if (needDict &&
           std::any_of(info->mro.begin(), info->mro.end(), [&](ir::Type *base) {
             return base->getAstType()->getClass()->name == dictType->name;
           }))
-        install("_dict_value", 1, "");
+        install("_dict_value", {pointer}, "");
+      if (needDeepcopy)
+        install("_deepcopy_value", {pointer, memoType}, "_unsupported_deepcopy");
     }
     return added;
   };

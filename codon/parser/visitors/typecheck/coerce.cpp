@@ -142,8 +142,10 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
     };
   }
 
-  else if (expectedClass && !expectedClass->is(StdlibTypes::Any) && exprClass &&
-           exprClass->is(StdlibTypes::Any)) {
+  else if (expectedClass && !expectedClass->is(StdlibTypes::Any) &&
+           !(expectedClass->is(StdlibTypes::Optional) &&
+             extractClassGeneric(expectedClass)->is(StdlibTypes::Any)) &&
+           exprClass && exprClass->is(StdlibTypes::Any)) {
     type = expectedClass->shared_from_this();
     fn = [this, type](Expr *expr) -> Expr * {
       auto r = realize(type.get());
@@ -160,12 +162,16 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
   }
 
   else if (expectedClass && expectedClass->is(StdlibTypes::Generator) &&
-           !exprClass->is(expectedClass->name) && !isEllipsis) {
+           !exprClass->is(expectedClass->name) &&
+           !(allowUnwrap && exprClass->is(StdlibTypes::Optional)) && !isEllipsis) {
     // Select proper overload for type
     auto *method =
         findBestMethod(exprClass, "__iter__", std::vector<Type *>{exprClass});
-    if (!method)
-      return {false, nullptr, nullptr};
+    if (!method) {
+      if (ctx->cache->incompleteClasses.contains(exprClass->name.str()))
+        return {false, nullptr, nullptr};
+      return {true, nullptr, nullptr};
+    }
     auto iterator = instantiateType(method, exprClass);
     type = iterator->getFunc()->getRetType()->shared_from_this();
     fn = [&](Expr *expr) -> Expr * {
@@ -207,8 +213,10 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
       return {true, type, fn};
     }
     auto expectedUnwrap = extractClassGeneric(expectedClass);
-    auto [_, tp, fnp] =
+    auto [ok, tp, fnp] =
         canWrapExpr(exprClass, expectedUnwrap, callee, allowUnwrap, isEllipsis);
+    if (!ok)
+      return {false, nullptr, nullptr};
     type = instantiateType(getStdLibType(StdlibTypes::Optional),
                            std::vector<Type *>{tp ? tp.get() : exprClass});
     fn = [this, fnp](Expr *expr) -> Expr * {
@@ -223,11 +231,14 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
                                      return member->is(StdlibTypes::Optional);
                                    }))) { // unwrap optional
     auto exprUnwrap = extractClassGeneric(exprClass);
-    auto [_, tp, fnp] =
+    auto [ok, tp, fnp] =
         canWrapExpr(exprUnwrap, expectedClass, callee, allowUnwrap, isEllipsis);
+    if (!ok)
+      return {false, nullptr, nullptr};
     type = instantiateType(tp ? tp.get() : extractClassGeneric(exprClass));
     fn = [this, fnp](Expr *expr) -> Expr * {
-      return N<CallExpr>(N<IdExpr>(FN_OPTIONAL_UNWRAP), fnp ? fnp(expr) : expr);
+      Expr *unwrapped = N<CallExpr>(N<IdExpr>(FN_OPTIONAL_UNWRAP), expr);
+      return fnp ? fnp(unwrapped) : unwrapped;
     };
   }
 
@@ -318,11 +329,54 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
     // Make union types via Union._new
     if (auto t = realize(expectedClass)) {
       if (expectedClass->unify(exprClass, nullptr) == -1) {
-        type = t->shared_from_this();
-        fn = [this, type](Expr *expr) -> Expr * {
-          return N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_new"), expr,
-                             N<IdExpr>(type->realizedName()));
-        };
+        bool compatible = true;
+        if (!allowUnwrap) {
+          auto *dstUnion = t->getUnion();
+          auto memberMatches = [&](ClassType *src, Type *ut) -> bool {
+            if (canUnify(src, ut))
+              return true;
+            auto *utCls = ut->getClass();
+            if (!utCls)
+              return false;
+            if (utCls->is(StdlibTypes::Optional)) {
+              if (src->is(StdlibTypes::NoneType))
+                return true;
+              auto *inner = extractClassGeneric(utCls);
+              if (canUnify(src, inner))
+                return true;
+              if (auto *innerCls = inner->getClass();
+                  innerCls && getClass(src)->hasRTTI() && getClass(innerCls)->hasRTTI() &&
+                  isSubtypeMRO(src, innerCls))
+                return true;
+            }
+            return getClass(src)->hasRTTI() && getClass(utCls)->hasRTTI() &&
+                   isSubtypeMRO(src, utCls);
+          };
+          auto matchesUnion = [&](ClassType *src) -> bool {
+            for (auto *ut : dstUnion->getRealizationTypes())
+              if (memberMatches(src, ut))
+                return true;
+            return false;
+          };
+          if (auto *srcUnion = exprClass->getUnion()) {
+            if (!srcUnion->canRealize())
+              return {false, nullptr, nullptr};
+            auto srcMembers = srcUnion->getRealizationTypes();
+            compatible = !srcMembers.empty() &&
+                         std::ranges::all_of(srcMembers, [&](Type *m) {
+                           return matchesUnion(m->getClass());
+                         });
+          } else {
+            compatible = matchesUnion(exprClass);
+          }
+        }
+        if (compatible) {
+          type = t->shared_from_this();
+          fn = [this, type](Expr *expr) -> Expr * {
+            return N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_new"), expr,
+                               N<IdExpr>(type->realizedName()));
+          };
+        }
       }
     } else {
       return {false, nullptr, nullptr};
@@ -404,6 +458,18 @@ TypecheckVisitor::canWrapCallable(ClassType *exprClass, ClassType *expectedClass
     auto exprClass = expr->getType()->getClass();
     auto expectedClass = type->getClass();
     auto expectedArgs = extractClassGeneric(expectedClass)->getClass();
+    if (auto *ft = exprClass->getFunc()) {
+      bool hasCaptures = std::ranges::any_of(
+          *ft->ast, [](const Param &p) { return startswith(p.name, "$"); });
+      if (hasCaptures) {
+        auto fnName = ft->ast->getName();
+        Expr *p = N<CallExpr>(N<IdExpr>(fnName), N<EllipsisExpr>(EllipsisExpr::PARTIAL));
+        if (auto *se = cast<StmtExpr>(expr))
+          p = N<StmtExpr>(se->items, p);
+        expr = transform(p);
+        exprClass = expr->getType()->getClass();
+      }
+    }
     Type::Unification changes;
     if (matchCallable(exprClass, callArgs, extractClassGeneric(expectedClass, 1),
                       &changes) < 0) {
