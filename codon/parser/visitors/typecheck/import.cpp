@@ -30,7 +30,7 @@ namespace codon::ast {
 /// See @c transformNewImport and below for more details.
 void TypecheckVisitor::visit(ImportStmt *stmt) {
   seqassert(!ctx->inClass(), "imports within a class");
-  const bool typeOnly = ctx->typeOnlyImports;
+  const bool typeOnly = ctx->state.typeOnlyImports;
   if ((resultStmt = transformSpecialImport(stmt)))
     return;
 
@@ -51,7 +51,7 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
       return;
     }
     if (!typeOnly && stmt->getDots() == 0 &&
-        (ctx->autoPython || ctx->cache->compiler->getOptions()->autopy)) {
+        (ctx->state.autoPython || ctx->cache->compiler->getOptions()->autopy)) {
       auto newStr = FormatVisitor::apply(stmt->getFrom());
       if (stmt->getWhat())
         newStr += "." + FormatVisitor::apply(stmt->getWhat());
@@ -100,7 +100,7 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
   std::string importVar = import->importVar;
   // The main module has no runtime import variable. Check its identity
   // instead, so `from internal import gc` is not mistaken for a main-module import.
-  if (import->ctx->getModuleInfo().module == MODULE_MAIN && !ctx->isStdlibLoading)
+  if (import->ctx->getModuleInfo().module == MODULE_MAIN && !ctx->state.isStdlibLoading)
     E(Error::CUSTOM, stmt, "cannot import main module '{}'", file->module);
   if (!import->loadedAtToplevel)
     handled = false;
@@ -128,7 +128,7 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
     // Just copy all symbols from import's context here.
     for (auto &[i, ival] : *(import->ctx)) {
       if (!startswith(i, "_") ||
-          (ctx->isStdlibLoading &&
+          (ctx->state.isStdlibLoading &&
            (file->module == "internal.core" || startswith(i, "__")))) {
         // Bootstrap also needs core's private helpers; ordinary star imports
         // continue to exclude private names.
@@ -143,7 +143,7 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
     // Case 3: from foo import bar
     auto i = cast<IdExpr>(stmt->getWhat());
     seqassert(i, "not a valid import what expression");
-    auto c = relative ? import->ctx->Context<TypecheckItem>::find(i->getValue())
+    auto c = relative ? import->ctx->findLocal(i->getValue())
                       : import->ctx->find(i->getValue());
     // Make sure that we are importing an existing global symbol
     const auto filename = IFilesystem::path_t(file->path).filename();
@@ -383,17 +383,17 @@ Stmt *TypecheckVisitor::transformPythonImport(Expr *what,
 Stmt *TypecheckVisitor::transformNewImport(const ImportFile &file) {
   llvm::TimeTraceScope trace("Codon Import", file.path);
   // Use a clean context to parse a new file
-  const bool typeOnly = ctx->typeOnlyImports;
+  const bool typeOnly = ctx->state.typeOnlyImports;
   auto moduleID = file.module;
   std::ranges::replace(moduleID, '.', '_');
   auto ictx = std::make_shared<TypeContext>(ctx->cache, file.path);
-  ictx->isStdlibLoading = ctx->isStdlibLoading && !typeOnly;
+  ictx->state.isStdlibLoading = ctx->state.isStdlibLoading && !typeOnly;
   ictx->setModule(file);
   auto &import = ctx->cache->imports[file.path];
-  import.update(file.module, file.path, ictx);
+  import.update(file.module, ictx);
   import.loadedAtToplevel =
       !typeOnly && getImport(ctx->getModuleInfo().path)->loadedAtToplevel &&
-      (ctx->isStdlibLoading || (ctx->isGlobal() && ctx->blockLevel == 0));
+      (ctx->state.isStdlibLoading || (ctx->isGlobal() && ctx->state.blockLevel == 0));
   auto importVar = import.importVar =
       getTemporaryVar(fmt::format("import_{}", moduleID));
   LOG_REALIZE("[import] initializing {} (location: {}, toplevel: {})", importVar,
@@ -427,8 +427,8 @@ Stmt *TypecheckVisitor::transformNewImport(const ImportFile &file) {
     throw exc::ParserException(nodeOrErr.takeError());
   n = N<SuiteStmt>(n, *nodeOrErr);
   auto tv = TypecheckVisitor(ictx, preamble);
-  if (auto err = ScopingVisitor::apply(ctx->cache, n, &ictx->globalShadows,
-                                       !ictx->isStdlibLoading))
+  if (auto err = ScopingVisitor::apply(ctx->cache, n, &ictx->state.globalShadows,
+                                       !ictx->state.isStdlibLoading))
     throw exc::ParserException(std::move(err));
 
   if (!ctx->cache->errors.empty())
@@ -439,7 +439,7 @@ Stmt *TypecheckVisitor::transformNewImport(const ImportFile &file) {
       N<CommentStmt>(fmt::format("import: {} at {}", file.module, file.path));
   auto suite = N<SuiteStmt>(comment, n);
 
-  if (ictx->isStdlibLoading) {
+  if (ictx->state.isStdlibLoading) {
     // When loading the standard library, imports are not wrapped.
     // We assume that the standard library has no recursive imports and that all
     // statements are executed before the user-provided code.

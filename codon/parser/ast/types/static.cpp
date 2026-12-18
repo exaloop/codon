@@ -26,7 +26,7 @@ Type *StaticType::getNonStaticType() const { return cache->findClass(name); }
 
 IntStaticType::IntStaticType(Cache *cache, int64_t i)
     : StaticType(cache, StdlibTypes::Int), value(i) {
-  _rn = StdlibTypes::Int + "[64]";
+  _rn = StdlibTypes::Int + "[64]"; // needed to prevent a realization cycle
 }
 
 int IntStaticType::unify(Type *typ, Unification *us) {

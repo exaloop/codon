@@ -75,8 +75,4 @@ struct BoolStaticType : public StaticType {
   BoolStaticType *getBoolStatic() override { return this; }
 };
 
-using StaticTypePtr = std::shared_ptr<StaticType>;
-using IntStaticTypePtr = std::shared_ptr<IntStaticType>;
-using StrStaticTypePtr = std::shared_ptr<StrStaticType>;
-
 } // namespace codon::ast::types

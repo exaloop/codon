@@ -344,7 +344,7 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
   }
   auto val = std::make_shared<TypecheckItem>(
       canonical, ctx->getBaseName(), ctx->getModule(),
-      assign->getLhs()->getType()->shared_from_this(), ctx->blockLevel);
+      assign->getLhs()->getType()->shared_from_this(), ctx->state.blockLevel);
   val->time = getTime();
   val->setSrcInfo(getSrcInfo());
   ctx->add(e->getValue(), val);
@@ -365,7 +365,7 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
     // Generalize non-variable types. That way we can support cases like:
     // `a = foo(x, ...); a(1); a('s')`
     if (!val->isVar()) {
-      val->type = val->type->generalize(ctx->typecheckLevel - 1);
+      val->type = val->type->generalize(ctx->state.typecheckLevel - 1);
       // See capture_function_partial_proper_realize test
       assign->getLhs()->setType(val->type);
       assign->getRhs()->setType(val->type);
@@ -461,9 +461,9 @@ Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
           }
         }
         if (assignFact) {
-          ctx->narrowings[*lhsPath] = *assignFact;
-          if (ctx->activeStmtEffect)
-            ctx->activeStmtEffect->added[*lhsPath] = *assignFact;
+          ctx->state.narrowings[*lhsPath] = *assignFact;
+          if (ctx->state.activeStmtEffect)
+            ctx->state.activeStmtEffect->added[*lhsPath] = *assignFact;
         }
       }
     }
@@ -474,7 +474,7 @@ Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
                                                      extractType(stmt->getTypeExpr())));
   }
 
-  // Annotation-only updates refine the hoisted variable's type, not its value.
+  // Annotation-only updates refine the variable's type, not its value.
   if (!stmt->getRhs()) {
     if (realize(stmt->getLhs()->getType()))
       stmt->setDone();

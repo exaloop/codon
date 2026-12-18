@@ -61,34 +61,34 @@ void TypecheckVisitor::visit(IfExpr *expr) {
   }
 
   auto cf = extractConditionFacts(expr->getCond());
-  auto savedNarrowings = ctx->narrowings;
-  auto *savedEffect = ctx->activeStmtEffect;
-  ctx->activeStmtEffect = nullptr;
+  auto savedNarrowings = ctx->state.narrowings;
+  auto *savedEffect = ctx->state.activeStmtEffect;
+  ctx->state.activeStmtEffect = nullptr;
 
   applyNarrowingFacts(cf.onTrue);
   expr->ifexpr = transform(expr->getIf());
-  auto afterIf = std::move(ctx->narrowings);
+  auto afterIf = std::move(ctx->state.narrowings);
 
-  ctx->narrowings = savedNarrowings;
+  ctx->state.narrowings = savedNarrowings;
   applyNarrowingFacts(cf.onFalse);
   expr->elsexpr = transform(expr->getElse());
-  auto afterElse = std::move(ctx->narrowings);
+  auto afterElse = std::move(ctx->state.narrowings);
 
-  ctx->activeStmtEffect = savedEffect;
-  ctx->narrowings = std::move(savedNarrowings);
-  for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+  ctx->state.activeStmtEffect = savedEffect;
+  ctx->state.narrowings = std::move(savedNarrowings);
+  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
     auto aif = afterIf.find(it->first);
     auto ael = afterElse.find(it->first);
     if (aif == afterIf.end() || ael == afterElse.end()) {
       auto killedPath = it->first;
-      it = ctx->narrowings.erase(it);
-      if (ctx->activeStmtEffect)
-        ctx->activeStmtEffect->killed.push_back(killedPath);
+      it = ctx->state.narrowings.erase(it);
+      if (ctx->state.activeStmtEffect)
+        ctx->state.activeStmtEffect->killed.push_back(killedPath);
     } else {
       if (aif->second.stale || ael->second.stale) {
         it->second.stale = true;
-        if (ctx->activeStmtEffect)
-          ctx->activeStmtEffect->callsOccurred = true;
+        if (ctx->state.activeStmtEffect)
+          ctx->state.activeStmtEffect->callsOccurred = true;
       }
       ++it;
     }
@@ -159,29 +159,29 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
 
   auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
-  auto savedNarrowings = ctx->narrowings;
-  auto *outerEffect = ctx->activeStmtEffect;
-  ctx->activeStmtEffect = nullptr;
+  auto savedNarrowings = ctx->state.narrowings;
+  auto *outerEffect = ctx->state.activeStmtEffect;
+  ctx->state.activeStmtEffect = nullptr;
 
-  ctx->blockLevel++;
+  ctx->state.blockLevel++;
   applyNarrowingFacts(cf.onTrue);
   if (isId(stmt->getCond(), "std.typing.TYPE_CHECKING")) {
     {
-      SetInScope typeOnly(&ctx->typeOnlyImports, true);
-      SetInScope returnEarly(&ctx->returnEarly, false);
+      SetInScope typeOnly(&ctx->state.typeOnlyImports, true);
+      SetInScope returnEarly(&ctx->state.returnEarly, false);
       stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
     }
   } else {
     stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
   }
-  auto afterIf = std::move(ctx->narrowings);
+  auto afterIf = std::move(ctx->state.narrowings);
 
-  ctx->narrowings = savedNarrowings;
+  ctx->state.narrowings = savedNarrowings;
   applyNarrowingFacts(cf.onFalse);
   stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
-  auto afterElse = std::move(ctx->narrowings);
-  ctx->blockLevel--;
-  ctx->activeStmtEffect = outerEffect;
+  auto afterElse = std::move(ctx->state.narrowings);
+  ctx->state.blockLevel--;
+  ctx->state.activeStmtEffect = outerEffect;
 
   const bool ifExits = stmtAlwaysExits(stmt->getIf());
   const bool elseExits = stmtAlwaysExits(stmt->getElse());
@@ -209,21 +209,21 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
   };
 
   if (ifExits && !elseExits) {
-    ctx->narrowings = std::move(afterElse);
-    recordBranchDiff(ctx->narrowings);
+    ctx->state.narrowings = std::move(afterElse);
+    recordBranchDiff(ctx->state.narrowings);
   } else if (elseExits && !ifExits) {
-    ctx->narrowings = std::move(afterIf);
-    recordBranchDiff(ctx->narrowings);
+    ctx->state.narrowings = std::move(afterIf);
+    recordBranchDiff(ctx->state.narrowings);
   } else {
     // TODO: again see can we refactor all these union/intersect/merge
     // operations across files
-    ctx->narrowings = std::move(savedNarrowings);
-    for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+    ctx->state.narrowings = std::move(savedNarrowings);
+    for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
       auto aif = afterIf.find(it->first);
       auto ael = afterElse.find(it->first);
       if (aif == afterIf.end() || ael == afterElse.end()) {
         ifEffect.killed.push_back(it->first);
-        it = ctx->narrowings.erase(it);
+        it = ctx->state.narrowings.erase(it);
       } else {
         if (aif->second.stale || ael->second.stale) {
           it->second.stale = true;
@@ -242,7 +242,7 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
       for (const auto &[p, f] : ifEffect.added)
         outerEffect->added[p] = f;
     } else {
-      ctx->stmtEffects[stmt] = ifEffect;
+      ctx->state.stmtEffects[stmt] = ifEffect;
     }
   }
 

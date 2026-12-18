@@ -373,7 +373,6 @@ set(CODON_HPPFILES
   codon/parser/cache.h
   codon/parser/capi.h
   codon/parser/common.h
-  codon/parser/ctx.h
   codon/parser/peg/peg.h
   codon/parser/peg/rules.h
   codon/parser/visitors/doc/doc.h
@@ -456,9 +455,7 @@ set(CODON_HPPFILES
   codon/cir/transform/numpy/indexing.h
   codon/cir/var.h
   codon/util/common.h
-  codon/util/compile_profile.h
-  codon/util/serialize.h
-  codon/util/tser.h)
+  codon/util/compile_profile.h)
 set(CODON_CPPFILES
   codon/compiler/compiler.cpp
   codon/compiler/debug_listener.cpp
@@ -470,7 +467,6 @@ set(CODON_CPPFILES
   codon/dsl/plugins.cpp
   codon/parser/ast/expr.cpp
   codon/parser/ast/codon_string.cpp
-  codon/parser/ast/attr.cpp
   codon/parser/ast/stmt.cpp
   codon/parser/ast/types/type.cpp
   codon/parser/ast/types/link.cpp
@@ -490,6 +486,10 @@ set(CODON_CPPFILES
   codon/parser/visitors/translate/translate.cpp
   codon/parser/visitors/translate/translate_ctx.cpp
   codon/parser/visitors/typecheck/typecheck.cpp
+  codon/parser/visitors/typecheck/overload.cpp
+  codon/parser/visitors/typecheck/coerce.cpp
+  codon/parser/visitors/typecheck/cythonize.cpp
+  codon/parser/visitors/typecheck/narrowing.cpp
   codon/parser/visitors/typecheck/infer.cpp
   codon/parser/visitors/typecheck/ctx.cpp
   codon/parser/visitors/typecheck/assign.cpp
@@ -505,6 +505,9 @@ set(CODON_CPPFILES
   codon/parser/visitors/typecheck/op.cpp
   codon/parser/visitors/typecheck/error.cpp
   codon/parser/visitors/typecheck/special.cpp
+  codon/parser/visitors/typecheck/vtable.cpp
+  codon/parser/visitors/typecheck/codegen.cpp
+  codon/parser/visitors/typecheck/static.cpp
   codon/parser/visitors/visitor.cpp
   codon/cir/attribute.cpp
   codon/cir/analyze/analysis.cpp

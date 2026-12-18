@@ -71,8 +71,6 @@ private:
   }
 };
 
-auto format_as(BindingsAttribute::CaptureType c);
-
 class ScopingVisitor : public CallbackASTVisitor<bool, bool> {
   struct Context {
     /// A pointer to the shared cache.
@@ -101,20 +99,13 @@ class ScopingVisitor : public CallbackASTVisitor<bool, bool> {
       return result;
     }
 
-    struct Item : public codon::SrcObject {
+    struct Item {
       std::vector<int> scope;
       ASTNode *binding = nullptr;
       bool ignore = false;
 
-      /// List of scopes where the identifier is accessible
-      /// without __used__ check
-      std::vector<std::vector<int>> accessChecked;
-      Item(const codon::SrcInfo &src, std::vector<int> scope,
-           ASTNode *binding = nullptr, std::vector<std::vector<int>> accessChecked = {})
-          : scope(std::move(scope)), binding(std::move(binding)), ignore(false),
-            accessChecked(std::move(accessChecked)) {
-        setSrcInfo(src);
-      }
+      Item(std::vector<int> scope, ASTNode *binding = nullptr)
+          : scope(std::move(scope)), binding(binding), ignore(false) {}
     };
     std::unordered_map<std::string, std::list<Item>> map;
 
@@ -201,7 +192,7 @@ public:
   bool transform(Stmt *stmt) override;
 
   // Can error!
-  bool visitName(const std::string &name, bool = false, ASTNode * = nullptr,
+  void visitName(const std::string &name, bool = false, ASTNode * = nullptr,
                  const SrcInfo & = SrcInfo());
   // bool transformAdding(Expr *e, ASTNode *);
   bool transformScope(Expr *);

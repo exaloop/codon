@@ -53,7 +53,7 @@ void TypecheckVisitor::visit(UnaryExpr *expr) {
         N<CallExpr>(N<DotExpr>(expr->getExpr(), "__bool__")), "__invert__")));
     // Swap onTrue/onFalse when negating stuff
     if (resultExpr && !cf.empty())
-      ctx->condFacts[resultExpr] = {std::move(cf.onFalse), std::move(cf.onTrue)};
+      ctx->state.condFacts[resultExpr] = {std::move(cf.onFalse), std::move(cf.onTrue)};
   } else {
     std::string magic;
     if (expr->getOp() == "~")
@@ -172,30 +172,30 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
   TypeContext::ConditionFacts combinedFacts;
   if (isLogical) {
     auto lf = extractConditionFacts(expr->getLhs());
-    auto saved = ctx->narrowings;
-    auto *savedEffect = ctx->activeStmtEffect;
-    ctx->activeStmtEffect = nullptr;
+    auto saved = ctx->state.narrowings;
+    auto *savedEffect = ctx->state.activeStmtEffect;
+    ctx->state.activeStmtEffect = nullptr;
     if (expr->getOp() == "&&")
       applyNarrowingFacts(lf.onTrue);
     else
       applyNarrowingFacts(lf.onFalse);
     expr->rexpr = transform(expr->getRhs(), true);
     auto rf = extractConditionFacts(expr->getRhs());
-    auto afterRhs = std::move(ctx->narrowings);
-    ctx->activeStmtEffect = savedEffect;
-    ctx->narrowings = std::move(saved);
-    for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+    auto afterRhs = std::move(ctx->state.narrowings);
+    ctx->state.activeStmtEffect = savedEffect;
+    ctx->state.narrowings = std::move(saved);
+    for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
       auto aft = afterRhs.find(it->first);
       if (aft == afterRhs.end()) {
         auto killedPath = it->first;
-        it = ctx->narrowings.erase(it);
-        if (ctx->activeStmtEffect)
-          ctx->activeStmtEffect->killed.push_back(killedPath);
+        it = ctx->state.narrowings.erase(it);
+        if (ctx->state.activeStmtEffect)
+          ctx->state.activeStmtEffect->killed.push_back(killedPath);
       } else {
         if (aft->second.stale && !it->second.stale) {
           it->second.stale = true;
-          if (ctx->activeStmtEffect)
-            ctx->activeStmtEffect->callsOccurred = true;
+          if (ctx->state.activeStmtEffect)
+            ctx->state.activeStmtEffect->callsOccurred = true;
         }
         ++it;
       }
@@ -307,7 +307,7 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
   if (staticType)
     resultExpr->setType(staticType->shared_from_this());
   if (isLogical && !combinedFacts.empty()) {
-    ctx->condFacts[resultExpr ? resultExpr : expr] = std::move(combinedFacts);
+    ctx->state.condFacts[resultExpr ? resultExpr : expr] = std::move(combinedFacts);
   }
 }
 
@@ -390,15 +390,9 @@ void TypecheckVisitor::visit(PipeExpr *expr) {
     return t;
   };
 
-  // List of output types
-  // (e.g., for `a|>b|>c` it is `[type(a), type(a|>b), type(a|>b|>c)]`).
-  // Note: the generator types are completely preserved (i.e., not extracted)
-  expr->inTypes.clear();
-
   // Process the pipeline head
   expr->front().expr = transform(expr->front().expr);
   auto inType = expr->front().expr->getType(); // input type to the next stage
-  expr->inTypes.push_back(inType->shared_from_this());
   inType = getIterableType(inType);
   auto done = expr->front().expr->isDone();
   for (size_t pi = 1; pi < expr->size(); pi++) {
@@ -462,7 +456,6 @@ void TypecheckVisitor::visit(PipeExpr *expr) {
     inType = (*expr)[pi].expr->getType();
     if (!realize(inType))
       done = false;
-    expr->inTypes.push_back(inType->shared_from_this());
 
     // Do not extract the generator in the last stage of a pipeline
     if (pi + 1 < expr->items.size())
@@ -722,7 +715,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
   }
 
   // Handle side effects
-  if (!ctx->simpleTypes) {
+  if (!ctx->state.simpleTypes) {
     std::vector<Stmt *> prepends;
     for (auto &t : *expr) {
       if (hasSideEffect(t)) {
@@ -892,10 +885,6 @@ Expr *TypecheckVisitor::evaluateStaticBinary(const BinaryExpr *expr) {
       lvalue = lvalue == rvalue;
     else if (expr->getOp() == "!=")
       lvalue = lvalue != rvalue;
-    else if (expr->getOp() == "&&")
-      lvalue = lvalue ? rvalue : lvalue;
-    else if (expr->getOp() == "||")
-      lvalue = lvalue ? lvalue : rvalue;
     else if (expr->getOp() == "+")
       lvalue = lvalue + rvalue;
     else if (expr->getOp() == "-")
@@ -919,22 +908,16 @@ Expr *TypecheckVisitor::evaluateStaticBinary(const BinaryExpr *expr) {
     else
       seqassert(false, "unknown static operator {}", expr->getOp());
     LOG_TYPECHECK("[cond::bin] {}: {}", getSrcInfo(), lvalue);
-    if (in(std::set<std::string>{"==", "!=", "<", "<=", ">", ">="}, expr->getOp())) {
-      return transform(N<BoolExpr>(lvalue));
-    } else if ((expr->getOp() == "&&" || expr->getOp() == "||") &&
-               expr->getLhs()->getType()->getBoolStatic() &&
-               expr->getLhs()->getType()->getBoolStatic()) {
+    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<", "<=", ">", ">="};
+    if (in(cmpOps, expr->getOp())) {
       return transform(N<BoolExpr>(lvalue));
     } else {
       return transform(N<IntExpr>(lvalue));
     }
   } else {
     // Cannot be evaluated yet: just set the type
-    if (in(std::set<std::string>{"==", "!=", "<", "<=", ">", ">="}, expr->getOp())) {
-      expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
-    } else if ((expr->getOp() == "&&" || expr->getOp() == "||") &&
-               expr->getLhs()->getType()->getBoolStatic() &&
-               expr->getLhs()->getType()->getBoolStatic()) {
+    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<", "<=", ">", ">="};
+    if (in(cmpOps, expr->getOp())) {
       expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
     } else {
       expr->getType()->getUnbound()->staticKind = LiteralKind::Int;
@@ -1036,7 +1019,7 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
               cf.onTrue[*path] = {
                   getStdLibType(StdlibTypes::NoneType)->shared_from_this(), false, imm};
               cf.onFalse[*path] = {other->shared_from_this(), false, imm};
-              ctx->condFacts[transformed] = std::move(cf);
+              ctx->state.condFacts[transformed] = std::move(cf);
             }
           }
         }
@@ -1080,7 +1063,7 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
           cf.onTrue[*path] = {getStdLibType(StdlibTypes::NoneType)->shared_from_this(),
                               false, imm};
           cf.onFalse[*path] = {inner->shared_from_this(), false, imm};
-          ctx->condFacts[transformed] = std::move(cf);
+          ctx->state.condFacts[transformed] = std::move(cf);
         }
       }
       return transformed;

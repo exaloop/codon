@@ -33,8 +33,8 @@ void TypecheckVisitor::visit(BreakStmt *stmt) {
                      N<BreakStmt>());
   } else {
     stmt->setDone();
-    if (!ctx->staticLoops.back().empty()) {
-      auto a = N<AssignStmt>(N<IdExpr>(ctx->staticLoops.back()), N<BoolExpr>(false));
+    if (!ctx->state.staticLoops.back().empty()) {
+      auto a = N<AssignStmt>(N<IdExpr>(ctx->state.staticLoops.back()), N<BoolExpr>(false));
       a->setUpdate();
       resultStmt = transform(N<SuiteStmt>(a, stmt));
     }
@@ -48,7 +48,7 @@ void TypecheckVisitor::visit(ContinueStmt *stmt) {
   ctx->getBase()->getLoop()->flat = false;
 
   stmt->setDone();
-  if (!ctx->staticLoops.back().empty()) {
+  if (!ctx->state.staticLoops.back().empty()) {
     resultStmt = N<BreakStmt>();
     resultStmt->setDone();
   }
@@ -71,7 +71,7 @@ void TypecheckVisitor::visit(WhileStmt *stmt) {
         transform(N<AssignStmt>(N<IdExpr>(breakVar), N<BoolExpr>(true))));
   }
 
-  ctx->staticLoops.push_back(stmt->gotoVar.empty() ? "" : stmt->gotoVar);
+  ctx->state.staticLoops.push_back(stmt->gotoVar.empty() ? "" : stmt->gotoVar);
   ctx->getBase()->loops.emplace_back(breakVar);
 
   killLoopMutations(stmt); // to avoid loop mutations messing up with narrowings
@@ -81,24 +81,24 @@ void TypecheckVisitor::visit(WhileStmt *stmt) {
   auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
 
-  auto savedNarrowings = ctx->narrowings;
-  auto *outerEffect = ctx->activeStmtEffect;
-  ctx->activeStmtEffect = nullptr;
+  auto savedNarrowings = ctx->state.narrowings;
+  auto *outerEffect = ctx->state.activeStmtEffect;
+  ctx->state.activeStmtEffect = nullptr;
   applyNarrowingFacts(cf.onTrue);
 
-  ctx->blockLevel++;
+  ctx->state.blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->blockLevel--;
-  ctx->staticLoops.pop_back();
+  ctx->state.blockLevel--;
+  ctx->state.staticLoops.pop_back();
 
-  auto afterLoop = std::move(ctx->narrowings);
-  ctx->activeStmtEffect = outerEffect;
-  ctx->narrowings = std::move(savedNarrowings);
-  for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+  auto afterLoop = std::move(ctx->state.narrowings);
+  ctx->state.activeStmtEffect = outerEffect;
+  ctx->state.narrowings = std::move(savedNarrowings);
+  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
     auto aft = afterLoop.find(it->first);
     if (aft == afterLoop.end()) {
       auto p = it->first;
-      it = ctx->narrowings.erase(it);
+      it = ctx->state.narrowings.erase(it);
       if (outerEffect)
         outerEffect->killed.push_back(p);
     } else {
@@ -225,24 +225,24 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
     unify(stmt->getVar()->getType(), extractClassGeneric(iterType));
 
   killLoopMutations(stmt);
-  auto savedNarrowings = ctx->narrowings;
-  auto *outerEffect = ctx->activeStmtEffect;
-  ctx->activeStmtEffect = nullptr;
+  auto savedNarrowings = ctx->state.narrowings;
+  auto *outerEffect = ctx->state.activeStmtEffect;
+  ctx->state.activeStmtEffect = nullptr;
 
-  ctx->staticLoops.emplace_back();
-  ctx->blockLevel++;
+  ctx->state.staticLoops.emplace_back();
+  ctx->state.blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->blockLevel--;
-  ctx->staticLoops.pop_back();
+  ctx->state.blockLevel--;
+  ctx->state.staticLoops.pop_back();
 
-  auto afterLoop = std::move(ctx->narrowings);
-  ctx->activeStmtEffect = outerEffect;
-  ctx->narrowings = std::move(savedNarrowings);
-  for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
+  auto afterLoop = std::move(ctx->state.narrowings);
+  ctx->state.activeStmtEffect = outerEffect;
+  ctx->state.narrowings = std::move(savedNarrowings);
+  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
     auto aft = afterLoop.find(it->first);
     if (aft == afterLoop.end()) {
       auto p = it->first;
-      it = ctx->narrowings.erase(it);
+      it = ctx->state.narrowings.erase(it);
       if (outerEffect)
         outerEffect->killed.push_back(p);
     } else {
@@ -326,7 +326,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
   auto loopVar = getTemporaryVar("loop");
   auto suite = clean_clone(stmt->getSuite());
   auto [ok, delay, preamble, items] = transformStaticLoopCall(
-      stmt->getVar(), &suite, stmt->getIter(), [&](Stmt *assigns) {
+      stmt->getVar(), stmt->getIter(), [&](Stmt *assigns) {
         Stmt *ret = nullptr;
         if (!stmt->flat) {
           auto brk = N<BreakStmt>();
@@ -353,7 +353,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
     block->addStmt(cast<Stmt>(i));
   Stmt *loop = nullptr;
   if (!stmt->flat) {
-    ctx->blockLevel++;
+    ctx->state.blockLevel++;
     if (stmt->getElse()) {
       auto end = N<BreakStmt>();
       end->setDone();
@@ -368,7 +368,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
     if (stmt->getElse())
       result->addStmt(N<IfStmt>(N<IdExpr>(loopVar), clean_clone(stmt->getElse())));
     loop = transform(result);
-    ctx->blockLevel--;
+    ctx->state.blockLevel--;
   } else {
     if (stmt->getElse())
       block->addStmt(clean_clone(stmt->getElse()));
@@ -378,8 +378,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
 }
 
 std::tuple<bool, bool, Stmt *, std::vector<ASTNode *>>
-TypecheckVisitor::transformStaticLoopCall(Expr *varExpr, SuiteStmt **varSuite,
-                                          Expr *iter,
+TypecheckVisitor::transformStaticLoopCall(Expr *varExpr, Expr *iter,
                                           const std::function<ASTNode *(Stmt *)> &wrap,
                                           bool allowNonHeterogenous) {
   if (!iter->getClassType())

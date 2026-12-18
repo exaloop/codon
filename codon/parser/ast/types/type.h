@@ -97,8 +97,6 @@ public:
   virtual bool canRealize() const = 0;
   /// True if a type is completely instantiated (has no unbounds or generics).
   virtual bool isInstantiated() const = 0;
-  /// Debug print facility.
-  std::string toString() const;
   /// Pretty-print facility.
   std::string prettyString() const;
   /// Pretty-print facility. mode is [0: pretty, 1: llvm, 2: debug]
