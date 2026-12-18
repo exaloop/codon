@@ -548,8 +548,10 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
       u->staticKind = LiteralKind::String;
       if (auto m =
               findBestMethod(lhsClass, "__setattr__", {lhsClass, u.get(), v.get()})) {
-        if (m->funcGenerics.size() >= 1 &&
-            extractFuncGeneric(m)->getStaticKind() == LiteralKind::String) {
+        if (std::ranges::any_of(m->funcGenerics, [&](const auto &generic) {
+              return getUnmangledName(generic.name) != "Self" &&
+                     generic.getType()->getStaticKind() == LiteralKind::String;
+            })) {
           resultStmt = transform(N<ExprStmt>(
               N<CallExpr>(N<DotExpr>(stmt->getLhs(), "__setattr__"),
                           N<StringExpr>(stmt->getMember()), stmt->getRhs())));

@@ -374,7 +374,7 @@ void TranslateVisitor::visit(CallExpr *expr) {
     seqassert(!cast<EllipsisExpr>(a.value), "ellipsis not elided");
     if (i + 1 == expr->size() && isVariadic) {
       auto call = cast<CallExpr>(a.value);
-      seqassert(call, "expected *args tuple: '{}'", call->toString(0));
+      seqassert(call, "expected *args tuple: '{}'", a.value->toString(0));
       for (auto &arg : *call)
         items.emplace_back(transform(arg.value));
     } else {
@@ -392,13 +392,13 @@ void TranslateVisitor::visit(CallExpr *expr) {
 }
 
 void TranslateVisitor::visit(DotExpr *expr) {
-  if (expr->getMember() == "__atomic__" || expr->getMember() == "__elemsize__" ||
-      expr->getMember() == "__contents_atomic__") {
-    auto ei = cast<IdExpr>(expr->getExpr());
-    seqassert(ei, "expected IdExpr, got {}", *(expr->getExpr()));
-    auto t = TypecheckVisitor(ctx->cache->typeCtx).extractType(ei->getType());
-    auto type = ctx->find(t->realizedName())->getType();
-    seqassert(type, "{} is not a type", ei->getValue());
+  if (expr->getExpr()->getType()->is(StdlibTypes::Type) &&
+      (expr->getMember() == "__atomic__" || expr->getMember() == "__elemsize__" ||
+       expr->getMember() == "__contents_atomic__")) {
+    auto t =
+        TypecheckVisitor(ctx->cache->typeCtx).extractType(expr->getExpr()->getType());
+    auto type = getType(t);
+    seqassert(type, "{} is not a type", *(expr->getExpr()));
     auto kind = expr->getMember() == "__atomic__"
                     ? ir::InternalFunc::Intrinsic::IS_ATOMIC
                     : (expr->getMember() == "__contents_atomic__"
@@ -437,7 +437,13 @@ void TranslateVisitor::visit(PipeExpr *expr) {
   // Pipeline without generators (just function call sugar)
   auto simplePipeline = !firstIsGen;
   for (auto i = 1; i < expr->size(); i++) {
-    auto call = cast<CallExpr>((*expr)[i].expr);
+    Expr *stageExpr = (*expr)[i].expr;
+    while (auto *se = cast<StmtExpr>(stageExpr)) {
+      for (auto *s : *se)
+        transform(s);
+      stageExpr = se->getExpr();
+    }
+    auto call = cast<CallExpr>(stageExpr);
     seqassert(call, "{} is not a call", *((*expr)[i].expr));
 
     auto fn = transform(call->getExpr());
@@ -467,6 +473,9 @@ void TranslateVisitor::visit(PipeExpr *expr) {
         stages[i].setParallel();
     // This is a statement in IR.
     ctx->getSeries()->push_back(make<ir::PipelineFlow>(expr, stages));
+    if (auto val = ctx->find(getMangledMethod("", StdlibTypes::NoneType, "__new__")))
+      result = make<ir::CallInstr>(expr, make<ir::VarValue>(expr, val->getFunc()),
+                                   std::vector<ir::Value *>{});
   }
 }
 
@@ -564,6 +573,8 @@ void TranslateVisitor::visit(AssignStmt *stmt) {
     return; // type aliases/fn aliases etc
   }
 
+  const bool isTLS = stmt->isThreadLocal();
+  const bool isExtern = stmt->getLhs()->hasAttribute(Attr::ExprExternVar);
   if (isGlobal) {
     seqassert(ctx->find(var) && ctx->find(var)->getVar(), "cannot find global '{}'",
               var);
@@ -573,17 +584,18 @@ void TranslateVisitor::visit(AssignStmt *stmt) {
   } else {
     v = make<ir::Var>(
         stmt, getType((stmt->getRhs() ? stmt->getRhs() : stmt->getLhs())->getType()),
-        false, false, false, var);
-    ctx->getBase()->push_back(v);
+        isTLS || isExtern, isExtern, isTLS, isExtern ? ctx->cache->rev(var) : var);
+    if (!isTLS && !isExtern)
+      ctx->getBase()->push_back(v);
     ctx->add(TranslateItem::Var, var, v);
   }
   // Check if it is thread-local
-  if (stmt->isThreadLocal()) {
+  if (isTLS) {
     v->setThreadLocal();
     v->setGlobal();
   }
   // Check if it is a C variable
-  if (stmt->getLhs()->hasAttribute(Attr::ExprExternVar)) {
+  if (isExtern) {
     v->setExternal();
     v->setName(ctx->cache->rev(var));
     v->setGlobal();
@@ -645,10 +657,10 @@ void TranslateVisitor::visit(ForStmt *stmt) {
   if (!ctx->find(varName) || !stmt->getVar()->hasAttribute(Attr::ExprDominated)) {
     var = make<ir::Var>(stmt, getType(stmt->getVar()->getType()), false, false, false,
                         varName);
+    ctx->getBase()->push_back(var);
   } else {
     var = ctx->find(varName)->getVar();
   }
-  ctx->getBase()->push_back(var);
   auto bodySeries = make<ir::SeriesFlow>(stmt, "body");
 
   auto loop = make<ir::ForFlow>(stmt, transform(stmt->getIter()), bodySeries, var);
@@ -712,11 +724,11 @@ void TranslateVisitor::visit(TryStmt *stmt) {
     if (!c->getVar().empty()) {
       if (!ctx->find(c->getVar()) || !c->hasAttribute(Attr::ExprDominated)) {
         catchVar = make<ir::Var>(stmt, excType, false, false, false, c->getVar());
+        ctx->getBase()->push_back(catchVar);
       } else {
         catchVar = ctx->find(c->getVar())->getVar();
       }
       ctx->add(TranslateItem::Var, c->getVar(), catchVar);
-      ctx->getBase()->push_back(catchVar);
     }
     ctx->addSeries(catchBody);
     transform(c->getSuite());

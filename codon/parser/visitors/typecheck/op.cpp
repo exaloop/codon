@@ -173,6 +173,8 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
   if (isLogical) {
     auto lf = extractConditionFacts(expr->getLhs());
     auto saved = ctx->narrowings;
+    auto *savedEffect = ctx->activeStmtEffect;
+    ctx->activeStmtEffect = nullptr;
     if (expr->getOp() == "&&")
       applyNarrowingFacts(lf.onTrue);
     else
@@ -180,14 +182,21 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
     expr->rexpr = transform(expr->getRhs(), true);
     auto rf = extractConditionFacts(expr->getRhs());
     auto afterRhs = std::move(ctx->narrowings);
+    ctx->activeStmtEffect = savedEffect;
     ctx->narrowings = std::move(saved);
     for (auto it = ctx->narrowings.begin(); it != ctx->narrowings.end();) {
       auto aft = afterRhs.find(it->first);
       if (aft == afterRhs.end()) {
+        auto killedPath = it->first;
         it = ctx->narrowings.erase(it);
+        if (ctx->activeStmtEffect)
+          ctx->activeStmtEffect->killed.push_back(killedPath);
       } else {
-        if (aft->second.stale)
+        if (aft->second.stale && !it->second.stale) {
           it->second.stale = true;
+          if (ctx->activeStmtEffect)
+            ctx->activeStmtEffect->callsOccurred = true;
+        }
         ++it;
       }
     }
@@ -753,10 +762,10 @@ Expr *TypecheckVisitor::evaluateStaticUnary(const UnaryExpr *expr) {
       if (expr->getExpr()->getType()->canRealize()) {
         bool value = getStrLiteral(expr->getExpr()->getType()).empty();
         LOG_TYPECHECK("[cond::un] {}: {}", getSrcInfo(), value);
-        return transform(N<IntExpr>(value));
+        return transform(N<BoolExpr>(value));
       } else {
         // Cannot be evaluated yet: just set the type
-        expr->getType()->getUnbound()->staticKind = LiteralKind::Int;
+        expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
       }
     }
     return nullptr;

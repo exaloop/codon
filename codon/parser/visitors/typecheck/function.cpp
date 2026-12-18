@@ -999,12 +999,13 @@ std::tuple<bool, std::string, std::string> TypecheckVisitor::getDecorator(Expr *
             f = getFunction(o->front());
         }
       }
-      // Special case: Id to Call
-      if (f->ast->hasAttribute(Attr::Attribute) && cast<IdExpr>(dt))
-        dt = transform(N<CallExpr>(dt));
-      if (f)
+      if (f) {
+        // Special case: Id to Call
+        if (f->ast->hasAttribute(Attr::Attribute) && cast<IdExpr>(dt))
+          dt = transform(N<CallExpr>(dt));
         return {f->ast->hasAttribute(Attr::Attribute), fn,
                 dt->isDone() ? id->getValue() : ""};
+      }
     }
   }
   return {false, "", ""};

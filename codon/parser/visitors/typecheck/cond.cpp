@@ -234,7 +234,6 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
     }
   }
   if (!ifEffect.empty()) {
-    ctx->stmtEffects[stmt] = ifEffect;
     if (outerEffect) {
       for (const auto &p : ifEffect.killed)
         outerEffect->killed.push_back(p);
@@ -242,6 +241,8 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
         outerEffect->callsOccurred = true;
       for (const auto &[p, f] : ifEffect.added)
         outerEffect->added[p] = f;
+    } else {
+      ctx->stmtEffects[stmt] = ifEffect;
     }
   }
 

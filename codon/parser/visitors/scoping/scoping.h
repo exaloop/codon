@@ -213,6 +213,7 @@ public:
   void visit(DotExpr *) override;
   void visit(IndexExpr *) override;
   void visit(CallExpr *) override;
+  void visit(PipeExpr *) override;
   void visit(GeneratorExpr *) override;
   void visit(IfExpr *) override;
   void visit(BinaryExpr *) override;
@@ -224,6 +225,7 @@ public:
   void visit(AssignMemberStmt *) override;
   void visit(DelStmt *) override;
   void visit(YieldStmt *) override;
+  void visit(YieldFromStmt *) override;
   void visit(WhileStmt *) override;
   void visit(ForStmt *) override;
   void visit(IfStmt *) override;

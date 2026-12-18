@@ -89,10 +89,10 @@ private:
 
 public:
   explicit ErrorMessage(std::string msg, SrcInfo loc = SrcInfo(), int errorCode = -1)
-      : msg(std::move(msg)), loc(std::move(loc)), errorCode(-1) {}
+      : msg(std::move(msg)), loc(std::move(loc)), errorCode(errorCode) {}
   explicit ErrorMessage(std::string msg, const std::string &file = "", int line = 0,
                         int col = 0, int len = 0, int errorCode = -1)
-      : msg(std::move(msg)), loc(file, line, col, len), errorCode(-1) {}
+      : msg(std::move(msg)), loc(file, line, col, len), errorCode(errorCode) {}
 
   std::string getMessage() const { return msg; }
   std::string getFile() const { return loc.file; }

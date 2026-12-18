@@ -100,15 +100,15 @@ Expr *TypecheckVisitor::transformInt(IntExpr *expr) {
 
   /// Handle fixed-width integers: suffixValue is a pointer to NN if the suffix
   /// is `uNNN` or `iNNN`.
-  std::unique_ptr<int16_t> suffixValue = nullptr;
+  std::optional<int> suffixValue;
   if (suffix.size() > 1 && (suffix[0] == 'u' || suffix[0] == 'i') &&
       isdigit(suffix.substr(1))) {
     try {
-      suffixValue = std::make_unique<int16_t>(std::stoi(suffix.substr(1)));
+      int parsed = std::stoi(suffix.substr(1));
+      if (parsed > 0 && parsed <= MAX_INT_WIDTH)
+        suffixValue = parsed;
     } catch (...) {
     }
-    if (suffixValue && *suffixValue > MAX_INT_WIDTH)
-      suffixValue = nullptr;
   }
 
   if (suffix.empty()) {

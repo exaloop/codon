@@ -806,9 +806,12 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
         LOG_REALIZE("       - mro: {:c}", *m);
     }
   } catch (const exc::ParserException &) {
-    if (!stmt->hasAttribute(Attr::Tuple))
-      ctx->remove(name);
-    ctx->cache->classes.erase(name);
+    if (!stmt->hasAttribute(Attr::Extend)) {
+      if (!stmt->hasAttribute(Attr::Tuple))
+        ctx->remove(name);
+      ctx->cache->classes.erase(canonicalName);
+      ctx->cache->incompleteClasses.erase(canonicalName);
+    }
     throw;
   }
   for (auto &i : addLater)

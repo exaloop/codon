@@ -1052,8 +1052,7 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
         }
         unify(typ, gen.getType());
       } else {
-        if (isUnbound(gen.getType()) && !(*calleeFn->ast)[si].getDefault() &&
-            !partial && in(niGenerics, gen.name)) {
+        if (isUnbound(gen.getType()) && !partial && in(niGenerics, gen.name)) {
           E(Error::CUSTOM, getSrcInfo(), "generic '{}' not provided",
             getUnmangledName(gen.name));
         }
@@ -1138,7 +1137,7 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
             replacements.push_back(args[si].getExpr()->getType()->shared_from_this());
             // else this is empty and is a partial call; leave it for later
           } else if (partial.isPartial && !partial.known.empty() &&
-                     partial.known[si] == ClassType::PartialFlag::Default) {
+                     partial.known[i] == ClassType::PartialFlag::Default) {
             // Defaults should not be unified (yet)!
             replacements.push_back(
                 extractFuncArgType(calleeFn, si)->shared_from_this());
