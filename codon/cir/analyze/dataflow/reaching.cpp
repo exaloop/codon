@@ -3,6 +3,7 @@
 #include "reaching.h"
 
 #include <algorithm>
+#include <bit>
 #include <deque>
 #include <limits>
 #include <tuple>
@@ -86,8 +87,23 @@ struct BitSet {
   // uint64_t(1) so the mask is correct on every data model (no-op on LP64).
   void set(unsigned bit) { words.data()[bit / B] |= (uint64_t(1) << (bit % B)); }
 
-  bool get(unsigned bit) const {
-    return (words.data()[bit / B] & (uint64_t(1) << (bit % B))) != 0;
+  template <typename F>
+  static void forEachSetBit(const std::vector<uint64_t> &row, unsigned begin,
+                            unsigned end, F visit) {
+    if (begin == end)
+      return;
+    auto mask = ~uint64_t(0) << (begin % B);
+    for (unsigned i = begin / B; i <= (end - 1) / B; ++i) {
+      auto word = row[i] & mask;
+      mask = ~uint64_t(0);
+      while (word) {
+        unsigned bit = i * B + std::countr_zero(word);
+        if (bit >= end)
+          return;
+        visit(bit);
+        word &= word - 1;
+      }
+    }
   }
 
   bool equals(const BitSet &other, unsigned size) {
@@ -154,22 +170,40 @@ template <typename T> struct BlockBitSets {
 } // namespace
 
 void RDInspector::analyze() {
-  std::vector<const Value *> ordering;
+  invalid.clear();
+  sets.clear();
+  ranges.clear();
+  definitions.clear();
   std::unordered_map<id_t, unsigned> lookup;
   std::unordered_map<id_t, std::vector<const Value *>> varToAssignments;
 
+  unsigned n = 0;
   for (auto *blk : *cfg) {
     for (auto *val : *blk) {
       auto k = getKilled(val);
       if (k != -1) {
-        lookup.emplace(val->getId(), ordering.size());
-        ordering.push_back(val);
         varToAssignments[k].push_back(val);
+        ++n;
       }
     }
   }
 
-  unsigned n = ordering.size();
+  definitions.reserve(n);
+  {
+    std::unordered_map<ReachingDef, unsigned> identities;
+    for (const auto &[variable, assignments] : varToAssignments) {
+      unsigned begin = definitions.size();
+      for (auto *assign : assignments) {
+        unsigned bit = definitions.size();
+        lookup.emplace(assign->getId(), bit);
+        auto def = getGenerated(assign).second;
+        // A consuming pass may replace an RHS. Freeze equivalence at solve time.
+        auto identity = identities.emplace(def, bit).first->second;
+        definitions.push_back({identity, def});
+      }
+      ranges.emplace(variable, Range{begin, unsigned(definitions.size())});
+    }
+  }
   std::unordered_map<id_t, BlockBitSets<CFBlock>> bitsets;
 
   // construct initial gen and kill sets
@@ -236,16 +270,23 @@ void RDInspector::analyze() {
     }
   }
 
-  // reconstruct final sets in more convenient format
-  for (auto &elem : bitsets) {
-    auto &data = elem.second;
-    auto &entry = sets[data.blk->getId()];
-
-    for (unsigned i = 0; i < n; i++) {
-      if (data.in.get(i)) {
-        auto g = getGenerated(ordering[i]);
-        entry.in[g.first].insert(g.second);
-      }
+  // Retain whichever payload is smaller: sorted bit indices or the solved bitmap.
+  for (auto &[id, data] : bitsets) {
+    auto &words = data.in.words;
+    auto &row = sets[id].in;
+    size_t count = 0;
+    const auto sparseLimit = words.size() * (sizeof(uint64_t) / sizeof(unsigned));
+    for (auto word : words) {
+      count += std::popcount(word);
+      if (count >= sparseLimit)
+        break;
+    }
+    if (count < sparseLimit) {
+      auto &indices = std::get<SparseRow>(row);
+      indices.reserve(count);
+      BitSet::forEachSetBit(words, 0, n, [&](unsigned bit) { indices.push_back(bit); });
+    } else {
+      row = std::move(words);
     }
   }
 }
@@ -288,10 +329,29 @@ std::vector<ReachingDef> RDInspector::getReachingDefinitions(const Var *var,
   if (blk == cfg->getEntryBlock())
     return {};
 
-  auto incoming = entry.in.find(var->getId());
-  if (incoming == entry.in.end())
+  auto range = ranges.find(var->getId());
+  if (range == ranges.end())
     return {};
-  return std::vector<ReachingDef>(incoming->second.begin(), incoming->second.end());
+  std::vector<ReachingDef> incoming;
+  std::unordered_set<unsigned> seen;
+  unsigned first = 0;
+  auto add = [&](unsigned bit) {
+    const auto &[identity, def] = definitions[bit];
+    if (incoming.empty())
+      first = identity;
+    else if (identity == first || !seen.insert(identity).second)
+      return;
+    incoming.push_back(def);
+  };
+  const auto [begin, end] = range->second;
+  if (auto *indices = std::get_if<SparseRow>(&entry.in)) {
+    for (auto i = std::lower_bound(indices->begin(), indices->end(), begin);
+         i != indices->end() && *i < end; ++i)
+      add(*i);
+  } else {
+    BitSet::forEachSetBit(std::get<DenseRow>(entry.in), begin, end, add);
+  }
+  return incoming;
 }
 
 const std::string RDAnalysis::KEY = "core-analyses-rd";
