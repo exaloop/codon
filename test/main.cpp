@@ -646,6 +646,7 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(
       testing::Values(
         "core/helloworld.codon",
+        "core/typing.codon",
         "core/arithmetic.codon",
         "core/numerics.codon",
         "core/parser.codon",
