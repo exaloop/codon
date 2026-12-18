@@ -416,7 +416,7 @@ StringExpr::StringExpr(std::string value, std::string prefix)
 StringExpr::StringExpr(const StringExpr &expr, bool clean)
     : AcceptorExtend(expr, clean), strings(expr.strings) {
   for (auto &s : strings)
-    s.expr = ast::clone(s.expr);
+    s.expr = ast::clone(s.expr, clean);
 }
 std::string StringExpr::toString(int) const {
   std::vector<std::string> s;

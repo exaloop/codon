@@ -575,6 +575,7 @@ public:
   void killNarrowingField(const std::string &field);
   void downgradeNarrowingsOnCall();
   void applyStmtEffect(const TypeContext::StmtNarrowingEffect &eff);
+  static Expr *peelNarrowingRead(Expr *e);
   static bool isNarrowingExtractor(const std::string &fnName, bool includeRTTI = true);
   static bool isNarrowingCheck(const std::string &fnName, bool includeRTTI = true);
   static bool isPureNarrowingCall(const types::FuncType *fn);

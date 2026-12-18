@@ -250,7 +250,7 @@ WhileStmt::WhileStmt(Expr *cond, Stmt *suite, Stmt *elseSuite)
 WhileStmt::WhileStmt(const WhileStmt &stmt, bool clean)
     : AcceptorExtend(stmt, clean), cond(ast::clone(stmt.cond, clean)),
       suite(ast::clone(stmt.suite, clean)),
-      elseSuite(ast::clone(stmt.elseSuite, clean)) {}
+      elseSuite(ast::clone(stmt.elseSuite, clean)), gotoVar(stmt.gotoVar) {}
 std::string WhileStmt::toString(int indent) const {
   if (indent == -1)
     return wrapStmt(fmt::format("(while {})", cond->toString(indent)));
@@ -476,7 +476,7 @@ std::string ImportStmt::toPythonString(bool a, int indent, int level) const {
 ExceptStmt::ExceptStmt(const std::string &var, Expr *exc, Stmt *suite)
     : var(var), exc(exc), suite(SuiteStmt::wrap(suite)) {}
 ExceptStmt::ExceptStmt(const ExceptStmt &stmt, bool clean)
-    : AcceptorExtend(stmt), var(stmt.var), exc(ast::clone(stmt.exc, clean)),
+    : AcceptorExtend(stmt, clean), var(stmt.var), exc(ast::clone(stmt.exc, clean)),
       suite(ast::clone(stmt.suite, clean)) {}
 std::string ExceptStmt::toString(int indent) const {
   std::string pad = indent > 0 ? ("\n" + std::string(indent + INDENT_SIZE, ' ')) : " ";

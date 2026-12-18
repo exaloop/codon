@@ -107,7 +107,9 @@ template <> bool match(const char *s, match_contains_t m);
 
 template <int i, typename T, typename TM> bool match_help(T &t, const TM &m) {
   if constexpr (i == std::tuple_size_v<decltype(m.args)>) {
-    return i == std::tuple_size_v<decltype(t.match_members())>;
+    static_assert(i == std::tuple_size_v<decltype(t.match_members())>,
+                  "match pattern arity does not match match_members()");
+    return true;
   } else if constexpr (i < std::tuple_size_v<decltype(m.args)>) {
     if constexpr (std::is_same_v<std::remove_reference_t<decltype(std::get<i>(m.args))>,
                                  match_zero_or_more_t>) {

@@ -34,8 +34,6 @@ using namespace types;
 Type *TypecheckVisitor::unify(Type *a, Type *b) const {
   seqassert(a, "lhs is nullptr");
   if (!((*a) << b)) {
-    types::Type::Unification undo;
-    a->unify(b, &undo);
     E(Error::TYPE_UNIFY, getSrcInfo(), a->prettyString(), b->prettyString());
     return nullptr;
   }
@@ -199,10 +197,14 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
                 if (u->defaultType->getClass()) { // type[...]
                   if (u->unify(extractClassType(u->defaultType.get()), &undo) >= 0) {
                     anotherRound = true;
+                  } else {
+                    undo.undo();
                   }
                 } else { // generic
                   if (u->unify(u->defaultType.get(), &undo) >= 0) {
                     anotherRound = true;
+                  } else {
+                    undo.undo();
                   }
                 }
               }
@@ -793,9 +795,13 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   if (!in(cls->realizations, realizedName)) {
     if (t->getFunc()) {
       auto fnCls = std::make_shared<ClassType>(t->getClass());
-      t = realizeType(fnCls.get())->getClass();
+      auto *rt = realizeType(fnCls.get());
+      seqassert(rt, "cannot realize {}", fnCls->debugString(1));
+      t = rt->getClass();
     } else {
-      t = realize(t->getClass())->getClass();
+      auto *rt = realize(t->getClass());
+      seqassert(rt, "cannot realize {}", t->debugString(1));
+      t = rt->getClass();
     }
     realizedName = t->ClassType::realizedName();
     cls = ctx->cache->getClass(t);
@@ -959,7 +965,9 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
     realization->ir = handle;
   }
   for (const auto &base : realization->bases) {
-    auto baseType = realize(base.get())->getClass();
+    auto *rb = realize(base.get());
+    seqassert(rb, "cannot realize base {}", base->debugString(1));
+    auto baseType = rb->getClass();
     info->mro.push_back(makeIRType(baseType));
   }
   for (auto *base : info->mro) {
@@ -1117,8 +1125,12 @@ ir::Func *TypecheckVisitor::realizeIRFunc(types::FuncType *fn,
   // TODO: used by cytonization. Probably needs refactoring.
   auto fnType = instantiateType(fn);
   types::Type::Unification u;
-  for (size_t i = 0; i < generics.size(); i++)
-    fnType->getFunc()->funcGenerics[i].type->unify(generics[i].get(), &u);
+  for (size_t i = 0; i < generics.size(); i++) {
+    if (fnType->getFunc()->funcGenerics[i].type->unify(generics[i].get(), &u) < 0) {
+      u.undo();
+      return nullptr;
+    }
+  }
   if (!realize(fnType.get()))
     return nullptr;
 

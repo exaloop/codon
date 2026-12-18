@@ -109,7 +109,11 @@ public:
   void visit(BoolExpr *expr) override {}
   void visit(IntExpr *expr) override {}
   void visit(FloatExpr *expr) override {}
-  void visit(StringExpr *expr) override {}
+  void visit(StringExpr *expr) override {
+    for (auto &s : expr->strings)
+      if (s.expr)
+        transform(s.expr);
+  }
   void visit(IdExpr *expr) override {}
   void visit(StarExpr *expr) override { transform(expr->expr); }
   void visit(KeywordStarExpr *expr) override { transform(expr->expr); }
@@ -313,6 +317,11 @@ public:
  */
 struct ReplacingCallbackASTVisitor : public CallbackASTVisitor<Expr *, Stmt *> {
 public:
+  void visit(StringExpr *expr) override {
+    for (auto &s : expr->strings)
+      if (s.expr)
+        s.expr = transform(s.expr);
+  }
   void visit(StarExpr *expr) override { expr->expr = transform(expr->expr); }
   void visit(KeywordStarExpr *expr) override { expr->expr = transform(expr->expr); }
   void visit(TupleExpr *expr) override {

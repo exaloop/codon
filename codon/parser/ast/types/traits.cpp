@@ -78,6 +78,8 @@ TypePtr CallableTrait::instantiate(int atLevel, int *unboundCount,
 }
 
 std::string CallableTrait::debugString(char mode) const {
+  if (args.size() < 2)
+    return "CallableTrait[]";
   auto s = args[0]->debugString(mode);
   return fmt::format("CallableTrait[{},{}]", startswith(s, "Tuple") ? s.substr(5) : s,
                      args[1]->debugString(mode));

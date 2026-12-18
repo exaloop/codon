@@ -903,7 +903,7 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
     auto w = N<InstantiateExpr>(N<IdExpr>(StdlibTypes::Union), args);
     for (auto &[_, e] : candidates)
       e = N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_new")),
-                      std::vector<Expr *>{e, w});
+                      std::vector<Expr *>{e, clone(w)});
   }
   for (auto &[condition, expr] : candidates)
     suite->addStmt(N<IfStmt>(condition, N<ReturnStmt>(expr)));
@@ -1000,6 +1000,8 @@ Expr *TypecheckVisitor::transformNamedTuple(CallExpr *expr) {
   // Construct the class statement
   std::vector<Param> generics, params;
   auto orig = cast<TupleExpr>(expr->front().getExpr()->getOrigExpr());
+  if (!orig)
+    E(Error::CALL_NAMEDTUPLE, expr);
   size_t ti = 1;
   for (auto *i : *orig) {
     if (auto s = cast<StringExpr>(i)) {
@@ -1805,7 +1807,7 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
   auto [newExpr, found] = getAttr(expr->begin()->getExpr(), attr);
 
   auto typ = extractClassType((*expr)[0].getExpr());
-  typ = typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
+  typ = typ && typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
   if (!found) {
     if (!typ)
       return nullptr;
@@ -1834,7 +1836,7 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
 Expr *TypecheckVisitor::transformSetAttr(CallExpr *expr) {
   auto attr = getStrLiteral(extractFuncGeneric(expr->expr->getType()));
   auto typ = extractClassType((*expr)[0].getExpr());
-  typ = typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
+  typ = typ && typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
   if (!typ)
     return nullptr;
   if (getClass(typ)->hasRTTI()) {
@@ -1967,7 +1969,8 @@ Expr *TypecheckVisitor::transformStaticPrintFn(CallExpr *expr) const {
     fmt::print(stderr, "[print] {}: {} ({}){}\n", getSrcInfo(),
                a.getExpr()->getType() ? a.getExpr()->getType()->debugString(2) : "-",
                a.getExpr()->getType() ? a.getExpr()->getType()->realizedName() : "-",
-               a.getExpr()->getType()->getStatic() ? " [static]" : "");
+               a.getExpr()->getType() && a.getExpr()->getType()->getStatic() ? " [static]"
+                                                                             : "");
   }
   return nullptr;
 }
@@ -2222,6 +2225,8 @@ Expr *TypecheckVisitor::transformStaticTupleType(const CallExpr *expr) {
   if (n < 0 || n >= f.size())
     E(Error::CUSTOM, getSrcInfo(), "invalid index");
   auto rt = realize(instantiateClassField(f[n], t));
+  if (!rt)
+    return nullptr;
   return transform(N<IdExpr>(rt->realizedName()));
 }
 
@@ -2622,7 +2627,7 @@ TypecheckVisitor::populateStaticVarTypesLoop(Expr *iter,
                                       N<IdExpr>(StdlibTypes::LiteralInt)));
       }
       stmts.push_back(
-          N<AssignStmt>(N<IdExpr>(vars[1]),
+          N<AssignStmt>(N<IdExpr>(vars[withIdx]),
                         N<IdExpr>(utyp->getRealizationTypes()[i]->realizedName())));
       auto b = N<SuiteStmt>(stmts);
       block.push_back(b);
