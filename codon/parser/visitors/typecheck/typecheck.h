@@ -439,7 +439,8 @@ public:
   Expr *transformSuper();
   Expr *transformPtr(CallExpr *);
   Expr *transformArray(CallExpr *);
-  Expr *transformIsInstance(CallExpr *);
+  Expr *transformIsInstance(CallExpr *, bool allowDynamic = true);
+  Expr *transformIsSubclass(CallExpr *);
   Expr *transformStaticLen(CallExpr *);
   Expr *transformHasAttr(CallExpr *, bool = false);
   Expr *transformGetAttr(CallExpr *);
@@ -564,6 +565,21 @@ public:
   ir::PyFunction cythonizeFunction(const std::string &name);
   ir::Func *realizeIRFunc(types::FuncType *fn,
                           const std::vector<types::TypePtr> &generics = {});
+
+  std::optional<TypeContext::NarrowingPath>
+  extractNarrowingPath(Expr *e, bool *immutableOut = nullptr) const;
+  TypeContext::ConditionFacts extractConditionFacts(Expr *e);
+  Expr *applyNarrowingRead(Expr *e, const TypeContext::NarrowingPath &path);
+  void applyNarrowingFacts(const TypeContext::NarrowingMap &facts);
+  void killNarrowingPath(const TypeContext::NarrowingPath &path);
+  void killNarrowingField(const std::string &field);
+  void downgradeNarrowingsOnCall();
+  void applyStmtEffect(const TypeContext::StmtNarrowingEffect &eff);
+  static bool isNarrowingExtractor(const std::string &fnName, bool includeRTTI = true);
+  static bool isNarrowingCheck(const std::string &fnName, bool includeRTTI = true);
+  static bool isPureNarrowingCall(const types::FuncType *fn);
+  static bool stmtAlwaysExits(const Stmt *s);
+  void killLoopMutations(const Stmt *loop);
   // types::Type *getType(const std::string &);
 
 public:

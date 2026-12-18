@@ -2293,8 +2293,12 @@ TEST(RTTICodegenTest, CompactMethodTablesPreserveCollisions) {
         std::string code;
         for (int index = 0; index < 32; ++index) {
           auto suffix = std::to_string(index);
-          code += "class TableBase" + suffix +
+          code += "class TableRoot" + suffix +
                   ":\n"
+                  "    def result(self): return 0\n"
+                  "class TableBase" +
+                  suffix + "(TableRoot" + suffix +
+                  "):\n"
                   "    def result(self): return 1\n"
                   "class TableChild" +
                   suffix + "(TableBase" + suffix +
@@ -2314,6 +2318,9 @@ TEST(RTTICodegenTest, CompactMethodTablesPreserveCollisions) {
                   "():\n"
                   "    return TypeInfo.cache(TableChild" +
                   suffix + ")\n";
+          if (index % 2 == 1)
+            code += "class TablePad" + suffix + ": pass\n"
+                    "_pad" + suffix + " = TablePad" + suffix + "()\n";
         }
         auto compiler = compileAndOptimize(code);
         auto *module = compiler->getLLVMVisitor()->getModule();

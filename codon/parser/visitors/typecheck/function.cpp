@@ -483,6 +483,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
   bool canReuseNested =
       ctx->inFunction() && !hasDecorators && !stmt->hasAttribute(Attr::Overload) &&
       !stmt->hasAttribute(Attr::LLVM) && !startswith(stmt->getName(), "%_lambda") &&
+      stmt->getName().find('.') == std::string::npos &&
       !stmt->getSrcInfo().file.empty();
   std::vector<Param> args;
   Stmt *suite = nullptr;

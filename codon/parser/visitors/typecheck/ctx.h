@@ -191,6 +191,62 @@ public:
   bool autoPython = false;
   /// True if no side-effects allowed
   bool simpleTypes = false;
+
+  struct NarrowingPath {
+    std::string root;
+    std::vector<std::string> fields;
+
+    bool operator==(const NarrowingPath &other) const = default;
+    bool isPrefixOf(const NarrowingPath &other) const {
+      if (root != other.root || fields.size() > other.fields.size())
+        return false;
+      for (size_t i = 0; i < fields.size(); i++)
+        if (fields[i] != other.fields[i])
+          return false;
+      return true;
+    }
+    bool hasField(const std::string &field) const {
+      for (const auto &f : fields)
+        if (f == field)
+          return true;
+      return false;
+    }
+  };
+  struct NarrowingPathHash {
+    size_t operator()(const NarrowingPath &p) const {
+      size_t h = std::hash<std::string>{}(p.root);
+      for (const auto &f : p.fields)
+        h ^= std::hash<std::string>{}(f) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+  struct NarrowingFact {
+    types::TypePtr targetType;
+    bool stale = false;
+    bool immutablePath = false;
+  };
+  using NarrowingMap =
+      std::unordered_map<NarrowingPath, NarrowingFact, NarrowingPathHash>;
+  struct ConditionFacts {
+    NarrowingMap onTrue;
+    NarrowingMap onFalse;
+    bool empty() const { return onTrue.empty() && onFalse.empty(); }
+  };
+  struct StmtNarrowingEffect {
+    NarrowingMap added;
+    std::vector<NarrowingPath> killed;
+    std::vector<std::string> killedFields;
+    bool callsOccurred = false;
+    bool empty() const {
+      return added.empty() && killed.empty() && killedFields.empty() && !callsOccurred;
+    }
+  };
+
+  NarrowingMap narrowings;
+  std::unordered_map<const Expr *, ConditionFacts> condFacts;
+  std::unordered_map<const Stmt *, StmtNarrowingEffect> stmtEffects;
+  StmtNarrowingEffect *activeStmtEffect = nullptr;
+  bool suppressNarrowing = false;
   /// Resolving an annotation without evaluating its types as class values.
   bool deferTypeRealization = false;
 

@@ -121,6 +121,7 @@ PyObject_SetItem = Function[[cobj, cobj, cobj], int](cobj())
 PyObject_DelItem = Function[[cobj, cobj], int](cobj())
 PyObject_RichCompare = Function[[cobj, cobj, i32], cobj](cobj())
 PyObject_IsInstance = Function[[cobj, cobj], i32](cobj())
+PyObject_IsSubclass = Function[[cobj, cobj], i32](cobj())
 
 # error handling
 PyErr_Fetch = Function[[Ptr[cobj], Ptr[cobj], Ptr[cobj]], NoneType](cobj())
@@ -339,6 +340,7 @@ def init_handles_dlopen(py_handle: cobj):
     global PyObject_DelItem
     global PyObject_RichCompare
     global PyObject_IsInstance
+    global PyObject_IsSubclass
     global PyErr_Fetch
     global PyErr_NormalizeException
     global PyErr_SetString
@@ -507,6 +509,7 @@ def init_handles_dlopen(py_handle: cobj):
     PyObject_DelItem = dlsym(py_handle, "PyObject_DelItem")
     PyObject_RichCompare = dlsym(py_handle, "PyObject_RichCompare")
     PyObject_IsInstance = dlsym(py_handle, "PyObject_IsInstance")
+    PyObject_IsSubclass = dlsym(py_handle, "PyObject_IsSubclass")
     PyErr_Fetch = dlsym(py_handle, "PyErr_Fetch")
     PyErr_NormalizeException = dlsym(py_handle, "PyErr_NormalizeException")
     PyErr_SetString = dlsym(py_handle, "PyErr_SetString")
@@ -675,6 +678,7 @@ def init_handles_static():
     from C import PyObject_DelItem(cobj, cobj) -> int as _PyObject_DelItem
     from C import PyObject_RichCompare(cobj, cobj, i32) -> cobj as _PyObject_RichCompare
     from C import PyObject_IsInstance(cobj, cobj) -> i32 as _PyObject_IsInstance
+    from C import PyObject_IsSubclass(cobj, cobj) -> i32 as _PyObject_IsSubclass
     from C import PyErr_Fetch(Ptr[cobj], Ptr[cobj], Ptr[cobj]) as _PyErr_Fetch
     from C import PyErr_NormalizeException(Ptr[cobj], Ptr[cobj], Ptr[cobj]) as _PyErr_NormalizeException
     from C import PyErr_SetString(cobj, cobj) as _PyErr_SetString
@@ -842,6 +846,7 @@ def init_handles_static():
     global PyObject_DelItem
     global PyObject_RichCompare
     global PyObject_IsInstance
+    global PyObject_IsSubclass
     global PyErr_Fetch
     global PyErr_NormalizeException
     global PyErr_SetString
@@ -1009,6 +1014,7 @@ def init_handles_static():
     PyObject_DelItem = _PyObject_DelItem
     PyObject_RichCompare = _PyObject_RichCompare
     PyObject_IsInstance = _PyObject_IsInstance
+    PyObject_IsSubclass = _PyObject_IsSubclass
     PyErr_Fetch = _PyErr_Fetch
     PyErr_NormalizeException = _PyErr_NormalizeException
     PyErr_SetString = _PyErr_SetString
@@ -1648,6 +1654,9 @@ def _get_identifier(typ: str) -> pyobj:
 
 def _isinstance(what: pyobj, typ: pyobj) -> bool:
     return bool(pyobj.exc_wrap(PyObject_IsInstance(what.p, typ.p)))
+
+def _issubclass(cls: pyobj, typ: pyobj) -> bool:
+    return bool(pyobj.exc_wrap(PyObject_IsSubclass(cls.p, typ.p)))
 
 @tuple
 class _PyObject_Struct:

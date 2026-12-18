@@ -66,6 +66,8 @@ struct Attr {
     LocalRenames,
     MaybeLiteral,
     ExprCapture,
+    ExprNoNarrow,
+    LoopMutations,
   };
 };
 } // namespace codon::ast

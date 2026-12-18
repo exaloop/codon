@@ -11,10 +11,10 @@ def force_cast(obj, D: type):
     # Assumes type(obj) and D are RTTI
     if D is TypeWrap:
         return force_cast(obj, D.T)
-    elif isinstance(obj, Optional) and isinstance(D, Optional):
+    elif static.isinstance(obj, Optional) and static.isinstance(D, Optional):
         if obj is None: return None
         else: return D(force_cast(unwrap(obj), D.T))
-    elif not isinstance(obj, Optional) and D is not Optional:
+    elif not static.isinstance(obj, Optional) and D is not Optional:
         return type._force_cast(obj, D)  # basically same pointer, LLVM should elide this
     else:
         compile_error("bad cast!")
@@ -219,7 +219,7 @@ class RTTIType:
     def _cast(obj, T: type):
         if T is TypeWrap:
             return RTTIType._cast(obj, T.T)
-        elif isinstance(obj, Optional) and T is Optional:
+        elif static.isinstance(obj, Optional) and T is Optional:
             if obj is None:
                 return None
             return T(RTTIType._cast(unwrap(obj), T.T))
