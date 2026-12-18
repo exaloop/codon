@@ -51,14 +51,14 @@ void TypecheckVisitor::visit(AssertStmt *stmt) {
 ///          f = exc; ...; break                       # PyExc
 ///          raise```
 void TypecheckVisitor::visit(TryStmt *stmt) {
-  auto savedNarrowings = ctx->narrowings;
-  auto *outerEffect = ctx->activeStmtEffect;
-  ctx->activeStmtEffect = nullptr;
+  auto savedNarrowings = ctx->state.narrowings;
+  auto *outerEffect = ctx->state.activeStmtEffect;
+  ctx->state.activeStmtEffect = nullptr;
 
-  ctx->blockLevel++;
+  ctx->state.blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->blockLevel--;
-  auto afterTry = std::move(ctx->narrowings);
+  ctx->state.blockLevel--;
+  auto afterTry = std::move(ctx->state.narrowings);
 
   // Make everything potentialy stale stale
   // (any mutation/call in try may have occurred before the exception was raised).
@@ -155,11 +155,11 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
           done = false;
         }
       }
-      ctx->narrowings = exceptBase;
-      ctx->blockLevel++;
+      ctx->state.narrowings = exceptBase;
+      ctx->state.blockLevel++;
       c->suite = SuiteStmt::wrap(transform(c->getSuite()));
-      ctx->blockLevel--;
-      auto afterCatch = std::move(ctx->narrowings);
+      ctx->state.blockLevel--;
+      auto afterCatch = std::move(ctx->state.narrowings);
       if (!stmtAlwaysExits(c->getSuite())) {
         for (auto it = joinedPost.begin(); it != joinedPost.end();) {
           auto aft = afterCatch.find(it->first);
@@ -187,11 +187,11 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
 
     auto val = ctx->addVar(
         pyVar, pyVar, extractType(c->getException())->shared_from_this(), getTime());
-    ctx->narrowings = exceptBase;
-    ctx->blockLevel++;
+    ctx->state.narrowings = exceptBase;
+    ctx->state.blockLevel++;
     c->suite = SuiteStmt::wrap(transform(c->getSuite()));
-    ctx->blockLevel--;
-    auto afterCatch = std::move(ctx->narrowings);
+    ctx->state.blockLevel--;
+    auto afterCatch = std::move(ctx->state.narrowings);
     if (!stmtAlwaysExits(c->getSuite())) {
       for (auto it = joinedPost.begin(); it != joinedPost.end();) {
         auto aft = afterCatch.find(it->first);
@@ -210,12 +210,12 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
   stmt->items = catches;
 
   if (stmt->getElse()) {
-    ctx->narrowings = afterTry;
-    ctx->blockLevel++;
+    ctx->state.narrowings = afterTry;
+    ctx->state.blockLevel++;
     stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
-    ctx->blockLevel--;
+    ctx->state.blockLevel--;
     done &= stmt->getElse()->isDone();
-    auto afterElse = std::move(ctx->narrowings);
+    auto afterElse = std::move(ctx->state.narrowings);
     if (!stmtAlwaysExits(stmt->getElse())) {
       for (auto it = joinedPost.begin(); it != joinedPost.end();) {
         auto aft = afterElse.find(it->first);
@@ -230,11 +230,11 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
     }
   }
 
-  ctx->activeStmtEffect = outerEffect;
-  ctx->narrowings = std::move(joinedPost);
+  ctx->state.activeStmtEffect = outerEffect;
+  ctx->state.narrowings = std::move(joinedPost);
   for (const auto &[path, oldFact] : savedNarrowings) {
-    auto it = ctx->narrowings.find(path);
-    if (it == ctx->narrowings.end()) {
+    auto it = ctx->state.narrowings.find(path);
+    if (it == ctx->state.narrowings.end()) {
       if (outerEffect)
         outerEffect->killed.push_back(path);
     } else if (it->second.stale && !oldFact.stale) {
@@ -244,9 +244,9 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
   }
 
   if (stmt->getFinally()) {
-    ctx->blockLevel++;
+    ctx->state.blockLevel++;
     stmt->finally = SuiteStmt::wrap(transform(stmt->getFinally()));
-    ctx->blockLevel--;
+    ctx->state.blockLevel--;
     done &= stmt->getFinally()->isDone();
   }
 

@@ -72,20 +72,20 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
     std::unordered_map<const Stmt *, TypeContext::StmtNarrowingEffect> savedStmtEffects;
     TypeContext::StmtNarrowingEffect *savedActiveEffect;
     explicit NarrowingStateGuard(std::shared_ptr<TypeContext> c)
-        : ctx(std::move(c)), savedNarrowings(std::move(ctx->narrowings)),
-          savedCondFacts(std::move(ctx->condFacts)),
-          savedStmtEffects(std::move(ctx->stmtEffects)),
-          savedActiveEffect(ctx->activeStmtEffect) {
-      ctx->narrowings.clear();
-      ctx->condFacts.clear();
-      ctx->stmtEffects.clear();
-      ctx->activeStmtEffect = nullptr;
+        : ctx(std::move(c)), savedNarrowings(std::move(ctx->state.narrowings)),
+          savedCondFacts(std::move(ctx->state.condFacts)),
+          savedStmtEffects(std::move(ctx->state.stmtEffects)),
+          savedActiveEffect(ctx->state.activeStmtEffect) {
+      ctx->state.narrowings.clear();
+      ctx->state.condFacts.clear();
+      ctx->state.stmtEffects.clear();
+      ctx->state.activeStmtEffect = nullptr;
     }
     ~NarrowingStateGuard() {
-      ctx->narrowings = std::move(savedNarrowings);
-      ctx->condFacts = std::move(savedCondFacts);
-      ctx->stmtEffects = std::move(savedStmtEffects);
-      ctx->activeStmtEffect = savedActiveEffect;
+      ctx->state.narrowings = std::move(savedNarrowings);
+      ctx->state.condFacts = std::move(savedCondFacts);
+      ctx->state.stmtEffects = std::move(savedStmtEffects);
+      ctx->state.activeStmtEffect = savedActiveEffect;
     }
   } narrowingGuard(ctx);
 
@@ -109,18 +109,14 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
     //   (1) success: the statement is marked as done; or
     //   (2) failure: no expression or statements were marked as done during an
     //                iteration (i.e., changedNodes is zero)
-    ctx->typecheckLevel++;
-    auto changedNodes = ctx->changedNodes;
-    ctx->changedNodes = 0;
-    auto returnEarly = ctx->returnEarly;
-    ctx->returnEarly = false;
-    ctx->narrowings.clear();
-    ctx->activeStmtEffect = nullptr;
+    ctx->state.typecheckLevel++;
+    auto changedNodes = ctx->state.changedNodes;
+    ctx->state.changedNodes = 0;
+    auto returnEarly = ctx->state.returnEarly;
+    ctx->state.returnEarly = false;
+    ctx->state.narrowings.clear();
+    ctx->state.activeStmtEffect = nullptr;
     auto tv = TypecheckVisitor(ctx, preamble);
-    // if (preamble) {
-    //   auto pt = tv.transform(preamble);
-    //   preamble = cast<SuiteStmt>(pt);
-    // }
     result = tv.transform(result);
     auto base = ctx->getBase();
     // Join reached returns before wrapping them; early unification with NoneType
@@ -147,12 +143,12 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
         unify(base->returnType.get(), hasEmptyReturn ? first.get() : inferred.get());
         base->inferReturnType = false;
         base->returnStatements.clear();
-        ctx->changedNodes++;
+        ctx->state.changedNodes++;
       }
     }
-    std::swap(ctx->changedNodes, changedNodes);
-    std::swap(ctx->returnEarly, returnEarly);
-    ctx->typecheckLevel--;
+    std::swap(ctx->state.changedNodes, changedNodes);
+    std::swap(ctx->state.returnEarly, returnEarly);
+    ctx->state.typecheckLevel--;
 
     if (sweepForceRealize && ctx->getBase()->iteration == 1) {
       // Realize all @force_realize functions
@@ -227,7 +223,7 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
 
 /// Realize the type of an expression, except for class values in type annotations.
 types::Type *TypecheckVisitor::realizeExprType(types::Type *type) {
-  if (ctx->deferTypeRealization && type && type->is(StdlibTypes::Type))
+  if (ctx->state.deferTypeRealization && type && type->is(StdlibTypes::Type))
     return nullptr;
   return realize(type);
 }
@@ -528,23 +524,18 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
   if (pushFrame) {
     getLogger().level++;
     ctx->addBlock();
-    ctx->typecheckLevel++;
-    ctx->bases.push_back({type->getFuncName(), type->getFunc()->shared_from_this(),
-                          type->getRetType()->shared_from_this()});
-    for (size_t t = ctx->bases.size() - 1; t-- > 0;) {
-      if (startswith(ctx->getBaseName(), ctx->bases[t].name)) {
-        ctx->getBase()->parent = static_cast<int>(t);
-        break;
-      }
-    }
+    ctx->state.typecheckLevel++;
+    ctx->state.bases.push_back({type->getFuncName(),
+                                type->getFunc()->shared_from_this(),
+                                type->getRetType()->shared_from_this()});
   }
   auto popFrame = [&]() {
     if (pushFrame) {
-      if (ctx->bases.back().hasDependents)
+      if (ctx->state.bases.back().hasDependents)
         ctx->cache->deferredRealizations.clear();
-      ctx->bases.pop_back();
+      ctx->state.bases.pop_back();
       ctx->popBlock();
-      ctx->typecheckLevel--;
+      ctx->state.typecheckLevel--;
       getLogger().level--;
     }
   };
@@ -625,11 +616,6 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
     r = realizations[key] = std::make_shared<Cache::Function::FunctionRealization>();
     r->type = std::static_pointer_cast<FuncType>(type->shared_from_this());
     r->ir = oldIR;
-    if (auto b = ast->getAttribute<BindingsAttribute>(Attr::Bindings))
-      for (const auto &[c, _] : sorted_view(b->captures)) {
-        auto h = ctx->find(c);
-        r->captures.push_back(h ? h->canonicalName : "");
-      }
 
     // Realizations should always be visible, so add them to the toplevel
     auto val = std::make_shared<TypecheckItem>(key, "", ctx->getModule(),
@@ -673,10 +659,10 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
       ast->getSuite()->items.insert(ast->getSuite()->items.begin(), prepend.begin(),
                                     prepend.end());
 
-      auto oldBlockLevel = ctx->blockLevel;
-      ctx->blockLevel = 0;
+      auto oldBlockLevel = ctx->state.blockLevel;
+      ctx->state.blockLevel = 0;
       auto ret = inferTypes(ctx->getBase()->suite);
-      ctx->blockLevel = oldBlockLevel;
+      ctx->state.blockLevel = oldBlockLevel;
 
       if (!ret) {
         realizations.erase(key);
@@ -691,7 +677,7 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
           for (const auto &[name, imported] : ctx->cache->imports) {
             if (!imported.ctx)
               continue;
-            for (auto &base : imported.ctx->bases) {
+            for (auto &base : imported.ctx->state.bases) {
               if (base.type == dependency) {
                 oldCtx->getBase()->recursiveDependencies.insert(dependency);
                 activeDeps.insert(dependency);

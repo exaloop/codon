@@ -838,9 +838,7 @@ void ScopingVisitor::visit(ClassStmt *stmt) {
       {"from_gpu_new", false}, {"tuplesize", true}};
 
   for (auto &d : stmt->getDecorators()) {
-    if (isId(d, "__notuple__")) {
-      stmt->setAttribute(Attr::ClassNoTuple);
-    } else if (isId(d, "__noextend__")) {
+    if (isId(d, "__noextend__")) {
       stmt->setAttribute(Attr::NoExtend);
     } else if (isId(d, "dataclass")) {
       stmt->setAttribute(Attr::Dataclass);
@@ -999,10 +997,10 @@ void ScopingVisitor::switchToUpdate(ASTNode *binding, const std::string &name,
     STOP_ERROR(error::Error::ID_INVALID_BIND, binding, name);
 }
 
-bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *root,
+void ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *root,
                                const SrcInfo &src) {
   if (adding && ctx->inClass)
-    return false;
+    return;
   if (adding) {
     if (!ctx->loopMutations.empty() && !cast<GlobalStmt>(root)) {
       auto *as = cast<AssignStmt>(ctx->root);
@@ -1013,12 +1011,12 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
       if (*p == BindingsAttribute::CaptureType::Read) {
         if (ctx->functionScope) {
           addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name, src);
-          return false;
+          return;
         }
         // Module assignments do not make earlier reads local to a function.
         // Those reads can resolve to a builtin or an existing global binding.
         ctx->captures.erase(name);
-        ctx->map[name].emplace_front(src, ctx->getScope(), root);
+        ctx->map[name].emplace_front(ctx->getScope(), root);
       } else if (root) { // global, nonlocal
         switchToUpdate(root, name, false);
       }
@@ -1034,11 +1032,11 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
               .suite->getAttribute<BindingsAttribute>(Attr::Bindings)
               ->bindings[name] = {name, 0,
                                   *i == BindingsAttribute::CaptureType::Nonlocal};
-          auto newItem = ScopingVisitor::Context::Item(src, newScope, nullptr);
+          auto newItem = ScopingVisitor::Context::Item(newScope, nullptr);
           ctx->map[name].push_back(newItem);
         }
       }
-      ctx->map[name].emplace_front(src, ctx->getScope(), root);
+      ctx->map[name].emplace_front(ctx->getScope(), root);
     }
   } else {
     if (!in(ctx->firstSeen, name))
@@ -1065,29 +1063,7 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
       }
       scope.pop_back();
     }
-
-    // Variable binding check for variables that are defined within conditional blocks
-    if (!val->accessChecked.empty()) {
-      bool checked = false;
-      for (size_t ai = val->accessChecked.size(); ai-- > 0;) {
-        auto &a = val->accessChecked[ai];
-        if (a.size() <= ctx->scope.size() &&
-            a[a.size() - 1] == ctx->scope[a.size() - 1].id) {
-          checked = true;
-          break;
-        }
-      }
-      if (!checked) {
-        seqassert(!adding, "bad branch");
-        if (!(val->binding && val->binding->hasAttribute(Attr::Bindings))) {
-          // If the expression is not conditional, we can just do the check once
-          val->accessChecked.push_back(ctx->getScope());
-        }
-        return true;
-      }
-    }
   }
-  return false;
 }
 
 /// Get an item from the context. Perform domination analysis for accessing items
@@ -1155,8 +1131,7 @@ ScopingVisitor::findDominatingBinding(const std::string &name, bool allowShadow)
       ctx->scope[si]
           .suite->getAttribute<BindingsAttribute>(Attr::Bindings)
           ->bindings[name] = {name, 1};
-      auto newItem = ScopingVisitor::Context::Item(
-          getSrcInfo(), newScope, ctx->scope[si].suite, {lastGood->scope});
+      auto newItem = ScopingVisitor::Context::Item(newScope, ctx->scope[si].suite);
       lastGood = it->insert(++lastGood, newItem);
       gotUsedVar = true;
       break;
@@ -1179,11 +1154,6 @@ ScopingVisitor::findDominatingBinding(const std::string &name, bool allowShadow)
     lastGood->binding->getAttribute<BindingsAttribute>(Attr::Bindings)
         ->bindings[name] = {name, 0};
   return &(*lastGood);
-}
-
-auto format_as(BindingsAttribute::CaptureType c) {
-  return c == BindingsAttribute::Read ? "RD"
-                                      : (c == BindingsAttribute::Global ? "GL" : "NL");
 }
 
 } // namespace codon::ast

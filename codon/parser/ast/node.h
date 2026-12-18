@@ -73,11 +73,6 @@ struct ASTNode : public ir::Node {
     attributes[key] = std::make_unique<ir::IntValueAttribute>(value);
   }
   void setAttribute(int key) { attributes[key] = std::make_unique<ir::Attribute>(); }
-
-  inline decltype(auto) members() {
-    int a = 0;
-    return std::tie(a);
-  }
 };
 
 struct ASTNodeDeleter {

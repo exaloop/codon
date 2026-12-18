@@ -146,6 +146,9 @@ private: // Node typechecking rules
   std::pair<std::shared_ptr<types::FuncType>, Expr *> getCalleeFn(CallExpr *,
                                                                   PartialCallData &);
   Expr *callReorderArguments(types::FuncType *, CallExpr *, PartialCallData &);
+  Expr *emitEmptyExpansionPreamble(CallExpr *, const PartialCallData &);
+  Expr *packStarArguments(const std::vector<Expr *> &, bool literalTuple);
+  void unifyCallGenerics(types::FuncType *, const std::vector<Expr *> &, bool partial);
   bool typecheckCallArgs(types::FuncType *, std::vector<CallArg> &,
                          const PartialCallData &);
   std::pair<bool, Expr *> transformSpecialCall(CallExpr *);
@@ -197,6 +200,12 @@ private: // Node typechecking rules
   void visit(LambdaExpr *) override;
   void visit(GlobalStmt *) override;
   void visit(FunctionStmt *) override;
+  bool parseFunctionDecorators(FunctionStmt *);
+  void resolveFunctionCaptures(FunctionStmt *, const std::string &, bool);
+  Expr *handleDefaultArgument(FunctionStmt *, const Param &, const std::string &, bool,
+                              bool);
+  Stmt *wrapDecoratedFunction(FunctionStmt *, FunctionStmt *, const std::string &, bool,
+                              std::vector<Param>, Expr *);
   Stmt *transformPythonDefinition(const std::string &, const std::vector<Param> &,
                                   Expr *, Stmt *);
   Stmt *transformLLVMDefinition(Stmt *);
@@ -211,6 +220,15 @@ private: // Node typechecking rules
 private:
   /* Classes (class.cpp) */
   void visit(ClassStmt *) override;
+  void bindClassGenerics(ClassStmt *, types::ClassType *, std::vector<Param> &,
+                         const std::vector<Param> &, bool);
+  void collectClassFields(ClassStmt *, Cache::Class &, const std::string &,
+                          std::vector<Param> &, const std::vector<Param> &,
+                          std::vector<Stmt *> &);
+  void populateClassMemberTypes(Cache::Class &, const std::string &,
+                                const std::vector<Param> &);
+  void generateClassMethods(ClassStmt *, const std::string &, Expr *,
+                            const std::vector<Param> &, std::vector<Stmt *> &);
   TypeContext::Item preregisterClasses(Stmt *, std::vector<Param> *localParams = nullptr);
   std::vector<std::shared_ptr<types::ClassType>>
   parseBaseClasses(std::vector<Expr *> &, std::vector<Param> &, const Stmt *,
@@ -308,10 +326,19 @@ public:
   canWrapExpr(types::Type *exprType, types::Type *expectedType,
               types::FuncType *callee = nullptr, bool allowUnwrap = true,
               bool isEllipsis = false);
+  std::tuple<bool, types::TypePtr, std::function<Expr *(Expr *)>>
+  canWrapCallable(types::ClassType *exprClass, types::ClassType *expectedClass,
+                  types::Type *expectedType);
+  bool isSafeCovariantWidening(types::ClassType *src, types::ClassType *dst) const;
+  std::pair<types::TypePtr, std::function<Expr *(Expr *)>>
+  canWrapOptionalCovariance(types::ClassType *exprClass,
+                            types::ClassType *expectedClass, types::FuncType *callee);
+  std::pair<types::TypePtr, std::function<Expr *(Expr *)>>
+  canWrapTupleCovariance(types::ClassType *exprClass, types::ClassType *expectedClass,
+                         types::FuncType *callee);
   std::vector<Cache::Class::ClassField> getClassFields(types::ClassType *) const;
   types::TypePtr instantiateClassField(const Cache::Class::ClassField &,
-                                        types::ClassType *);
-  std::shared_ptr<TypeContext> getCtx() const { return ctx; }
+                                       types::ClassType *);
   Expr *generatePartialCall(const std::string &, types::FuncType *, Expr * = nullptr,
                             Expr * = nullptr);
   size_t getVirtualCallId(const CallExpr *expr) const;
@@ -331,8 +358,8 @@ private: // Helpers
   std::shared_ptr<std::vector<std::pair<std::string, types::Type *>>>
   unpackTupleTypes(const Expr *);
   std::tuple<bool, bool, Stmt *, std::vector<ASTNode *>>
-  transformStaticLoopCall(Expr *, SuiteStmt **, Expr *,
-                          const std::function<ASTNode *(Stmt *)> &, bool = false);
+  transformStaticLoopCall(Expr *, Expr *, const std::function<ASTNode *(Stmt *)> &,
+                          bool = false);
 
 public:
   template <typename Tn, typename... Ts> Tn *N(Ts &&...args) {
@@ -465,10 +492,8 @@ public:
   Expr *transformStaticFormat(CallExpr *);
   Expr *transformStaticIntToStr(CallExpr *);
   Expr *transformStaticPlatform(CallExpr *);
-  Expr *transformStaticContains(CallExpr *);
   SuiteStmt *generateFunctionCallInternalAST(types::FuncType *);
   SuiteStmt *generateUnionNewAST(const types::FuncType *);
-  SuiteStmt *generateUnionTagAST(types::FuncType *);
   SuiteStmt *generateUnionDispatchAST(types::FuncType *);
   SuiteStmt *generateUnionIteratorAST(types::FuncType *);
   SuiteStmt *generateUnionBinaryAST(types::FuncType *);
@@ -535,8 +560,6 @@ public:
   /// Returns the generic type of typeName.member, if it exists (nullptr otherwise).
   /// Special cases: __elemsize__ and __atomic__.
   Cache::Class::ClassField *findMember(types::ClassType *, const std::string &) const;
-  /// Return list of instantiated base classes for a given type.
-  std::vector<types::TypePtr> getBaseClasses(types::ClassType *type);
 
   using CallArgSlots = llvm::SmallVector<llvm::SmallVector<int, 1>, 8>;
   using ReorderDoneFn = std::function<int(int, int, const CallArgSlots &, bool)>;
@@ -555,7 +578,6 @@ public:
   bool acceptsCallShape(const types::FuncType *func,
                         const std::vector<CallArg> &args) const;
 
-  static bool isCanonicalName(const std::string &name);
   static types::FuncType *extractFunction(types::Type *t);
 
   void validatePythonExportOverloads(const std::vector<std::string> &overloads,
@@ -581,14 +603,6 @@ public:
   static bool isPureNarrowingCall(const types::FuncType *fn);
   static bool stmtAlwaysExits(const Stmt *s);
   void killLoopMutations(const Stmt *loop);
-  // types::Type *getType(const std::string &);
-
-public:
-  template <class... TA>
-  void W(codon::error::Error e, const codon::SrcInfo &o = codon::SrcInfo(),
-         const TA &...args) {
-    codon::compilationWarning(codon::error::Emsg(e, args...), o.file, o.line, o.col);
-  }
 };
 
 } // namespace codon::ast

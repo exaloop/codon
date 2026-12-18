@@ -39,8 +39,6 @@ bool Type::hasUnbounds(bool) const { return false; }
 
 std::vector<Type *> Type::getUnbounds(bool) const { return {}; }
 
-std::string Type::toString() const { return debugString(2); }
-
 std::string Type::prettyString() const { return debugString(0); }
 
 bool Type::is(const std::string &s) { return getClass() && getClass()->name == s; }

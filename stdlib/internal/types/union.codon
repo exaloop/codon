@@ -5,10 +5,6 @@ import internal.static as static
 
 @extend
 class Union:
-    @__generated__
-    def _tag(u, tag: Literal[int]):  # compiler-generated
-        pass
-
     @llvm
     def _set_tag(tag: u8, U: type) -> U:
         %0 = insertvalue {=U} undef, i8 %tag, 0
@@ -82,13 +78,6 @@ class Union:
                     return isinstance(member.__val__(), T)
                 return isinstance(member, T)
         return False
-
-    def _member_helper(union, member: Literal[str]):
-        for tag, T in static.vars_types(union, with_index=True):
-            if hasattr(T, member):
-                if Union._get_tag(union) == tag:
-                    return _getattr(Union._get_data(union, T), member)
-        raise TypeError(f"invalid union call '{member}'")
 
     @__generated__
     def _dispatch(union, member: Literal[str], args, kwargs):

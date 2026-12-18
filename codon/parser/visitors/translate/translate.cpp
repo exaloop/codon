@@ -298,8 +298,8 @@ void TranslateVisitor::visit(GeneratorExpr *expr) {
       items.emplace_back(make<ir::VarValue>(expr, val->getVar()));
     }
   }
-  auto irType = ctx->cache->module->unsafeGetFuncType(
-      name, ctx->forceFind(expr->getType()->realizedName())->getType(), types, false);
+  auto irType = ctx->cache->module->unsafeGetFuncType(name, getType(expr->getType()),
+                                                      types, false);
   fn->realize(irType, names);
 
   ctx->addBlock();

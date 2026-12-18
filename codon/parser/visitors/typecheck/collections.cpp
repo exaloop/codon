@@ -204,10 +204,9 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
     auto tupleVar = getTemporaryVar("tuple");
     block->addStmt(N<AssignStmt>(N<IdExpr>(tupleVar), gen));
 
-    auto forStmt = clone(cast<ForStmt>(expr->getFinalSuite()));
     auto finalExpr = expr->getFinalExpr();
     auto [ok, delay, preamble, staticItems] = transformStaticLoopCall(
-        cast<ForStmt>(expr->getFinalSuite())->getVar(), &forStmt->suite, gen,
+        cast<ForStmt>(expr->getFinalSuite())->getVar(), gen,
         [&](Stmt *wrap) { return N<StmtExpr>(clone(wrap), clone(finalExpr)); }, true);
     if (!ok)
       E(Error::CALL_BAD_ITER, gen, gen->getType()->prettyString());

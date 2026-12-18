@@ -86,7 +86,6 @@ TEST(TypeCoreTest, NewFunctionRealizationIsIncomplete) {
   EXPECT_EQ(realization->type, nullptr);
   EXPECT_EQ(realization->ast, nullptr);
   EXPECT_EQ(realization->ir, nullptr);
-  EXPECT_TRUE(realization->captures.empty());
 }
 
 TEST(TypeCoreTest, ReplacingFunctionArguments) {

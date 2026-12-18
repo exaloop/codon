@@ -403,15 +403,6 @@ std::string utf8_substr(const std::string &s, std::size_t start, std::size_t sto
   return result;
 }
 
-std::string replace(const std::string &text, const std::string &match,
-                    const std::string &replace) {
-  size_t pos = text.find(match);
-  if (pos != std::string::npos) {
-    return std::string(text).replace(pos, match.length(), replace);
-  }
-  return text;
-}
-
 // Adapted from https://github.com/gpakosz/whereami/blob/master/src/whereami.c (MIT)
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -491,19 +482,6 @@ std::string library_path() {
   }
 #endif
 
-  return result;
-}
-
-std::string Filesystem::get_absolute_path(const std::string &path) {
-#ifdef _WIN32
-  char *c = _fullpath(nullptr, path.c_str(), 0);
-#else
-  char *c = realpath(path.c_str(), nullptr);
-#endif
-  if (!c)
-    return path;
-  std::string result(c);
-  free(c);
   return result;
 }
 

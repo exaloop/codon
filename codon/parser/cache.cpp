@@ -74,15 +74,6 @@ Cache::Class *Cache::getClass(const types::ClassType *type) {
   return in(classes, name);
 }
 
-std::string Cache::getMethod(types::ClassType *typ, const std::string &member) {
-  if (auto cls = getClass(typ)) {
-    if (auto t = in(cls->methods, member))
-      return *t;
-  }
-  seqassertn(false, "cannot find '{}' in '{}'", member, typ->name);
-  return "";
-}
-
 types::ClassType *Cache::findClass(const std::string &name) const {
   auto f = typeCtx->find(name);
   if (f && f->isType())
@@ -206,38 +197,12 @@ size_t Cache::getRealizationId(types::ClassType *type) {
   return cv->id;
 }
 
-std::vector<size_t> Cache::getBaseRealizationIds(types::ClassType *type) {
-  auto r = TypecheckVisitor(typeCtx).getClassRealization(type);
-  std::vector<size_t> baseIds;
-  for (const auto &t : r->bases) {
-    baseIds.push_back(getRealizationId(t.get()));
-  }
-  return baseIds;
-}
-
-std::vector<size_t> Cache::getChildRealizationIds(types::ClassType *type) {
-  auto cv = TypecheckVisitor(typeCtx).getClassRealization(type);
-  auto parentId = cv->id;
-  std::vector<size_t> childIds;
-  for (const auto &[_, c] : classes) {
-    for (const auto &[_, r] : c.realizations) {
-      for (const auto &t : r->bases) {
-        if (getRealizationId(t.get()) == parentId) {
-          childIds.push_back(r->id);
-          break;
-        }
-      }
-    }
-  }
-  return childIds;
-}
-
 std::vector<ir::SeriesFlow *> Cache::parseCode(const std::string &code) {
   auto nodeOrErr = ast::parseCode(this, "<internal>", code, /*startLine=*/0);
   if (!nodeOrErr)
     throw exc::ParserException(nodeOrErr.takeError());
   auto sctx = imports[MAIN_IMPORT].ctx;
-  if (auto err = ast::ScopingVisitor::apply(this, *nodeOrErr, &sctx->globalShadows))
+  if (auto err = ast::ScopingVisitor::apply(this, *nodeOrErr, &sctx->state.globalShadows))
     throw exc::ParserException(std::move(err));
   auto node = ast::TypecheckVisitor::apply(sctx, *nodeOrErr);
   ast::TypecheckVisitor(sctx).prepareVTables();
@@ -350,7 +315,6 @@ void Cache::populatePythonModule() {
 
 namespace StdlibTypes {
 const std::string Any = getMangledClass("", "Any");
-const std::string Array = getMangledClass("", "Array");
 const std::string BaseException =
     getMangledClass("std.internal.types.error", "BaseException");
 const std::string Bool = ".bool";

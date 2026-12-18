@@ -14,7 +14,6 @@
 #include "codon/compiler/error.h"
 #include "codon/parser/ast.h"
 #include "codon/parser/common.h"
-#include "codon/parser/ctx.h"
 
 #define FILE_GENERATED "<generated>"
 
@@ -27,7 +26,6 @@
 #define FN_DISPATCH_SUFFIX ":dispatch"
 #define FN_SETTER_SUFFIX ":set_"
 
-#define VAR_CLASS_TOPLEVEL ":toplevel"
 #define VAR_USED_SUFFIX ":used"
 
 #define MAX_ERRORS 5
@@ -50,7 +48,6 @@ extern CODON_API const std::string FN_OPTIONAL_UNWRAP;
 
 namespace StdlibTypes {
 extern CODON_API const std::string Any;
-extern CODON_API const std::string Array;
 extern CODON_API const std::string BaseException;
 extern CODON_API const std::string Bool;
 extern CODON_API const std::string Callable;
@@ -163,8 +160,6 @@ struct Cache {
     std::unordered_map<int, std::shared_ptr<TypecheckItem>> classHeaders;
     /// Relative module name (e.g., `foo.bar`)
     std::string name;
-    /// Absolute filename of an import.
-    std::string filename;
     /// Import typechecking context.
     std::shared_ptr<TypeContext> ctx;
     /// Unique import variable for checking already loaded imports.
@@ -174,10 +169,8 @@ struct Cache {
     /// Set if loaded at toplevel
     bool loadedAtToplevel = true;
 
-    void update(const std::string &name, const std::string &filename,
-                const std::shared_ptr<TypeContext> &ctx) {
+    void update(const std::string &name, const std::shared_ptr<TypeContext> &ctx) {
       this->name = name;
-      this->filename = filename;
       this->ctx = ctx;
     }
   };
@@ -206,8 +199,6 @@ struct Cache {
 
     /// Generic (unrealized) class template AST.
     ClassStmt *ast = nullptr;
-    /// Non-simplified AST. Used for base class instantiation.
-    ClassStmt *originalAst = nullptr;
     std::vector<Param> headerParams;
     /// Maps constructor parameters to the class generics they determine.
     std::unordered_map<std::string, std::string> deducedInitGenerics;
@@ -265,8 +256,6 @@ struct Cache {
     /// ClassRealization instance.
     std::unordered_map<std::string, std::shared_ptr<ClassRealization>> realizations;
 
-    /// Set if a class is polymorphic and has RTTI.
-    bool rtti = false;
     /// MRO
     std::vector<std::shared_ptr<types::ClassType>> mro;
     /// Classes whose base is this class
@@ -298,16 +287,12 @@ struct Cache {
   std::map<size_t, std::shared_ptr<types::FuncType>> superCallSignatures;
 
   struct Function {
-    /// Module information
-    std::string module;
     std::string rootName;
     /// Generic (unrealized) function template AST.
     FunctionStmt *ast;
     /// Unrealized function type.
     std::shared_ptr<types::FuncType> type;
 
-    /// Non-simplified AST.
-    FunctionStmt *origAst = nullptr;
     bool isToplevel = false;
 
     /// A function realization.
@@ -319,8 +304,6 @@ struct Cache {
       FunctionStmt *ast;
       /// IR function pointer.
       ir::Func *ir;
-      /// Resolved captures
-      std::vector<std::string> captures;
       /// Whether this constructor requires an independent field-initialization check.
       /// Targets realized only for super() dispatch are checked through the caller.
       bool checkInitialization = false;
@@ -331,7 +314,6 @@ struct Cache {
     /// FunctionRealization instance.
     std::unordered_map<std::string, std::shared_ptr<FunctionRealization>> realizations =
         {};
-    std::set<std::string> captures = {};
 
     types::FuncType *getType() const { return type.get(); }
   };
@@ -391,8 +373,6 @@ public:
   /// pointer or a nullptr if a function is not found.
   /// Returns an _uninstantiated_ type.
   types::FuncType *findFunction(const std::string &name) const;
-  /// Find the canonical name of a class method.
-  std::string getMethod(types::ClassType *typ, const std::string &member);
   /// Find the class method in a given class type that best matches the given arguments.
   /// Returns an _uninstantiated_ type.
   types::FuncType *findMethod(types::ClassType *typ, const std::string &member,
@@ -417,8 +397,6 @@ public:
   ir::Type *makeUnion(const std::vector<types::TypePtr> &types);
 
   size_t getRealizationId(types::ClassType *type);
-  std::vector<size_t> getBaseRealizationIds(types::ClassType *type);
-  std::vector<size_t> getChildRealizationIds(types::ClassType *type);
 
   std::vector<ir::SeriesFlow *> parseCode(const std::string &code);
 
@@ -452,19 +430,6 @@ public:
   /// recursive dependencies; invalidated when a dependent base is resolved.
   std::unordered_map<std::string, std::set<types::TypePtr>> deferredRealizations;
   std::unordered_map<std::string, std::string> nestedFunctions;
-
-  std::unordered_map<std::string, double> _timings;
-  struct CTimer {
-    Cache *c;
-    Timer t;
-    std::string name;
-    CTimer(Cache *c, std::string n) : c(c), t(Timer("")), name(std::move(n)) {}
-    double elapsed() const { return t.elapsed(); }
-    ~CTimer() {
-      c->_timings[name] += t.elapsed();
-      t.logged = true;
-    }
-  };
 
   template <typename T>
   std::vector<T *> castVectorPtr(std::vector<std::shared_ptr<T>> v) {
