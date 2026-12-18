@@ -229,6 +229,8 @@ public:
   void visit(WithStmt *) override;
 
   Context::Item *findDominatingBinding(const std::string &, bool = true);
+  void scopeFunction(ASTNode *owner, const Items<Param> &params, FunctionStmt *fnScope,
+                     Stmt *suite, Expr *bodyExpr);
   void processChildCaptures();
   void switchToUpdate(ASTNode *binding, const std::string &, bool);
 

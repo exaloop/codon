@@ -423,18 +423,16 @@ public:
   bool transform(Expr *expr) override {
     if (result)
       return result;
-    IdSearchVisitor v(what);
     if (expr)
-      expr->accept(v);
-    return result = v.result;
+      expr->accept(*this);
+    return result;
   }
   bool transform(Stmt *stmt) override {
     if (result)
       return result;
-    IdSearchVisitor v(what);
     if (stmt)
-      stmt->accept(v);
-    return result = v.result;
+      stmt->accept(*this);
+    return result;
   }
   void visit(IdExpr *expr) override {
     if (expr->getValue() == what)

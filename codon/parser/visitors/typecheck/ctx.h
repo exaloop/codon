@@ -185,6 +185,14 @@ struct TypeContext {
     bool empty() const {
       return added.empty() && killed.empty() && killedFields.empty() && !callsOccurred;
     }
+    void mergeFrom(const StmtNarrowingEffect &other) {
+      killed.insert(killed.end(), other.killed.begin(), other.killed.end());
+      killedFields.insert(killedFields.end(), other.killedFields.begin(),
+                          other.killedFields.end());
+      callsOccurred |= other.callsOccurred;
+      for (const auto &[p, f] : other.added)
+        added[p] = f;
+    }
   };
 
   /// Mutable inference state saved and restored together on speculative rollback.

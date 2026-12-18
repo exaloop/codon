@@ -69,13 +69,11 @@ bool ScopingVisitor::transform(Expr *expr) {
   if (!canContinue())
     return false;
 
-  ScopingVisitor v;
-  v.ctx = ctx;
   if (expr) {
-    v.setSrcInfo(expr->getSrcInfo());
-    expr->accept(v);
-    if (v.hasErrors())
-      errors.append(v.errors);
+    auto oldSrc = getSrcInfo();
+    setSrcInfo(expr->getSrcInfo());
+    auto restore = llvm::make_scope_exit([&] { setSrcInfo(oldSrc); });
+    expr->accept(*this);
     if (!canContinue())
       return false;
   }
@@ -86,14 +84,12 @@ bool ScopingVisitor::transform(Stmt *stmt) {
   if (!canContinue())
     return false;
 
-  ScopingVisitor v;
-  v.ctx = ctx;
   if (stmt) {
-    v.setSrcInfo(stmt->getSrcInfo());
+    auto oldSrc = getSrcInfo();
+    setSrcInfo(stmt->getSrcInfo());
+    auto restore = llvm::make_scope_exit([&] { setSrcInfo(oldSrc); });
     stmt->setAttribute(Attr::ExprTime, ++ctx->time);
-    stmt->accept(v);
-    if (v.hasErrors())
-      errors.append(v.errors);
+    stmt->accept(*this);
     if (!canContinue())
       return false;
   }
@@ -356,29 +352,40 @@ void ScopingVisitor::visit(AssignExpr *expr) {
   CHECK(transform(expr->getVar()));
 }
 
-void ScopingVisitor::visit(LambdaExpr *expr) {
+void ScopingVisitor::scopeFunction(ASTNode *owner, const Items<Param> &params,
+                                   FunctionStmt *fnScope, Stmt *suite, Expr *bodyExpr) {
   auto c = std::make_shared<ScopingVisitor::Context>();
   c->cache = ctx->cache;
-  FunctionStmt f("lambda", nullptr, {}, nullptr);
-  c->functionScope = &f;
+  FunctionStmt lambdaStub("lambda", nullptr, {}, nullptr);
+  c->functionScope = fnScope ? fnScope : &lambdaStub;
+  if (fnScope && ctx->inClass && !params.empty())
+    c->classDeduce = {params.front().getName(), {}};
   c->renames = ctx->renames;
   ScopingVisitor v;
-  c->scope.emplace_back(0, nullptr);
+  c->scope.emplace_back(0);
   v.ctx = c;
-  for (const auto &a : *expr) {
+  if (fnScope) {
+    for (auto &rm : c->renames)
+      rm.erase(fnScope->getName());
+    v.visitName(fnScope->getName(), true, owner, owner->getSrcInfo());
+  }
+  for (const auto &a : params) {
     auto [_, n] = a.getNameWithStars();
     // Do not inherit comprehension renames
     for (auto &rm : c->renames)
       rm.erase(n);
-    v.visitName(n, true, expr, a.getSrcInfo());
+    v.visitName(n, true, owner, a.getSrcInfo());
     if (a.defaultValue)
       CHECK(transform(a.defaultValue));
   }
   c->scope.pop_back();
 
-  SuiteStmt s;
-  c->scope.emplace_back(0, &s);
-  v.transform(expr->getExpr());
+  SuiteStmt lambdaSuite;
+  c->scope.emplace_back(0, suite ? suite : &lambdaSuite);
+  if (bodyExpr)
+    v.transform(bodyExpr);
+  else
+    v.transform(suite);
   v.processChildCaptures();
   c->scope.pop_back();
   if (v.hasErrors())
@@ -390,9 +397,35 @@ void ScopingVisitor::visit(LambdaExpr *expr) {
   b->captures = c->captures;
   for (const auto &n : c->captures)
     ctx->childCaptures.insert(n);
-  for (auto &[u, v] : c->map)
-    b->bindings[u] = {u, v.size()};
-  expr->setAttribute(Attr::Bindings, std::move(b));
+  if (fnScope) {
+    // Recursive capture if used
+    if (c->map[fnScope->getName()].size() == 1 && in(c->firstSeen, fnScope->getName()))
+      b->captures[fnScope->getName()] = BindingsAttribute::Read;
+  }
+  for (auto &[u, bindings] : c->map) {
+    b->bindings[u] = {u, bindings.size()};
+    if (fnScope) {
+      auto cp = in(c->childCaptures, u);
+      if (!cp)
+        cp = in(c->captures, u);
+      if (cp && *cp == BindingsAttribute::Nonlocal) {
+        b->bindings[u].isNonlocal = true;
+        ctx->childCaptures[u] = BindingsAttribute::Nonlocal;
+      }
+    }
+  }
+  owner->setAttribute(Attr::Bindings, std::move(b));
+
+  if (fnScope && !c->classDeduce.second.empty()) {
+    auto s = std::make_unique<ir::StringListAttribute>();
+    for (const auto &n : c->classDeduce.second)
+      s->values.push_back(n);
+    owner->setAttribute(Attr::ClassDeduce, std::move(s));
+  }
+}
+
+void ScopingVisitor::visit(LambdaExpr *expr) {
+  scopeFunction(expr, *expr, nullptr, nullptr, expr->getExpr());
 }
 
 void ScopingVisitor::visit(AssignStmt *stmt) {
@@ -753,63 +786,7 @@ void ScopingVisitor::visit(FunctionStmt *stmt) {
   if (!isOverload)
     visitName(stmt->getName(), true, stmt, stmt->getSrcInfo());
 
-  auto c = std::make_shared<ScopingVisitor::Context>();
-  c->cache = ctx->cache;
-  c->functionScope = stmt;
-  if (ctx->inClass && !stmt->empty())
-    c->classDeduce = {stmt->front().getName(), {}};
-  c->renames = ctx->renames;
-  ScopingVisitor v;
-  c->scope.emplace_back(0);
-  v.ctx = c;
-  for (auto &rm : c->renames)
-    rm.erase(stmt->getName());
-  v.visitName(stmt->getName(), true, stmt, stmt->getSrcInfo());
-  for (const auto &a : *stmt) {
-    auto [_, n] = a.getNameWithStars();
-    for (auto &rm : c->renames)
-      rm.erase(n);
-    v.visitName(n, true, stmt, a.getSrcInfo());
-    if (a.defaultValue)
-      CHECK(transform(a.defaultValue));
-  }
-  c->scope.pop_back();
-
-  c->scope.emplace_back(0, stmt->getSuite());
-  v.transform(stmt->getSuite());
-  v.processChildCaptures();
-  c->scope.pop_back();
-  if (v.hasErrors())
-    errors.append(v.errors);
-  if (!canContinue())
-    return;
-
-  auto b = std::make_unique<BindingsAttribute>();
-  b->captures = c->captures;
-  for (const auto &n : c->captures) {
-    ctx->childCaptures.insert(n);
-  }
-  // Recursive capture if used
-  if (c->map[stmt->getName()].size() == 1 && in(c->firstSeen, stmt->getName()))
-    b->captures[stmt->getName()] = BindingsAttribute::Read;
-  for (auto &[u, v] : c->map) {
-    b->bindings[u] = {u, v.size()};
-    auto cp = in(c->childCaptures, u);
-    if (!cp)
-      cp = in(c->captures, u);
-    if (cp && *cp == BindingsAttribute::Nonlocal) {
-      b->bindings[u].isNonlocal = true;
-      ctx->childCaptures[u] = BindingsAttribute::Nonlocal;
-    }
-  }
-  stmt->setAttribute(Attr::Bindings, std::move(b));
-
-  if (!c->classDeduce.second.empty()) {
-    auto s = std::make_unique<ir::StringListAttribute>();
-    for (const auto &n : c->classDeduce.second)
-      s->values.push_back(n);
-    stmt->setAttribute(Attr::ClassDeduce, std::move(s));
-  }
+  scopeFunction(stmt, *stmt, stmt, stmt->getSuite(), nullptr);
 }
 
 void ScopingVisitor::visit(WithStmt *stmt) {

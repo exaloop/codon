@@ -1403,6 +1403,45 @@ std::vector<TypePtr> TypecheckVisitor::getMRO(ClassType *cls) {
   return result;
 }
 
+bool TypecheckVisitor::isSubtypeMRO(ClassType *sub, Type *base) {
+  if (!sub || !base)
+    return false;
+  auto *c = getClass(sub);
+  if (!c)
+    return false;
+  for (const auto &umt : c->mro) {
+    auto mt = instantiateType(umt.get(), sub);
+    if (canUnify(mt.get(), base))
+      return true;
+  }
+  return false;
+}
+
+bool TypecheckVisitor::canUnify(Type *a, Type *b) {
+  // Not same as a->unify(b, nullptr)
+  // Example: Pair[int, str]->unify(Pair[?T1, ?T1]) is OK since it does not propagate!
+  // but canUnify() is not OK
+  // TODO: get rid of unify(self, nullptr)?
+  if (!a || !b)
+    return false;
+  Type::Unification us;
+  int s = a->unify(b, &us);
+  us.undo();
+  return s >= 0;
+}
+
+std::optional<bool> TypecheckVisitor::evalStaticTrue(Type *t) {
+  if (!t || !t->getStaticKind() || !t->canRealize())
+    return std::nullopt;
+  if (auto *as = t->getStrStatic())
+    return !as->value.empty();
+  if (auto *ai = t->getIntStatic())
+    return ai->value != 0;
+  if (auto *ab = t->getBoolStatic())
+    return ab->value;
+  return std::nullopt;
+}
+
 /// Return a partial type call `Partial(args, kwargs, fn, mask)` for a given function
 /// and a mask.
 /// @param mask a 0-1 vector whose size matches the number of function arguments.

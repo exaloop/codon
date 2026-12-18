@@ -79,9 +79,7 @@ TranslateContext::add(TranslateItem::Kind kind, const std::string &name, void *t
 void TranslateContext::addSeries(codon::ir::SeriesFlow *s) { series.push_back(s); }
 void TranslateContext::popSeries() { series.pop_back(); }
 
-codon::ir::Module *TranslateContext::getModule() const {
-  return dynamic_cast<codon::ir::Module *>(bases[0]->getModule());
-}
+codon::ir::Module *TranslateContext::getModule() const { return cache->module; }
 codon::ir::BodiedFunc *TranslateContext::getBase() const { return bases.back(); }
 codon::ir::SeriesFlow *TranslateContext::getSeries() const { return series.back(); }
 

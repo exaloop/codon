@@ -419,27 +419,36 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   }
 
   // Realize fields
-  std::vector<ir::Type *> typeArgs;          // needed for IR
-  std::vector<std::string> names;            // needed for IR
-  std::map<std::string, SrcInfo> memberInfo; // needed for IR
-  for (size_t i = 0; i < fTypes.size(); i++) {
-    if (!realize(fTypes[i].get())) {
-      // realize(fTypes[i].get());
-      E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
-        realized->prettyString());
+  if (auto *ir = cast<ir::RefType>(lt)) {
+    std::vector<ir::Type *> typeArgs;          // needed for IR
+    std::vector<std::string> names;            // needed for IR
+    std::map<std::string, SrcInfo> memberInfo; // needed for IR
+    typeArgs.reserve(fTypes.size());
+    names.reserve(fTypes.size());
+    for (size_t i = 0; i < fTypes.size(); i++) {
+      if (!realize(fTypes[i].get())) {
+        // realize(fTypes[i].get());
+        E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
+          realized->prettyString());
+      }
+      names.emplace_back(fields[i].name);
+      typeArgs.emplace_back(makeIRType(fTypes[i]->getClass()));
+      memberInfo[fields[i].name] = fTypes[i]->getSrcInfo();
     }
-    names.emplace_back(fields[i].name);
-    typeArgs.emplace_back(makeIRType(fTypes[i]->getClass()));
-    memberInfo[fields[i].name] = fTypes[i]->getSrcInfo();
-  }
-
-  // Set IR attributes
-  if (!names.empty()) {
-    if (auto *ir = cast<ir::RefType>(lt)) {
+    // Set IR attributes
+    if (!names.empty()) {
       ir->getContents()->realize(typeArgs, names);
       ir->setAttribute(std::make_unique<ir::MemberAttribute>(memberInfo));
       ir->getContents()->setAttribute(
           std::make_unique<ir::MemberAttribute>(memberInfo));
+    }
+  } else if (!realized->isRecord() || realized->is(StdlibTypes::String) ||
+             realized->is(StdlibTypes::Bytes)) {
+    for (size_t i = 0; i < fTypes.size(); i++) {
+      if (!realize(fTypes[i].get())) {
+        E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
+          realized->prettyString());
+      }
     }
   }
   for (const auto &field : fields) {
@@ -531,8 +540,12 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
   }
   auto popFrame = [&]() {
     if (pushFrame) {
-      if (ctx->state.bases.back().hasDependents)
-        ctx->cache->deferredRealizations.clear();
+      if (ctx->state.bases.back().hasDependents) {
+        const auto &depType = ctx->state.bases.back().type;
+        std::erase_if(ctx->cache->deferredRealizations, [&](const auto &entry) {
+          return entry.second.contains(depType);
+        });
+      }
       ctx->state.bases.pop_back();
       ctx->popBlock();
       ctx->state.typecheckLevel--;

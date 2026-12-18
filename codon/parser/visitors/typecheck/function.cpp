@@ -490,8 +490,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         // call typechecking
         generics.push_back(extractClassGeneric(argType, aj)->shared_from_this());
       } else {
-        unify(extractClassGeneric(argType, aj),
-              extractType(transformType((*stmt)[ai].getType(), true)));
+        unify(extractClassGeneric(argType, aj), extractType(args[ai].getType()));
       }
       aj++;
     }
@@ -759,17 +758,20 @@ Expr *TypecheckVisitor::handleDefaultArgument(FunctionStmt *stmt, const Param &a
                                               bool isClassMember, bool isGlobal) {
   auto *defaultValue = a.getDefault();
   auto defName = fmt::format(".default.{}.{}", canonicalName, a.getName());
-  auto nctx = std::make_shared<TypeContext>(ctx->cache);
-  *nctx = *ctx;
-  nctx->state.bases.pop_back();
-  if (isClassMember) // class variable; go to the global context!
-    nctx->state.bases.erase(nctx->state.bases.begin() + 1, nctx->state.bases.end());
-  auto tv = TypecheckVisitor(nctx);
   if (cast<DictExpr>(defaultValue))
     if (auto *annotation = cast<IdExpr>(a.getType()))
       if (auto item = ctx->find(annotation->getValue()))
         if (extractType(item->getType())->is(StdlibTypes::FixedDict))
           defaultValue->setExpectedType(getStdLibType(StdlibTypes::FixedDict));
+  auto savedBases = std::move(ctx->state.bases);
+  ctx->state.bases.assign(savedBases.begin(), isClassMember ? savedBases.begin() + 1
+                                                            : savedBases.end() - 1);
+  ctx->addBlock();
+  auto restore = llvm::make_scope_exit([&] {
+    ctx->popBlock();
+    ctx->state.bases = std::move(savedBases);
+  });
+  auto tv = TypecheckVisitor(ctx);
   auto as =
       N<AssignStmt>(N<IdExpr>(defName), defaultValue, a.isValue() ? nullptr : a.getType());
   if (isClassMember) {
@@ -817,14 +819,18 @@ Stmt *TypecheckVisitor::wrapDecoratedFunction(FunctionStmt *stmt, FunctionStmt *
 
   auto a = N<AssignStmt>(N<IdExpr>(stmt->getName()), finalExpr);
   if (isClassMember) { // class method decorator
-    auto nctx = std::make_shared<TypeContext>(ctx->cache);
-    *nctx = *ctx;
-    nctx->state.bases.pop_back();
-    nctx->state.bases.erase(nctx->state.bases.begin() + 1, nctx->state.bases.end()); // global context
-    auto tv = TypecheckVisitor(nctx);
-
     auto defName = ctx->generateCanonicalName(stmt->getName());
-    preamble->addStmt(tv.transform(N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
+    {
+      auto savedBases = std::move(ctx->state.bases);
+      ctx->state.bases.assign(savedBases.begin(), savedBases.begin() + 1); // global context
+      ctx->addBlock();
+      auto restore = llvm::make_scope_exit([&] {
+        ctx->popBlock();
+        ctx->state.bases = std::move(savedBases);
+      });
+      preamble->addStmt(TypecheckVisitor(ctx).transform(
+          N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
+    }
     registerGlobal(defName);
     a->setUpdate();
 

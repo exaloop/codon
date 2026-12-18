@@ -16,6 +16,9 @@ struct StaticType : public ClassType {
 public:
   bool canRealize() const override;
   bool isInstantiated() const override;
+  TypePtr generalize(int atLevel) const override;
+  TypePtr instantiate(int atLevel, int *unboundCount,
+                      InstantiationCache *cache) const override;
   std::string realizedName() const override;
   virtual Expr *getStaticExpr() const = 0;
   virtual LiteralKind getStaticKind() = 0;
@@ -29,9 +32,6 @@ struct IntStaticType : public StaticType {
   explicit IntStaticType(Cache *cache, int64_t);
 
   int unify(Type *typ, Unification *undo) override;
-  TypePtr generalize(int atLevel) const override;
-  TypePtr instantiate(int atLevel, int *unboundCount,
-                      InstantiationCache *cache) const override;
 
   std::string debugString(char mode) const override;
   Expr *getStaticExpr() const override;
@@ -47,9 +47,6 @@ struct StrStaticType : public StaticType {
   explicit StrStaticType(Cache *cache, std::string);
 
   int unify(Type *typ, Unification *undo) override;
-  TypePtr generalize(int atLevel) const override;
-  TypePtr instantiate(int atLevel, int *unboundCount,
-                      InstantiationCache *cache) const override;
 
   std::string debugString(char mode) const override;
   Expr *getStaticExpr() const override;
@@ -64,9 +61,6 @@ struct BoolStaticType : public StaticType {
   explicit BoolStaticType(Cache *cache, bool);
 
   int unify(Type *typ, Unification *undo) override;
-  TypePtr generalize(int atLevel) const override;
-  TypePtr instantiate(int atLevel, int *unboundCount,
-                      InstantiationCache *cache) const override;
 
   std::string debugString(char mode) const override;
   Expr *getStaticExpr() const override;
