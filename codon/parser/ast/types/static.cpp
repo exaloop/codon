@@ -18,6 +18,15 @@ bool StaticType::canRealize() const { return true; }
 
 bool StaticType::isInstantiated() const { return true; }
 
+TypePtr StaticType::generalize(int atLevel) const {
+  return const_cast<StaticType *>(this)->shared_from_this();
+}
+
+TypePtr StaticType::instantiate(int atLevel, int *unboundCount,
+                                InstantiationCache *cache) const {
+  return const_cast<StaticType *>(this)->shared_from_this();
+}
+
 std::string StaticType::realizedName() const { return debugString(0); }
 
 Type *StaticType::getNonStaticType() const { return cache->findClass(name); }
@@ -39,15 +48,6 @@ int IntStaticType::unify(Type *typ, Unification *us) {
   } else {
     return -1;
   }
-}
-
-TypePtr IntStaticType::generalize(int atLevel) const {
-  return const_cast<IntStaticType *>(this)->shared_from_this();
-}
-
-TypePtr IntStaticType::instantiate(int atLevel, int *unboundCount,
-                                   InstantiationCache *cache) const {
-  return const_cast<IntStaticType *>(this)->shared_from_this();
 }
 
 std::string IntStaticType::debugString(char mode) const {
@@ -77,15 +77,6 @@ int StrStaticType::unify(Type *typ, Unification *us) {
   }
 }
 
-TypePtr StrStaticType::generalize(int atLevel) const {
-  return const_cast<StrStaticType *>(this)->shared_from_this();
-}
-
-TypePtr StrStaticType::instantiate(int atLevel, int *unboundCount,
-                                   InstantiationCache *cache) const {
-  return const_cast<StrStaticType *>(this)->shared_from_this();
-}
-
 std::string StrStaticType::debugString(char mode) const {
   return mode < 2 ? fmt::format("'{}'", escape(value))
                   : fmt::format("Literal['{}']", escape(value));
@@ -108,15 +99,6 @@ int BoolStaticType::unify(Type *typ, Unification *us) {
   } else {
     return -1;
   }
-}
-
-TypePtr BoolStaticType::generalize(int atLevel) const {
-  return const_cast<BoolStaticType *>(this)->shared_from_this();
-}
-
-TypePtr BoolStaticType::instantiate(int atLevel, int *unboundCount,
-                                    InstantiationCache *cache) const {
-  return const_cast<BoolStaticType *>(this)->shared_from_this();
 }
 
 std::string BoolStaticType::debugString(char mode) const {

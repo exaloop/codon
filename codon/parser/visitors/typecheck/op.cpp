@@ -96,66 +96,13 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
   expr->lexpr = transform(expr->getLhs(), true);
 
   // Static short-circuit
-  if (expr->getLhs()->getType()->getStaticKind() && expr->op == "&&") {
-    if (auto tb = expr->getLhs()->getType()->getBoolStatic()) {
-      if (!tb->value) {
+  if (expr->getLhs()->getType()->getStaticKind() &&
+      (expr->op == "&&" || expr->op == "||")) {
+    if (auto truth = evalStaticTrue(expr->getLhs()->getType())) {
+      const bool shortCircuit = (expr->op == "&&") ? !*truth : *truth;
+      if (shortCircuit) {
         if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(false));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ts = expr->getLhs()->getType()->getStrStatic()) {
-      if (ts->value.empty()) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(false));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ti = expr->getLhs()->getType()->getIntStatic()) {
-      if (!ti->value) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(false));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else {
-      expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
-    }
-    return;
-  } else if (expr->getLhs()->getType()->getStaticKind() && expr->op == "||") {
-    if (auto tb = expr->getLhs()->getType()->getBoolStatic()) {
-      if (tb->value) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(true));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ts = expr->getLhs()->getType()->getStrStatic()) {
-      if (!ts->value.empty()) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(true));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ti = expr->getLhs()->getType()->getIntStatic()) {
-      if (ti->value) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(true));
+          resultExpr = transform(N<BoolExpr>(*truth));
         else
           resultExpr = expr->getLhs();
       } else {
@@ -172,72 +119,16 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
   TypeContext::ConditionFacts combinedFacts;
   if (isLogical) {
     auto lf = extractConditionFacts(expr->getLhs());
-    auto saved = ctx->state.narrowings;
-    auto *savedEffect = ctx->state.activeStmtEffect;
-    ctx->state.activeStmtEffect = nullptr;
-    if (expr->getOp() == "&&")
-      applyNarrowingFacts(lf.onTrue);
-    else
-      applyNarrowingFacts(lf.onFalse);
+    const bool isAnd = expr->getOp() == "&&";
+    NarrowingScope scope(ctx.get());
+    scope.enter(isAnd ? &lf.onTrue : &lf.onFalse);
     expr->rexpr = transform(expr->getRhs(), true);
     auto rf = extractConditionFacts(expr->getRhs());
-    auto afterRhs = std::move(ctx->state.narrowings);
-    ctx->state.activeStmtEffect = savedEffect;
-    ctx->state.narrowings = std::move(saved);
-    for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
-      auto aft = afterRhs.find(it->first);
-      if (aft == afterRhs.end()) {
-        auto killedPath = it->first;
-        it = ctx->state.narrowings.erase(it);
-        if (ctx->state.activeStmtEffect)
-          ctx->state.activeStmtEffect->killed.push_back(killedPath);
-      } else {
-        if (aft->second.stale && !it->second.stale) {
-          it->second.stale = true;
-          if (ctx->state.activeStmtEffect)
-            ctx->state.activeStmtEffect->callsOccurred = true;
-        }
-        ++it;
-      }
-    }
-    auto intersectFacts = [](const TypeContext::NarrowingMap &a,
-                             const TypeContext::NarrowingMap &b) {
-      TypeContext::NarrowingMap out;
-      for (const auto &[path, fa] : a) {
-        if (auto bit = b.find(path); bit != b.end()) {
-          if (fa.targetType && bit->second.targetType && fa.targetType->canRealize() &&
-              bit->second.targetType->canRealize() &&
-              fa.targetType->realizedName() == bit->second.targetType->realizedName()) {
-            auto merged = fa;
-            merged.stale = fa.stale || bit->second.stale;
-            out[path] = std::move(merged);
-          }
-        }
-      }
-      return out;
-    };
-    if (expr->getOp() == "&&") {
-      // Union
-      for (const auto &[path, f] : lf.onTrue) {
-        if (auto aft = afterRhs.find(path); aft != afterRhs.end()) {
-          combinedFacts.onTrue[path] = aft->second;
-        }
-      }
-      for (const auto &[path, f] : rf.onTrue)
-        combinedFacts.onTrue[path] = f;
-      // Intersection
-      combinedFacts.onFalse = intersectFacts(lf.onFalse, rf.onFalse);
-    } else {
-      // Same as above
-      combinedFacts.onTrue = intersectFacts(lf.onTrue, rf.onTrue);
-      for (const auto &[path, f] : lf.onFalse) {
-        if (auto aft = afterRhs.find(path); aft != afterRhs.end()) {
-          combinedFacts.onFalse[path] = aft->second;
-        }
-      }
-      for (const auto &[path, f] : rf.onFalse)
-        combinedFacts.onFalse[path] = f;
-    }
+    auto afterRhs = scope.leave();
+    auto merged = scope.base;
+    intersectNarrowings(merged, afterRhs);
+    scope.commit(std::move(merged));
+    combinedFacts = combineLogicalConditionFacts(isAnd, lf, rf, afterRhs);
   } else {
     expr->rexpr = transform(expr->getRhs(), true);
   }
@@ -1007,21 +898,14 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
         auto members = uCls->getUnion()->getRealizationTypes();
         if (members.size() == 2) {
           // Union[X,Y] is None (true/false known for real)
-          bool imm = false;
-          if (auto path = extractNarrowingPath(expr->getLhs(), &imm)) {
-            Type *other = nullptr;
-            if (members[0]->is(StdlibTypes::NoneType))
-              other = members[1];
-            else if (members[1]->is(StdlibTypes::NoneType))
-              other = members[0];
-            if (other && other->canRealize()) {
-              TypeContext::ConditionFacts cf;
-              cf.onTrue[*path] = {
-                  getStdLibType(StdlibTypes::NoneType)->shared_from_this(), false, imm};
-              cf.onFalse[*path] = {other->shared_from_this(), false, imm};
-              ctx->state.condFacts[transformed] = std::move(cf);
-            }
-          }
+          Type *other = nullptr;
+          if (members[0]->is(StdlibTypes::NoneType))
+            other = members[1];
+          else if (members[1]->is(StdlibTypes::NoneType))
+            other = members[0];
+          if (other && other->canRealize())
+            setConditionFacts(transformed, expr->getLhs(),
+                              getStdLibType(StdlibTypes::NoneType), other);
         }
       }
       return transformed;
@@ -1057,14 +941,8 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
                       expr->getLhs())));
       if (transformed && inner && inner->canRealize()) {
         // Optional is None: do narrowing
-        bool imm = false;
-        if (auto path = extractNarrowingPath(expr->getLhs(), &imm)) {
-          TypeContext::ConditionFacts cf;
-          cf.onTrue[*path] = {getStdLibType(StdlibTypes::NoneType)->shared_from_this(),
-                              false, imm};
-          cf.onFalse[*path] = {inner->shared_from_this(), false, imm};
-          ctx->state.condFacts[transformed] = std::move(cf);
-        }
+        setConditionFacts(transformed, expr->getLhs(),
+                          getStdLibType(StdlibTypes::NoneType), inner);
       }
       return transformed;
     }

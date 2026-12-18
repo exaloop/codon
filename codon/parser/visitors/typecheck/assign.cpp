@@ -436,14 +436,8 @@ Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
           if (auto *inner = extractClassGeneric(lhsCls)->getClass();
               inner && inner->canRealize()) {
             bool ok = rhsCls->realizedName() == inner->realizedName();
-            if (!ok && getClass(inner)->hasRTTI() && getClass(rhsCls)->hasRTTI()) {
-              for (auto &m : getMRO(rhsCls)) {
-                if (m->unify(inner, nullptr) >= 0) {
-                  ok = true;
-                  break;
-                }
-              }
-            }
+            if (!ok && getClass(inner)->hasRTTI() && getClass(rhsCls)->hasRTTI())
+              ok = isSubtypeMRO(rhsCls, inner);
             if (ok) {
               assignFact = {rhsCls->shared_from_this(), false, lhsImm};
             }
@@ -452,13 +446,8 @@ Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
                    !rhsCls->is(StdlibTypes::NoneType)) {
           assignFact = {rhsCls->shared_from_this(), false, lhsImm};
         } else if (getClass(lhsCls)->hasRTTI() && getClass(rhsCls)->hasRTTI() &&
-                   lhsCls->name != rhsCls->name) {
-          for (auto &m : getMRO(rhsCls)) {
-            if (m->unify(lhsCls, nullptr) >= 0) {
-              assignFact = {rhsCls->shared_from_this(), false, lhsImm};
-              break;
-            }
-          }
+                   lhsCls->name != rhsCls->name && isSubtypeMRO(rhsCls, lhsCls)) {
+          assignFact = {rhsCls->shared_from_this(), false, lhsImm};
         }
         if (assignFact) {
           ctx->state.narrowings[*lhsPath] = *assignFact;

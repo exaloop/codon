@@ -225,6 +225,33 @@ Expr *TypecheckVisitor::transformArray(CallExpr *expr) {
   return nullptr;
 }
 
+Expr *TypecheckVisitor::expandClassInfoOr(const std::string &fnName, Expr *srcObj,
+                                          const std::vector<Expr *> &targets) {
+  auto makeBool = [&](bool val) -> Expr * {
+    auto *res = N<BoolExpr>(val);
+    if (!isTypeExpr(srcObj) && hasSideEffect(srcObj))
+      return transform(N<StmtExpr>(N<ExprStmt>(srcObj), res));
+    return transform(res);
+  };
+  if (targets.empty())
+    return makeBool(false);
+  Stmt *bind = nullptr;
+  Expr *targetObj = srcObj;
+  if (!isTypeExpr(srcObj) && hasSideEffect(srcObj)) {
+    auto tmp = getTemporaryVar("inst");
+    bind = N<AssignStmt>(N<IdExpr>(tmp), srcObj);
+    targetObj = N<IdExpr>(tmp);
+  }
+  Expr *result = N<BoolExpr>(false);
+  for (auto *t : targets) {
+    result = N<BinaryExpr>(result, "||",
+                           N<CallExpr>(N<IdExpr>(fnName), clone(targetObj), t));
+  }
+  if (bind)
+    result = N<StmtExpr>(bind, result);
+  return transform(result);
+}
+
 /// Transform isinstance / static.isinstance method to a static or runtime boolean
 /// expression. Special cases:
 ///   `isinstance(obj, ByVal)` is True if `type(obj)` is a tuple type
@@ -257,26 +284,6 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
     return transform(res);
   };
 
-  auto expandOr = [&](Expr *srcObj, const std::vector<Expr *> &targets) -> Expr * {
-    if (targets.empty())
-      return makeBool(false, srcObj);
-    Stmt *bind = nullptr;
-    Expr *targetObj = srcObj;
-    if (!isTypeExpr(srcObj) && hasSideEffect(srcObj)) {
-      auto tmp = getTemporaryVar("inst");
-      bind = N<AssignStmt>(N<IdExpr>(tmp), srcObj);
-      targetObj = N<IdExpr>(tmp);
-    }
-    Expr *result = N<BoolExpr>(false);
-    for (auto *t : targets) {
-      result = N<BinaryExpr>(result, "||",
-                             N<CallExpr>(N<IdExpr>(fnName), clone(targetObj), t));
-    }
-    if (bind)
-      result = N<StmtExpr>(bind, result);
-    return transform(result);
-  };
-
   typ = extractClassType(typ);
   auto &typExpr = (*expr)[1].value;
   TupleExpr *tupExpr = cast<TupleExpr>(typExpr);
@@ -288,7 +295,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
     targets.reserve(tupExpr->size());
     for (auto *i : *tupExpr)
       targets.push_back(clone(i));
-    return expandOr(objExpr, targets);
+    return expandClassInfoOr(fnName, objExpr, targets);
   }
 
   auto tei = cast<IdExpr>(typExpr);
@@ -336,14 +343,11 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
 
   // Check exact / generic static type match
   if (targetClass->name == typ->name) {
-    types::Type::Unification us;
     // Let LiteralTuple typecheck with isinstance(obj, Tuple[...])
     auto storage = typ->literalTuple && !targetClass->literalTuple
                        ? getTupleStorageType(typ)
                        : nullptr;
-    auto s = (storage ? storage.get() : typ)->unify(targetType, &us);
-    us.undo();
-    if (s >= 0)
+    if (canUnify(storage ? storage.get() : typ, targetType))
       return makeBool(true, objExpr);
   }
 
@@ -359,19 +363,13 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
         return nullptr;
       targets.push_back(N<IdExpr>(rm->getClass()->realizedName()));
     }
-    return expandOr(objExpr, targets);
+    return expandClassInfoOr(fnName, objExpr, targets);
   }
 
   // Compile-time RTTI superclass match
-  if (getClass(targetClass)->hasRTTI() && getClass(typ)->hasRTTI()) {
-    for (auto &tx : getMRO(typ)) {
-      types::Type::Unification us;
-      auto s = tx->unify(targetType, &us);
-      us.undo();
-      if (s >= 0)
-        return makeBool(true, objExpr);
-    }
-  }
+  if (getClass(targetClass)->hasRTTI() && getClass(typ)->hasRTTI() &&
+      isSubtypeMRO(typ, targetType))
+    return makeBool(true, objExpr);
 
   if (!allowDynamic || objIsType)
     return makeBool(false, objExpr);
@@ -391,13 +389,10 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
         !src->is(StdlibTypes::Optional) && !src->getUnion())
       return src->literalTuple ? MatchKind::Always : MatchKind::Never;
     if (dstCls->name == src->name) {
-      types::Type::Unification us;
       auto storage = src->literalTuple && !dstCls->literalTuple
                          ? getTupleStorageType(src)
                          : nullptr;
-      auto s = (storage ? storage.get() : src)->unify(dst, &us);
-      us.undo();
-      if (s >= 0)
+      if (canUnify(storage ? storage.get() : src, dst))
         return MatchKind::Always;
       if (!src->getUnion())
         return MatchKind::Never;
@@ -432,20 +427,10 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
     if (src->is(StdlibTypes::PyObject) && dstCls->is(StdlibTypes::PyObject))
       return MatchKind::Dynamic;
     if (getClass(dstCls)->hasRTTI() && getClass(src)->hasRTTI()) {
-      for (auto &tx : getMRO(src)) {
-        types::Type::Unification us;
-        auto s = tx->unify(dst, &us);
-        us.undo();
-        if (s >= 0)
-          return MatchKind::Always;
-      }
-      for (auto &tx : getMRO(dstCls)) {
-        types::Type::Unification us;
-        auto s = tx->unify(src, &us);
-        us.undo();
-        if (s >= 0)
-          return MatchKind::Dynamic;
-      }
+      if (isSubtypeMRO(src, dst))
+        return MatchKind::Always;
+      if (isSubtypeMRO(dstCls, src))
+        return MatchKind::Dynamic;
     }
     return MatchKind::Never;
   };
@@ -479,9 +464,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
     for (const auto &[tag, kind] : matches) {
       auto *tagArg = clone(targetObj);
       tagArg->setAttribute(Attr::ExprNoNarrow);
-      Expr *tagCheck = N<BinaryExpr>(
-          N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_get_tag"), tagArg),
-          "==", N<IntExpr>(tag));
+      Expr *tagCheck = makeUnionTagCheck(tagArg, tag);
       Expr *clause = tagCheck;
       if (kind == MatchKind::Dynamic) {
         auto *rm = realize(unionTypes[tag]);
@@ -489,8 +472,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
           return nullptr;
         auto *dataArg = clone(targetObj);
         dataArg->setAttribute(Attr::ExprNoNarrow);
-        Expr *data = N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_get_data"),
-                                 dataArg, N<IdExpr>(rm->getClass()->realizedName()));
+        Expr *data = makeUnionGetData(dataArg, rm->getClass());
         clause = N<BinaryExpr>(
             tagCheck, "&&",
             N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), data, clone(typExpr)));
@@ -502,21 +484,16 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
     auto *transformed = transform(result);
     if (transformed && targetType->canRealize()) {
       // Handle narrowing
-      bool imm = false;
-      if (auto path = extractNarrowingPath(objExpr, &imm)) {
-        TypeContext::ConditionFacts cf;
-        cf.onTrue[*path] = {targetType->shared_from_this(), false, imm};
-        if (unionTypes.size() == 2 && matches.size() == 1 &&
-            matches.front().second == MatchKind::Always) {
-          // If we have 2-union case such as isinstance(int|str,int),
-          // mark onFalse to str (if it's not int, obviously)
-          auto *other = unionTypes[1 - matches.front().first]->getClass();
-          if (other && other->canRealize() && !other->is(StdlibTypes::NoneType)) {
-            cf.onFalse[*path] = {other->shared_from_this(), false, imm};
-          }
-        }
-        ctx->state.condFacts[transformed] = std::move(cf);
+      Type *onFalse = nullptr;
+      if (unionTypes.size() == 2 && matches.size() == 1 &&
+          matches.front().second == MatchKind::Always) {
+        // If we have 2-union case such as isinstance(int|str,int),
+        // mark onFalse to str (if it's not int, obviously)
+        auto *other = unionTypes[1 - matches.front().first]->getClass();
+        if (other && other->canRealize() && !other->is(StdlibTypes::NoneType))
+          onFalse = other;
       }
+      setConditionFacts(transformed, objExpr, targetType, onFalse);
     }
     return transformed;
   }
@@ -532,16 +509,9 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
       auto *transformed = transform(N<CallExpr>(
           N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "_isinstance")),
           objExpr, N<IdExpr>(StdlibTypes::NoneType)));
-      if (transformed && inner->canRealize()) {
-        bool imm = false;
-        if (auto path = extractNarrowingPath(objExpr, &imm)) {
-          TypeContext::ConditionFacts cf;
-          cf.onTrue[*path] = {getStdLibType(StdlibTypes::NoneType)->shared_from_this(),
-                              false, imm};
-          cf.onFalse[*path] = {inner->shared_from_this(), false, imm};
-          ctx->state.condFacts[transformed] = std::move(cf);
-        }
-      }
+      if (transformed && inner->canRealize())
+        setConditionFacts(transformed, objExpr, getStdLibType(StdlibTypes::NoneType),
+                          inner);
       return transformed;
     }
     auto innerKind = classify(classify, inner, targetType);
@@ -551,27 +521,13 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
       auto *transformed = transform(N<CallExpr>(
           N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "_isinstance")),
           objExpr, typExpr));
-      if (transformed) {
-        bool imm = false;
-        if (auto path = extractNarrowingPath(objExpr, &imm)) {
-          TypeContext::ConditionFacts cf;
-          cf.onTrue[*path] = {targetType->shared_from_this(), false, imm};
-          ctx->state.condFacts[transformed] = std::move(cf);
-        }
-      }
+      setConditionFacts(transformed, objExpr, targetType);
       return transformed;
     }
     if (innerKind == MatchKind::Always) {
       auto *transformed = transform(N<CallExpr>(
           N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "__has__")), objExpr));
-      if (transformed && inner->canRealize()) {
-        bool imm = false;
-        if (auto path = extractNarrowingPath(objExpr, &imm)) {
-          TypeContext::ConditionFacts cf;
-          cf.onTrue[*path] = {inner->shared_from_this(), false, imm};
-          ctx->state.condFacts[transformed] = std::move(cf);
-        }
-      }
+      setConditionFacts(transformed, objExpr, inner);
       return transformed;
     }
     Stmt *bind = nullptr;
@@ -597,14 +553,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
     auto *transformed = transform(
         N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Any, instCall)),
                     objExpr, (*expr)[1].getExpr()));
-    if (transformed && targetType->canRealize()) {
-      bool imm = false;
-      if (auto path = extractNarrowingPath(objExpr, &imm)) {
-        TypeContext::ConditionFacts cf;
-        cf.onTrue[*path] = {targetType->shared_from_this(), false, imm};
-        ctx->state.condFacts[transformed] = std::move(cf);
-      }
-    }
+    setConditionFacts(transformed, objExpr, targetType);
     return transformed;
   }
 
@@ -618,14 +567,7 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
         auto *transformed = transform(N<CallExpr>(
             N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, instCall)), objExpr,
             (*expr)[1].getExpr()));
-        if (transformed && targetType->canRealize()) {
-          bool imm = false;
-          if (auto path = extractNarrowingPath(objExpr, &imm)) {
-            TypeContext::ConditionFacts cf;
-            cf.onTrue[*path] = {targetType->shared_from_this(), false, imm};
-            ctx->state.condFacts[transformed] = std::move(cf);
-          }
-        }
+        setConditionFacts(transformed, objExpr, targetType);
         return transformed;
       }
       us.undo();
@@ -650,8 +592,20 @@ Expr *TypecheckVisitor::transformIsSubclass(CallExpr *expr) {
   clsExpr = expr->begin()->value;
   rawTyp = clsExpr->getClassType();
 
-  // Python interop
+  // Expand issubclass(x, (a, b)) into series of issubclass (also handles pyobj tuples)
   auto &typExpr = (*expr)[1].value;
+  TupleExpr *tupExpr = cast<TupleExpr>(typExpr);
+  if (!tupExpr && cast<CallExpr>(typExpr) && typExpr->getOrigExpr())
+    tupExpr = cast<TupleExpr>(typExpr->getOrigExpr());
+  if (tupExpr) {
+    std::vector<Expr *> targets;
+    targets.reserve(tupExpr->size());
+    for (auto *i : *tupExpr)
+      targets.push_back(clone(i));
+    return expandClassInfoOr(StdlibTypes::IsSubclass, clsExpr, targets);
+  }
+
+  // Python interop
   if (typExpr->getType()->is(StdlibTypes::PyObject) &&
       rawTyp->is(StdlibTypes::PyObject)) {
     return transform(
@@ -668,35 +622,28 @@ Expr *TypecheckVisitor::transformIsSubclass(CallExpr *expr) {
   if (!clsType || !clsType->canRealize())
     return nullptr;
 
-  // Expand issubclass(x, (a, b)) into series of issubclass
-  TupleExpr *tupExpr = cast<TupleExpr>(typExpr);
-  if (!tupExpr && cast<CallExpr>(typExpr) && typExpr->getOrigExpr())
-    tupExpr = cast<TupleExpr>(typExpr->getOrigExpr());
-  if (tupExpr) {
-    Expr *result = N<BoolExpr>(false);
-    for (auto *i : *tupExpr) {
-      result = N<BinaryExpr>(
-          result, "||",
-          N<CallExpr>(N<IdExpr>(StdlibTypes::IsSubclass), clone(clsExpr), clone(i)));
-    }
-    return transform(result);
-  }
+  auto makeBool = [&](bool val) -> Expr * {
+    auto *res = N<BoolExpr>(val);
+    if (!isTypeExpr(clsExpr) && hasSideEffect(clsExpr))
+      return transform(N<StmtExpr>(N<ExprStmt>(clsExpr), res));
+    return transform(res);
+  };
 
   // Pseudotypes
   auto tei = cast<IdExpr>(typExpr);
   if (isTypeExpr(typExpr) && extractType(typExpr)->is(StdlibTypes::Type)) {
-    return transform(N<BoolExpr>(clsType->is(StdlibTypes::Type)));
+    return makeBool(clsType->is(StdlibTypes::Type));
   } else if (tei &&
              tei->getValue() == StdlibTypes::Type + "[" + StdlibTypes::Tuple + "]") {
-    return transform(N<BoolExpr>(clsType->is(StdlibTypes::Tuple)));
+    return makeBool(clsType->is(StdlibTypes::Tuple));
   } else if (tei &&
              tei->getValue() == StdlibTypes::Type + "[" + StdlibTypes::ByVal + "]") {
-    return transform(N<BoolExpr>(clsType->isRecord()));
+    return makeBool(clsType->isRecord());
   } else if (tei &&
              tei->getValue() == StdlibTypes::Type + "[" + StdlibTypes::ByRef + "]") {
-    return transform(N<BoolExpr>(!clsType->isRecord()));
+    return makeBool(!clsType->isRecord());
   } else if (typExpr->getType()->is(StdlibTypes::PyObject)) {
-    return transform(N<BoolExpr>(false));
+    return makeBool(false);
   }
 
   typExpr = transformType(typExpr);
@@ -708,45 +655,35 @@ Expr *TypecheckVisitor::transformIsSubclass(CallExpr *expr) {
     return nullptr;
 
   if (targetClass->is(StdlibTypes::LiteralTuple))
-    return transform(N<BoolExpr>(clsType->literalTuple));
+    return makeBool(clsType->literalTuple);
 
   if (targetClass->name == clsType->name) {
-    types::Type::Unification us;
     auto storage = clsType->literalTuple && !targetClass->literalTuple
                        ? getTupleStorageType(clsType)
                        : nullptr;
-    auto s = (storage ? storage.get() : clsType)->unify(targetType, &us);
-    us.undo();
-    if (s >= 0)
-      return transform(N<BoolExpr>(true));
+    if (canUnify(storage ? storage.get() : clsType, targetType))
+      return makeBool(true);
   }
 
   if (auto *targetUnion = targetType->getUnion();
       targetUnion && targetUnion->canRealize()) {
-    Expr *result = N<BoolExpr>(false);
-    for (auto *m : targetUnion->getRealizationTypes()) {
+    auto members = targetUnion->getRealizationTypes();
+    std::vector<Expr *> targets;
+    targets.reserve(members.size());
+    for (auto *m : members) {
       auto *rm = realize(m);
       if (!rm)
         return nullptr;
-      result =
-          N<BinaryExpr>(result, "||",
-                        N<CallExpr>(N<IdExpr>(StdlibTypes::IsSubclass), clone(clsExpr),
-                                    N<IdExpr>(rm->getClass()->realizedName())));
+      targets.push_back(N<IdExpr>(rm->getClass()->realizedName()));
     }
-    return transform(result);
+    return expandClassInfoOr(StdlibTypes::IsSubclass, clsExpr, targets);
   }
 
-  if (getClass(targetClass)->hasRTTI() && getClass(clsType)->hasRTTI()) {
-    for (auto &tx : getMRO(clsType)) {
-      types::Type::Unification us;
-      auto s = tx->unify(targetType, &us);
-      us.undo();
-      if (s >= 0)
-        return transform(N<BoolExpr>(true));
-    }
-  }
+  if (getClass(targetClass)->hasRTTI() && getClass(clsType)->hasRTTI() &&
+      isSubtypeMRO(clsType, targetType))
+    return makeBool(true);
 
-  return transform(N<BoolExpr>(false));
+  return makeBool(false);
 }
 
 /// Transform hasattr method to a static boolean expression.

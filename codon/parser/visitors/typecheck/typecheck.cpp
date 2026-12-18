@@ -394,15 +394,8 @@ void TypecheckVisitor::visit(SuiteStmt *stmt) {
     s = transform(s);
     ctx->state.activeStmtEffect = prevEff;
     if (s) {
-      if (prevEff && !eff.empty()) {
-        for (const auto &p : eff.killed)
-          prevEff->killed.push_back(p);
-        for (const auto &f : eff.killedFields)
-          prevEff->killedFields.push_back(f);
-        prevEff->callsOccurred |= eff.callsOccurred;
-        for (const auto &[p, f] : eff.added)
-          prevEff->added[p] = f;
-      }
+      if (prevEff && !eff.empty())
+        prevEff->mergeFrom(eff);
       Stmt *effectTarget = nullptr;
       if (!cast<SuiteStmt>(s)) {
         done &= s->isDone();
@@ -420,16 +413,8 @@ void TypecheckVisitor::visit(SuiteStmt *stmt) {
         if (!s->isDone() || (effectTarget && !effectTarget->isDone()))
           effectTarget = nullptr;
       }
-      if (effectTarget && !eff.empty()) {
-        auto &stored = ctx->state.stmtEffects[effectTarget];
-        for (const auto &p : eff.killed)
-          stored.killed.push_back(p);
-        for (const auto &f : eff.killedFields)
-          stored.killedFields.push_back(f);
-        stored.callsOccurred |= eff.callsOccurred;
-        for (const auto &[p, f] : eff.added)
-          stored.added[p] = f;
-      }
+      if (effectTarget && !eff.empty())
+        ctx->state.stmtEffects[effectTarget].mergeFrom(eff);
     }
   }
   stmt->items = stmts;

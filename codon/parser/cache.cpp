@@ -111,12 +111,7 @@ ir::Type *Cache::realizeType(types::ClassType *type,
 static void translatePendingRealizations(Cache &cache) {
   if (cache.pendingRealizations.empty())
     return;
-
-  // translateStmts initializes globals, visits its argument, then visits every
-  // cached function to translate any remaining specializations. Preserve the
-  // first visit without repeating that sweep for each entry it already consumed.
-  auto *first = cache.functions.at(cache.pendingRealizations.begin()->first).ast;
-  TranslateVisitor(cache.codegenCtx).translateStmts(first);
+  TranslateVisitor(cache.codegenCtx).translateStmts(nullptr);
 }
 
 ir::Func *Cache::realizeFunction(types::FuncType *type,

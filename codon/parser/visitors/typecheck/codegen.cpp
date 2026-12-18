@@ -51,6 +51,41 @@ SuiteStmt *TypecheckVisitor::generateFunctionCallInternalAST(FuncType *type) {
   return N<SuiteStmt>(items);
 }
 
+Expr *TypecheckVisitor::makeUnionTagCheck(Expr *unionExpr, size_t tag) {
+  return N<BinaryExpr>(
+      N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
+                  unionExpr),
+      "==", N<IntExpr>(tag));
+}
+
+Expr *TypecheckVisitor::makeUnionGetData(Expr *unionExpr, Type *memberType) {
+  return N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
+                     unionExpr, N<IdExpr>(memberType->realizedName()));
+}
+
+Expr *TypecheckVisitor::makeUnionTypeExpr(const std::map<std::string, Type *> &members) {
+  if (members.size() <= 1)
+    return nullptr;
+  std::vector<Expr *> args;
+  args.reserve(members.size());
+  for (const auto &name : members | std::views::keys)
+    args.push_back(N<IdExpr>(name));
+  return N<InstantiateExpr>(N<IdExpr>(StdlibTypes::Union), std::move(args));
+}
+
+std::vector<std::pair<std::string, Type *>>
+TypecheckVisitor::unpackFixedDictArgs(Type *tupleType, Type *fixedDictType) const {
+  std::vector<std::pair<std::string, Type *>> arguments;
+  for (auto &generic : tupleType->getClass()->generics)
+    arguments.emplace_back("", generic.getType());
+  auto id = getIntLiteral(fixedDictType);
+  const auto &names = ctx->cache->generatedTupleNames[id];
+  auto keywords = extractClassGeneric(fixedDictType, 1)->getClass();
+  for (size_t index = 0; index < keywords->generics.size(); ++index)
+    arguments.emplace_back(names[index], keywords->generics[index].getType());
+  return arguments;
+}
+
 SuiteStmt *TypecheckVisitor::generateUnionNewAST(const FuncType *type) {
   auto unionType = type->funcParent->getUnion();
   seqassert(unionType, "expected union, got {}", *(type->funcParent));
@@ -92,32 +127,20 @@ SuiteStmt *TypecheckVisitor::generateUnionIteratorAST(FuncType *type) {
     iterableAlternatives[tag] = true;
     ctx->popBlock();
   }
-  Expr *elementType = nullptr;
   // Distinct containers with the same element type need no per-element union box.
-  if (elements.size() > 1) {
-    std::vector<Expr *> members;
-    for (const auto &name : elements | std::views::keys)
-      members.push_back(N<IdExpr>(name));
-    elementType = N<InstantiateExpr>(N<IdExpr>(StdlibTypes::Union), members);
-  }
+  Expr *elementType = makeUnionTypeExpr(elements);
   auto suite = N<SuiteStmt>();
   for (size_t tag = 0; tag < alternatives.size(); ++tag) {
     if (!iterableAlternatives[tag])
       continue;
-    auto iterable =
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
-                    N<IdExpr>("union"), N<IdExpr>(alternatives[tag]->realizedName()));
+    auto iterable = makeUnionGetData(N<IdExpr>("union"), alternatives[tag]);
     Expr *iterator = N<CallExpr>(N<DotExpr>(iterable, "__iter__"));
     if (elementType)
       iterator = N<CallExpr>(
           N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_iter_union")), iterator,
           clone(elementType));
-    suite->addStmt(N<IfStmt>(
-        N<BinaryExpr>(
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
-                        N<IdExpr>("union")),
-            "==", N<IntExpr>(tag)),
-        N<ReturnStmt>(iterator)));
+    suite->addStmt(
+        N<IfStmt>(makeUnionTagCheck(N<IdExpr>("union"), tag), N<ReturnStmt>(iterator)));
   }
   suite->addStmt(clone(type->ast->getSuite()));
   return suite;
@@ -164,22 +187,12 @@ SuiteStmt *TypecheckVisitor::generateUnionBinaryAST(FuncType *type) {
       Expr *rightValue = N<IdExpr>("right");
       Expr *condition = nullptr;
       if (left->getUnion()) {
-        leftValue = N<CallExpr>(
-            N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")), leftValue,
-            N<IdExpr>(leftTypes[leftTag]->realizedName()));
-        condition = N<BinaryExpr>(
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
-                        N<IdExpr>("left")),
-            "==", N<IntExpr>(leftTag));
+        leftValue = makeUnionGetData(leftValue, leftTypes[leftTag]);
+        condition = makeUnionTagCheck(N<IdExpr>("left"), leftTag);
       }
       if (right->getUnion()) {
-        rightValue = N<CallExpr>(
-            N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
-            rightValue, N<IdExpr>(rightTypes[rightTag]->realizedName()));
-        Expr *selected = N<BinaryExpr>(
-            N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
-                        N<IdExpr>("right")),
-            "==", N<IntExpr>(rightTag));
+        rightValue = makeUnionGetData(rightValue, rightTypes[rightTag]);
+        Expr *selected = makeUnionTagCheck(N<IdExpr>("right"), rightTag);
         condition = condition ? N<BinaryExpr>(condition, "&&", selected) : selected;
       }
       candidates.emplace_back(condition,
@@ -188,13 +201,7 @@ SuiteStmt *TypecheckVisitor::generateUnionBinaryAST(FuncType *type) {
   }
   // Keep a shared native result type, such as ndarray[bool] for array comparisons.
   // Arithmetic can return different dtypes across branches, requiring a result union.
-  Expr *resultType = nullptr;
-  if (results.size() > 1) {
-    std::vector<Expr *> members;
-    for (const auto &name : results | std::views::keys)
-      members.push_back(N<IdExpr>(name));
-    resultType = N<InstantiateExpr>(N<IdExpr>(StdlibTypes::Union), members);
-  }
+  Expr *resultType = makeUnionTypeExpr(results);
   auto suite = N<SuiteStmt>();
   for (auto &[condition, value] : candidates) {
     if (resultType)
@@ -223,15 +230,9 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
   bool isCall = extractFuncArgType(type, 1)->is(StdlibTypes::Tuple) &&
                 extractFuncArgType(type, 2)->is(StdlibTypes::FixedDict);
   std::vector<std::pair<std::string, Type *>> arguments;
-  if (isCall) {
-    for (auto &generic : extractFuncArgType(type, 1)->getClass()->generics)
-      arguments.emplace_back("", generic.getType());
-    auto id = getIntLiteral(extractFuncArgType(type, 2));
-    const auto &names = ctx->cache->generatedTupleNames[id];
-    auto keywords = extractClassGeneric(extractFuncArgType(type, 2), 1)->getClass();
-    for (size_t index = 0; index < keywords->generics.size(); ++index)
-      arguments.emplace_back(names[index], keywords->generics[index].getType());
-  }
+  if (isCall)
+    arguments = unpackFixedDictArgs(extractFuncArgType(type, 1),
+                                    extractFuncArgType(type, 2));
   // Read saved argument packs so dispatch never repeats source argument effects.
   // Null keeps the union intact for tag tests; the original type keeps it intact
   // for union-typed parameters. Only a concrete member denotes a payload extraction.
@@ -241,22 +242,15 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
     Expr *value = name.empty() ? N<IndexExpr>(N<IdExpr>(args), N<IntExpr>(index))
                                : N<IndexExpr>(N<IdExpr>(kwargs), N<StringExpr>(name));
     if (selected && selected != original && original->getUnion())
-      value =
-          N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
-                      value, N<IdExpr>(selected->realizedName()));
+      value = makeUnionGetData(value, selected);
     return value;
   };
   std::vector<std::pair<Expr *, Expr *>> candidates;
   std::map<std::string, Type *> unionTypes;
   size_t tag = 0;
   for (auto &t : unionTyp->getRealizationTypes()) {
-    Expr *condition = N<BinaryExpr>(
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
-                    N<IdExpr>("union")),
-        "==", N<IntExpr>(tag++));
-    Expr *receiver =
-        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_data")),
-                    N<IdExpr>("union"), N<IdExpr>(t->realizedName()));
+    Expr *condition = makeUnionTagCheck(N<IdExpr>("union"), tag++);
+    Expr *receiver = makeUnionGetData(N<IdExpr>("union"), t);
     Type *typ = nullptr;
     if (isCall) {
       // Splitting N int|str arguments creates 2^N branches even if their declared
@@ -303,11 +297,8 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
             size_t argumentTag = 0;
             for (auto member : alternatives->getRealizationTypes()) {
               selected[index] = member;
-              auto matches = N<BinaryExpr>(
-                  N<CallExpr>(
-                      N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_get_tag")),
-                      argumentValue(index, nullptr, "args", "kwargs")),
-                  "==", N<IntExpr>(argumentTag++));
+              auto matches = makeUnionTagCheck(
+                  argumentValue(index, nullptr, "args", "kwargs"), argumentTag++);
               self(self, index + 1,
                    N<BinaryExpr>(clone(selectedCondition), "&&", matches));
             }
@@ -384,11 +375,7 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
       candidates.emplace_back(condition, N<DotExpr>(receiver, attr->value));
     }
   }
-  if (unionTypes.size() > 1) {
-    std::vector<Expr *> args;
-    for (auto &i : unionTypes | std::views::keys)
-      args.push_back(N<IdExpr>(i));
-    auto w = N<InstantiateExpr>(N<IdExpr>(StdlibTypes::Union), args);
+  if (auto *w = makeUnionTypeExpr(unionTypes)) {
     for (auto &[_, e] : candidates)
       e = N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_new")),
                       std::vector<Expr *>{e, clone(w)});
@@ -532,16 +519,10 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
             "invalid arguments");
   std::vector<CallArg> callArgs;
   callArgs.emplace_back("", N<NoneExpr>());
-  for (auto &g : extractFuncArgType(type, 1)->getClass()->generics) {
-    callArgs.emplace_back("", N<NoneExpr>());
-    callArgs.back().getExpr()->setType(g.getType()->shared_from_this());
-  }
-  auto id = getIntLiteral(extractFuncArgType(type, 2));
-  const auto &names = ctx->cache->generatedTupleNames[id];
-  auto kwt = extractClassGeneric(extractFuncArgType(type, 2), 1)->getClass();
-  for (size_t gi = 0; gi < kwt->generics.size(); gi++) {
-    callArgs.emplace_back(names[gi], N<NoneExpr>());
-    callArgs.back().getExpr()->setType(kwt->generics[gi].getType()->shared_from_this());
+  for (const auto &[name, argTyp] :
+       unpackFixedDictArgs(extractFuncArgType(type, 1), extractFuncArgType(type, 2))) {
+    callArgs.emplace_back(name, N<NoneExpr>());
+    callArgs.back().getExpr()->setType(argTyp->shared_from_this());
   }
 
   auto key = fmt::format("super.{}.{}({},{})", typ->realizedName(), attr->value,

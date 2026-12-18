@@ -81,34 +81,19 @@ void TypecheckVisitor::visit(WhileStmt *stmt) {
   auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
 
-  auto savedNarrowings = ctx->state.narrowings;
-  auto *outerEffect = ctx->state.activeStmtEffect;
-  ctx->state.activeStmtEffect = nullptr;
-  applyNarrowingFacts(cf.onTrue);
+  {
+    NarrowingScope scope(ctx.get());
+    scope.enter(&cf.onTrue);
 
-  ctx->state.blockLevel++;
-  stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->state.blockLevel--;
-  ctx->state.staticLoops.pop_back();
+    ctx->state.blockLevel++;
+    stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
+    ctx->state.blockLevel--;
+    ctx->state.staticLoops.pop_back();
 
-  auto afterLoop = std::move(ctx->state.narrowings);
-  ctx->state.activeStmtEffect = outerEffect;
-  ctx->state.narrowings = std::move(savedNarrowings);
-  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
-    auto aft = afterLoop.find(it->first);
-    if (aft == afterLoop.end()) {
-      auto p = it->first;
-      it = ctx->state.narrowings.erase(it);
-      if (outerEffect)
-        outerEffect->killed.push_back(p);
-    } else {
-      if (aft->second.stale) {
-        it->second.stale = true;
-        if (outerEffect)
-          outerEffect->callsOccurred = true;
-      }
-      ++it;
-    }
+    auto afterLoop = scope.leave();
+    auto merged = scope.base;
+    intersectNarrowings(merged, afterLoop);
+    scope.commit(std::move(merged));
   }
 
   // Complete while-else clause
@@ -225,34 +210,18 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
     unify(stmt->getVar()->getType(), extractClassGeneric(iterType));
 
   killLoopMutations(stmt);
-  auto savedNarrowings = ctx->state.narrowings;
-  auto *outerEffect = ctx->state.activeStmtEffect;
-  ctx->state.activeStmtEffect = nullptr;
+  {
+    NarrowingScope scope(ctx.get());
+    ctx->state.staticLoops.emplace_back();
+    ctx->state.blockLevel++;
+    stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
+    ctx->state.blockLevel--;
+    ctx->state.staticLoops.pop_back();
 
-  ctx->state.staticLoops.emplace_back();
-  ctx->state.blockLevel++;
-  stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->state.blockLevel--;
-  ctx->state.staticLoops.pop_back();
-
-  auto afterLoop = std::move(ctx->state.narrowings);
-  ctx->state.activeStmtEffect = outerEffect;
-  ctx->state.narrowings = std::move(savedNarrowings);
-  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
-    auto aft = afterLoop.find(it->first);
-    if (aft == afterLoop.end()) {
-      auto p = it->first;
-      it = ctx->state.narrowings.erase(it);
-      if (outerEffect)
-        outerEffect->killed.push_back(p);
-    } else {
-      if (aft->second.stale) {
-        it->second.stale = true;
-        if (outerEffect)
-          outerEffect->callsOccurred = true;
-      }
-      ++it;
-    }
+    auto afterLoop = scope.leave();
+    auto merged = scope.base;
+    intersectNarrowings(merged, afterLoop);
+    scope.commit(std::move(merged));
   }
 
   if (ctx->getBase()->getLoop()->flat)

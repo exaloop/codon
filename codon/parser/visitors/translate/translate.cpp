@@ -78,16 +78,16 @@ ir::Func *TranslateVisitor::apply(Cache *cache, Stmt *stmts) {
   }
   if (std::distance(block->begin(), block->end()) > before)
     ctx->mainUserStart = *std::next(block->begin(), before);
-  for (auto &f : cache->functions | std::views::values)
-    v.transform(f.ast);
+  v.transformPendingRealizations();
   return main;
 }
 
 void TranslateVisitor::translateStmts(Stmt *stmts) const {
   initializeGlobals();
-  TranslateVisitor(ctx->cache->codegenCtx).transform(stmts);
-  for (auto &f : ctx->cache->functions | std::views::values)
-    TranslateVisitor(ctx->cache->codegenCtx).transform(f.ast);
+  TranslateVisitor v(ctx->cache->codegenCtx);
+  if (stmts)
+    v.transform(stmts);
+  v.transformPendingRealizations();
 }
 
 void TranslateVisitor::initializeGlobals() const {
@@ -114,8 +114,14 @@ void TranslateVisitor::initializeGlobals() const {
 /************************************************************************************/
 
 ir::Value *TranslateVisitor::transform(Expr *expr) {
-  TranslateVisitor v(ctx);
-  v.setSrcInfo(expr->getSrcInfo());
+  auto oldSrc = getSrcInfo();
+  auto *oldResult = result;
+  setSrcInfo(expr->getSrcInfo());
+  result = nullptr;
+  auto restore = llvm::make_scope_exit([&] {
+    result = oldResult;
+    setSrcInfo(oldSrc);
+  });
 
   types::ClassType *p = nullptr;
   if (expr->hasAttribute(Attr::ExprList) || expr->hasAttribute(Attr::ExprSet) ||
@@ -126,8 +132,8 @@ ir::Value *TranslateVisitor::transform(Expr *expr) {
     p = expr->getType()->getPartial();
   }
 
-  expr->accept(v);
-  ir::Value *ir = v.result;
+  expr->accept(*this);
+  ir::Value *ir = result;
 
   if (expr->hasAttribute(Attr::ExprList) || expr->hasAttribute(Attr::ExprSet)) {
     std::vector<ir::LiteralElement> le;
@@ -259,17 +265,13 @@ public:
   std::unordered_set<std::string> ids;
 
   bool transform(Expr *expr) override {
-    IdVisitor v;
     if (expr)
-      expr->accept(v);
-    ids.insert(v.ids.begin(), v.ids.end());
+      expr->accept(*this);
     return true;
   }
   bool transform(Stmt *stmt) override {
-    IdVisitor v;
     if (stmt)
-      stmt->accept(v);
-    ids.insert(v.ids.begin(), v.ids.end());
+      stmt->accept(*this);
     return true;
   }
   void visit(IdExpr *expr) override { ids.insert(expr->getValue()); }
@@ -497,12 +499,19 @@ void TranslateVisitor::visit(StmtExpr *expr) {
 /************************************************************************************/
 
 ir::Value *TranslateVisitor::transform(Stmt *stmt) {
-  TranslateVisitor v(ctx);
-  v.setSrcInfo(stmt->getSrcInfo());
-  stmt->accept(v);
-  if (v.result)
-    ctx->getSeries()->push_back(v.result);
-  return v.result;
+  auto oldSrc = getSrcInfo();
+  auto *oldResult = result;
+  setSrcInfo(stmt->getSrcInfo());
+  result = nullptr;
+  auto restore = llvm::make_scope_exit([&] {
+    result = oldResult;
+    setSrcInfo(oldSrc);
+  });
+  stmt->accept(*this);
+  ir::Value *ir = result;
+  if (ir)
+    ctx->getSeries()->push_back(ir);
+  return ir;
 }
 
 void TranslateVisitor::defaultVisit(Stmt *n) {
@@ -744,8 +753,7 @@ void TranslateVisitor::visit(ThrowStmt *stmt) {
 }
 
 void TranslateVisitor::visit(FunctionStmt *stmt) {
-  // Process all realizations.
-  transformFunctionRealizations(stmt->getName(), stmt->hasAttribute(Attr::LLVM));
+  // Pending realizations are translated in transformPendingRealizations().
 }
 
 void TranslateVisitor::visit(ClassStmt *stmt) {
@@ -769,46 +777,59 @@ codon::ir::Type *TranslateVisitor::getType(types::Type *t) const {
   return i->getType();
 }
 
-void TranslateVisitor::transformFunctionRealizations(const std::string &name,
-                                                     bool isLLVM) {
-  for (auto &real : ctx->cache->functions[name].realizations) {
-    if (!in(ctx->cache->pendingRealizations, make_pair(name, real.first)))
+void TranslateVisitor::transformPendingRealizations() {
+  auto &pending = ctx->cache->pendingRealizations;
+  while (!pending.empty()) {
+    auto it = pending.begin();
+    auto [name, realName] = *it;
+    pending.erase(it);
+    auto fnIt = ctx->cache->functions.find(name);
+    if (fnIt == ctx->cache->functions.end())
       continue;
-    ctx->cache->pendingRealizations.erase(make_pair(name, real.first));
+    auto realIt = fnIt->second.realizations.find(realName);
+    if (realIt == fnIt->second.realizations.end())
+      continue;
 
-    LOG_TYPECHECK("[translate] generating fn {}", real.first);
-    real.second->ir->setSrcInfo(getSrcInfo());
-    const auto &ast = real.second->ast;
-    seqassert(ast, "AST not set for {}", real.first);
+    auto &real = realIt->second;
+    auto *fnAst = fnIt->second.ast;
+    auto oldSrc = getSrcInfo();
+    setSrcInfo(fnAst->getSrcInfo());
+    auto restore = llvm::make_scope_exit([&] { setSrcInfo(oldSrc); });
+
+    LOG_TYPECHECK("[translate] generating fn {}", realName);
+    real->ir->setSrcInfo(getSrcInfo());
+    const auto &ast = real->ast;
+    seqassert(ast, "AST not set for {}", realName);
     bool prof = codon::CompileProfiler::get().enabled();
     auto trStart = prof ? codon::CompileProfiler::Clock::now()
                         : codon::CompileProfiler::Clock::time_point{};
-    if (!isLLVM)
-      transformFunction(real.second->type.get(), ast, real.second->ir);
+    if (!fnAst->hasAttribute(Attr::LLVM))
+      transformFunction(real->type.get(), ast, real->ir);
     else
-      transformLLVMFunction(real.second->type.get(), ast, real.second->ir);
+      transformLLVMFunction(real->type.get(), ast, real->ir);
     if (prof) {
       double ms = std::chrono::duration<double, std::milli>(
                       codon::CompileProfiler::Clock::now() - trStart)
                       .count();
-      codon::CompileProfiler::get().recordTranslateFunc(real.first, name, ms);
+      codon::CompileProfiler::get().recordTranslateFunc(realName, name, ms);
     }
   }
 }
 
-void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionStmt *ast,
-                                         ir::Func *func) {
+std::pair<std::vector<std::string>, std::vector<int>>
+TranslateVisitor::prepareFunctionIR(const types::FuncType *type, FunctionStmt *ast,
+                                    ir::Func *func, bool skipFuncArgs) const {
   std::vector<std::string> names;
   std::vector<int> indices;
   for (int i = 0, j = 0; i < ast->size(); i++)
     if ((*ast)[i].isValue()) {
-      if (!(*type)[j]->getFunc()) {
+      if (!skipFuncArgs || !(*type)[j]->getFunc()) {
         names.push_back(ctx->cache->rev((*ast)[i].name));
         indices.push_back(i);
       }
       j++;
     }
-  if (ast->hasAttribute(Attr::CVarArg)) {
+  if (skipFuncArgs && ast->hasAttribute(Attr::CVarArg)) {
     names.pop_back();
     indices.pop_back();
   }
@@ -821,6 +842,12 @@ void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionSt
   func->setAttribute(std::make_unique<ir::KeyValueAttribute>(attr));
   for (int i = 0; i < names.size(); i++)
     func->getArgVar(names[i])->setSrcInfo((*ast)[indices[i]].getSrcInfo());
+  return {std::move(names), std::move(indices)};
+}
+
+void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionStmt *ast,
+                                         ir::Func *func) {
+  auto [names, indices] = prepareFunctionIR(type, ast, func, /*skipFuncArgs=*/true);
   // func->setUnmangledName(ctx->cache->reverseIdentifierLookup[type->ast->name]);
   if (!ast->hasAttribute(Attr::C) && !ast->hasAttribute(Attr::Internal)) {
     ctx->addBlock();
@@ -841,24 +868,9 @@ void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionSt
 
 void TranslateVisitor::transformLLVMFunction(types::FuncType *type, FunctionStmt *ast,
                                              ir::Func *func) const {
-  std::vector<std::string> names;
-  std::vector<int> indices;
-  for (int i = 0, j = 1; i < ast->size(); i++)
-    if ((*ast)[i].isValue()) {
-      names.push_back(ctx->cache->reverseIdentifierLookup[(*ast)[i].name]);
-      indices.push_back(i);
-      j++;
-    }
   auto f = cast<ir::LLVMFunc>(func);
   seqassert(f, "not a function");
-  std::unordered_map<std::string, std::string> attr;
-  if (ast->hasAttribute(Attr::FunctionAttributes))
-    attr =
-        ast->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)->attributes;
-  attr[".module"] = ast->getAttribute<ir::StringValueAttribute>(Attr::Module)->value;
-  func->setAttribute(std::make_unique<ir::KeyValueAttribute>(attr));
-  for (int i = 0; i < names.size(); i++)
-    func->getArgVar(names[i])->setSrcInfo((*ast)[indices[i]].getSrcInfo());
+  prepareFunctionIR(type, ast, func, /*skipFuncArgs=*/false);
 
   seqassert(
       ast->getSuite()->firstInBlock() &&

@@ -51,28 +51,17 @@ void TypecheckVisitor::visit(AssertStmt *stmt) {
 ///          f = exc; ...; break                       # PyExc
 ///          raise```
 void TypecheckVisitor::visit(TryStmt *stmt) {
-  auto savedNarrowings = ctx->state.narrowings;
-  auto *outerEffect = ctx->state.activeStmtEffect;
-  ctx->state.activeStmtEffect = nullptr;
+  NarrowingScope scope(ctx.get());
 
   ctx->state.blockLevel++;
   stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
   ctx->state.blockLevel--;
-  auto afterTry = std::move(ctx->state.narrowings);
+  auto afterTry = scope.leave();
 
   // Make everything potentialy stale stale
   // (any mutation/call in try may have occurred before the exception was raised).
-  auto exceptBase = savedNarrowings;
-  for (auto it = exceptBase.begin(); it != exceptBase.end();) {
-    auto aft = afterTry.find(it->first);
-    if (aft == afterTry.end()) {
-      it = exceptBase.erase(it);
-    } else {
-      if (aft->second.stale)
-        it->second.stale = true;
-      ++it;
-    }
-  }
+  auto exceptBase = scope.base;
+  intersectNarrowings(exceptBase, afterTry);
   auto joinedPost = exceptBase;
 
   std::vector<ExceptStmt *> catches;
@@ -142,7 +131,7 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
         auto t = extractClassType(c->getException());
         if (t) {
           bool exceptionOK = false;
-          for (auto &p : getMRO(t))
+          for (const auto &p : getClass(t)->mro)
             if (p->is(StdlibTypes::BaseException)) {
               exceptionOK = true;
               break;
@@ -155,23 +144,13 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
           done = false;
         }
       }
-      ctx->state.narrowings = exceptBase;
+      scope.enter(exceptBase);
       ctx->state.blockLevel++;
       c->suite = SuiteStmt::wrap(transform(c->getSuite()));
       ctx->state.blockLevel--;
-      auto afterCatch = std::move(ctx->state.narrowings);
-      if (!stmtAlwaysExits(c->getSuite())) {
-        for (auto it = joinedPost.begin(); it != joinedPost.end();) {
-          auto aft = afterCatch.find(it->first);
-          if (aft == afterCatch.end()) {
-            it = joinedPost.erase(it);
-          } else {
-            if (aft->second.stale)
-              it->second.stale = true;
-            ++it;
-          }
-        }
-      }
+      auto afterCatch = scope.leave();
+      if (!stmtAlwaysExits(c->getSuite()))
+        intersectNarrowings(joinedPost, afterCatch);
       done &= (!c->getException() || c->getException()->isDone()) &&
               c->getSuite()->isDone();
       catches.push_back(c);
@@ -187,61 +166,30 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
 
     auto val = ctx->addVar(
         pyVar, pyVar, extractType(c->getException())->shared_from_this(), getTime());
-    ctx->state.narrowings = exceptBase;
+    scope.enter(exceptBase);
     ctx->state.blockLevel++;
     c->suite = SuiteStmt::wrap(transform(c->getSuite()));
     ctx->state.blockLevel--;
-    auto afterCatch = std::move(ctx->state.narrowings);
-    if (!stmtAlwaysExits(c->getSuite())) {
-      for (auto it = joinedPost.begin(); it != joinedPost.end();) {
-        auto aft = afterCatch.find(it->first);
-        if (aft == afterCatch.end()) {
-          it = joinedPost.erase(it);
-        } else {
-          if (aft->second.stale)
-            it->second.stale = true;
-          ++it;
-        }
-      }
-    }
+    auto afterCatch = scope.leave();
+    if (!stmtAlwaysExits(c->getSuite()))
+      intersectNarrowings(joinedPost, afterCatch);
     done &= (!c->exc || c->exc->isDone()) && c->getSuite()->isDone();
     catches.push_back(c);
   }
   stmt->items = catches;
 
   if (stmt->getElse()) {
-    ctx->state.narrowings = afterTry;
+    scope.enter(afterTry);
     ctx->state.blockLevel++;
     stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
     ctx->state.blockLevel--;
     done &= stmt->getElse()->isDone();
-    auto afterElse = std::move(ctx->state.narrowings);
-    if (!stmtAlwaysExits(stmt->getElse())) {
-      for (auto it = joinedPost.begin(); it != joinedPost.end();) {
-        auto aft = afterElse.find(it->first);
-        if (aft == afterElse.end()) {
-          it = joinedPost.erase(it);
-        } else {
-          if (aft->second.stale)
-            it->second.stale = true;
-          ++it;
-        }
-      }
-    }
+    auto afterElse = scope.leave();
+    if (!stmtAlwaysExits(stmt->getElse()))
+      intersectNarrowings(joinedPost, afterElse);
   }
 
-  ctx->state.activeStmtEffect = outerEffect;
-  ctx->state.narrowings = std::move(joinedPost);
-  for (const auto &[path, oldFact] : savedNarrowings) {
-    auto it = ctx->state.narrowings.find(path);
-    if (it == ctx->state.narrowings.end()) {
-      if (outerEffect)
-        outerEffect->killed.push_back(path);
-    } else if (it->second.stale && !oldFact.stale) {
-      if (outerEffect)
-        outerEffect->callsOccurred = true;
-    }
-  }
+  scope.commit(std::move(joinedPost));
 
   if (stmt->getFinally()) {
     ctx->state.blockLevel++;

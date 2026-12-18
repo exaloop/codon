@@ -19,6 +19,140 @@ namespace codon::ast {
 
 using namespace types;
 
+void TypecheckVisitor::NarrowingScope::commit(TypeContext::NarrowingMap result,
+                                              const Stmt *stmtForEffect) {
+  committed = true;
+  ctx->state.activeStmtEffect = outerEffect;
+  auto eff = diffNarrowings(base, result, /*trackAdded=*/stmtForEffect != nullptr);
+  ctx->state.narrowings = std::move(result);
+  if (!eff.empty()) {
+    if (outerEffect)
+      outerEffect->mergeFrom(eff);
+    else if (stmtForEffect)
+      ctx->state.stmtEffects[stmtForEffect].mergeFrom(eff);
+  }
+}
+
+void TypecheckVisitor::setConditionFacts(const Expr *cond, Expr *subject,
+                                         types::Type *onTrue, types::Type *onFalse) {
+  // records onTrue/onFalse narrowing facts for a condition expression
+  if (!cond || !subject)
+    return;
+  bool imm = false;
+  auto path = extractNarrowingPath(subject, &imm);
+  if (!path)
+    return;
+  TypeContext::ConditionFacts cf;
+  if (onTrue && onTrue->canRealize())
+    cf.onTrue[*path] = {onTrue->shared_from_this(), false, imm};
+  if (onFalse && onFalse->canRealize())
+    cf.onFalse[*path] = {onFalse->shared_from_this(), false, imm};
+  if (!cf.empty())
+    ctx->state.condFacts[cond] = std::move(cf);
+}
+
+void TypecheckVisitor::intersectNarrowings(TypeContext::NarrowingMap &acc,
+                                           const TypeContext::NarrowingMap &branch) {
+  // intersects acc with branch (keeping common paths, propagating stale)
+  for (auto it = acc.begin(); it != acc.end();) {
+    auto bit = branch.find(it->first);
+    if (bit == branch.end()) {
+      it = acc.erase(it);
+    } else {
+      if (bit->second.stale)
+        it->second.stale = true;
+      ++it;
+    }
+  }
+}
+
+TypeContext::NarrowingMap TypecheckVisitor::mergeBranchNarrowings(
+    const TypeContext::NarrowingMap &base, const TypeContext::NarrowingMap &branchA,
+    bool exitsA, const TypeContext::NarrowingMap &branchB, bool exitsB) {
+  // joins two control-flow branches accounting for early-exiting branches
+  // (exitsA/exitsB)
+  if (exitsA && !exitsB)
+    return branchB;
+  if (exitsB && !exitsA)
+    return branchA;
+  auto merged = base;
+  intersectNarrowings(merged, branchA);
+  intersectNarrowings(merged, branchB);
+  return merged;
+}
+
+TypeContext::StmtNarrowingEffect
+TypecheckVisitor::diffNarrowings(const TypeContext::NarrowingMap &before,
+                                 const TypeContext::NarrowingMap &after,
+                                 bool trackAdded) {
+  // computes StmtNarrowingEffect (killed, callsOccurred, optional added) between two
+  // narrowing maps
+  TypeContext::StmtNarrowingEffect eff;
+  for (const auto &[path, oldFact] : before) {
+    auto it = after.find(path);
+    if (it == after.end()) {
+      eff.killed.push_back(path);
+    } else if (it->second.stale && !oldFact.stale) {
+      eff.callsOccurred = true;
+    }
+  }
+  if (trackAdded) {
+    for (const auto &[path, newFact] : after) {
+      auto it = before.find(path);
+      if (it == before.end() ||
+          (it->second.targetType && newFact.targetType &&
+           it->second.targetType->canRealize() && newFact.targetType->canRealize() &&
+           it->second.targetType->realizedName() !=
+               newFact.targetType->realizedName())) {
+        eff.added[path] = newFact;
+      }
+    }
+  }
+  return eff;
+}
+
+TypeContext::ConditionFacts TypecheckVisitor::combineLogicalConditionFacts(
+    bool isAnd, const TypeContext::ConditionFacts &lf,
+    const TypeContext::ConditionFacts &rf, const TypeContext::NarrowingMap &afterRhs) {
+  // merges LHS/RHS ConditionFacts for short-circuit && and ||
+  auto intersectFacts = [](const TypeContext::NarrowingMap &a,
+                           const TypeContext::NarrowingMap &b) {
+    TypeContext::NarrowingMap out;
+    for (const auto &[path, fa] : a) {
+      if (auto bit = b.find(path); bit != b.end()) {
+        if (fa.targetType && bit->second.targetType && fa.targetType->canRealize() &&
+            bit->second.targetType->canRealize() &&
+            fa.targetType->realizedName() == bit->second.targetType->realizedName()) {
+          auto merged = fa;
+          merged.stale = fa.stale || bit->second.stale;
+          out[path] = std::move(merged);
+        }
+      }
+    }
+    return out;
+  };
+  auto unionSurviving = [&](const TypeContext::NarrowingMap &lhs,
+                            const TypeContext::NarrowingMap &rhs) {
+    TypeContext::NarrowingMap out;
+    for (const auto &[path, _] : lhs) {
+      if (auto aft = afterRhs.find(path); aft != afterRhs.end())
+        out[path] = aft->second;
+    }
+    for (const auto &[path, f] : rhs)
+      out[path] = f;
+    return out;
+  };
+  TypeContext::ConditionFacts combined;
+  if (isAnd) {
+    combined.onTrue = unionSurviving(lf.onTrue, rf.onTrue);
+    combined.onFalse = intersectFacts(lf.onFalse, rf.onFalse);
+  } else {
+    combined.onTrue = intersectFacts(lf.onTrue, rf.onTrue);
+    combined.onFalse = unionSurviving(lf.onFalse, rf.onFalse);
+  }
+  return combined;
+}
+
 std::optional<TypeContext::NarrowingPath>
 TypecheckVisitor::extractNarrowingPath(Expr *e, bool *immutableOut) const {
   if (!e)

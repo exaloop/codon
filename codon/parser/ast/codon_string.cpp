@@ -558,26 +558,12 @@ Formatted formatValue(AssignStmt::UpdateMode value, bool, int, int) {
   return {std::to_string(value), true};
 }
 
-Formatted formatStruct(const std::string &name, std::vector<Field> fields, int indent,
-                       int level) {
-  level = nestedLevel(indent, level);
-  bool allSimple = true;
-  std::vector<std::string> args;
-  for (auto &value : fields) {
-    allSimple = allSimple && value.simple;
-    if (!value.value.empty())
-      args.push_back(std::move(value.value));
-  }
-  auto formatted = formatItems(std::move(args), allSimple, 1, indent, level);
-  return {name + "(" + formatted.value + ")", formatted.simple};
-}
-
 Formatted formatValue(const StringExpr::FormatSpec &value, bool attributes, int indent,
                       int level) {
   const int child = nestedLevel(indent, level);
   if (value.conversion.empty() && value.spec.empty())
     return {"", true};
-  return formatStruct(
+  return formatRecord(
       "StringExpr.FormatSpec",
       {field("conversion", formatValue(value.conversion, attributes, indent, child)),
        field("spec", formatValue(value.spec, attributes, indent, child))},
@@ -598,7 +584,7 @@ Formatted formatValue(Param::Kind value, bool, int, int) {
 
 Formatted formatValue(const Param &value, bool attributes, int indent, int level) {
   const int child = nestedLevel(indent, level);
-  return formatStruct(
+  return formatRecord(
       "Param",
       {field("name", formatValue(value.name, attributes, indent, child)),
        field("type", formatValue(value.type, attributes, indent, child)),
@@ -611,7 +597,7 @@ Formatted formatValue(const Param &value, bool attributes, int indent, int level
 Formatted formatValue(const StringExpr::String &value, bool attributes, int indent,
                       int level) {
   const int child = nestedLevel(indent, level);
-  return formatStruct(
+  return formatRecord(
       "String",
       {field("value", formatValue(value.value, attributes, indent, child)),
        field("prefix", formatValue(value.prefix, attributes, indent, child)),
@@ -622,7 +608,7 @@ Formatted formatValue(const StringExpr::String &value, bool attributes, int inde
 
 Formatted formatValue(const Pipe &value, bool attributes, int indent, int level) {
   const int child = nestedLevel(indent, level);
-  return formatStruct(
+  return formatRecord(
       "Pipe",
       {field("op", formatValue(value.op, attributes, indent, child)),
        field("expr", formatValue(value.expr, attributes, indent, child))},
@@ -631,7 +617,7 @@ Formatted formatValue(const Pipe &value, bool attributes, int indent, int level)
 
 Formatted formatValue(const CallArg &value, bool attributes, int indent, int level) {
   const int child = nestedLevel(indent, level);
-  return formatStruct(
+  return formatRecord(
       "Arg",
       {field("name", formatValue(value.name, attributes, indent, child)),
        field("value", formatValue(value.value, attributes, indent, child))},
@@ -640,7 +626,7 @@ Formatted formatValue(const CallArg &value, bool attributes, int indent, int lev
 
 Formatted formatValue(const MatchCase &value, bool attributes, int indent, int level) {
   const int child = nestedLevel(indent, level);
-  return formatStruct(
+  return formatRecord(
       "Case",
       {field("pattern", formatValue(value.getPattern(), attributes, indent, child)),
        field("guard", formatValue(value.getGuard(), attributes, indent, child)),

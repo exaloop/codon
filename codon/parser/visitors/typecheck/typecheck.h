@@ -63,6 +63,8 @@ public: // Convenience transformators
   Stmt *transform(Stmt *s) override;
   Expr *transformType(Expr *expr, bool simple = false);
 
+  static std::optional<bool> evalStaticTrue(types::Type *t);
+
 private:
   void defaultVisit(Expr *e) override;
   void defaultVisit(Stmt *s) override;
@@ -153,6 +155,8 @@ private: // Node typechecking rules
                          const PartialCallData &);
   std::pair<bool, Expr *> transformSpecialCall(CallExpr *);
   std::vector<types::TypePtr> getMRO(types::ClassType *);
+  bool isSubtypeMRO(types::ClassType *sub, types::Type *base);
+  static bool canUnify(types::Type *a, types::Type *b);
 
   /* Assignments (assign.cpp) */
   void visit(AssignExpr *) override;
@@ -466,6 +470,8 @@ public:
   Expr *transformSuper();
   Expr *transformPtr(CallExpr *);
   Expr *transformArray(CallExpr *);
+  Expr *expandClassInfoOr(const std::string &fnName, Expr *srcObj,
+                          const std::vector<Expr *> &targets);
   Expr *transformIsInstance(CallExpr *, bool allowDynamic = true);
   Expr *transformIsSubclass(CallExpr *);
   Expr *transformStaticLen(CallExpr *);
@@ -493,6 +499,11 @@ public:
   Expr *transformStaticIntToStr(CallExpr *);
   Expr *transformStaticPlatform(CallExpr *);
   SuiteStmt *generateFunctionCallInternalAST(types::FuncType *);
+  Expr *makeUnionTagCheck(Expr *unionExpr, size_t tag);
+  Expr *makeUnionGetData(Expr *unionExpr, types::Type *memberType);
+  Expr *makeUnionTypeExpr(const std::map<std::string, types::Type *> &members);
+  std::vector<std::pair<std::string, types::Type *>>
+  unpackFixedDictArgs(types::Type *tupleType, types::Type *fixedDictType) const;
   SuiteStmt *generateUnionNewAST(const types::FuncType *);
   SuiteStmt *generateUnionDispatchAST(types::FuncType *);
   SuiteStmt *generateUnionIteratorAST(types::FuncType *);
@@ -588,9 +599,53 @@ public:
   ir::Func *realizeIRFunc(types::FuncType *fn,
                           const std::vector<types::TypePtr> &generics = {});
 
+  struct NarrowingScope {
+    TypeContext *ctx;
+    TypeContext::NarrowingMap base;
+    TypeContext::StmtNarrowingEffect *outerEffect;
+    bool committed = false;
+
+    explicit NarrowingScope(TypeContext *ctx)
+        : ctx(ctx), base(ctx->state.narrowings),
+          outerEffect(ctx->state.activeStmtEffect) {
+      ctx->state.activeStmtEffect = nullptr;
+    }
+    ~NarrowingScope() {
+      if (!committed) {
+        ctx->state.narrowings = std::move(base);
+        ctx->state.activeStmtEffect = outerEffect;
+      }
+    }
+    void enter(const TypeContext::NarrowingMap &start,
+               const TypeContext::NarrowingMap *facts = nullptr) {
+      ctx->state.narrowings = start;
+      if (facts)
+        for (const auto &[p, f] : *facts)
+          ctx->state.narrowings[p] = f;
+    }
+    void enter(const TypeContext::NarrowingMap *facts = nullptr) { enter(base, facts); }
+    TypeContext::NarrowingMap leave() { return std::move(ctx->state.narrowings); }
+    void commit(TypeContext::NarrowingMap result, const Stmt *stmtForEffect = nullptr);
+  };
+
   std::optional<TypeContext::NarrowingPath>
   extractNarrowingPath(Expr *e, bool *immutableOut = nullptr) const;
   TypeContext::ConditionFacts extractConditionFacts(Expr *e);
+  void setConditionFacts(const Expr *cond, Expr *subject, types::Type *onTrue,
+                         types::Type *onFalse = nullptr);
+  static void intersectNarrowings(TypeContext::NarrowingMap &acc,
+                                  const TypeContext::NarrowingMap &branch);
+  static TypeContext::NarrowingMap
+  mergeBranchNarrowings(const TypeContext::NarrowingMap &base,
+                        const TypeContext::NarrowingMap &branchA, bool exitsA,
+                        const TypeContext::NarrowingMap &branchB, bool exitsB);
+  static TypeContext::StmtNarrowingEffect
+  diffNarrowings(const TypeContext::NarrowingMap &before,
+                 const TypeContext::NarrowingMap &after, bool trackAdded = false);
+  static TypeContext::ConditionFacts
+  combineLogicalConditionFacts(bool isAnd, const TypeContext::ConditionFacts &lf,
+                               const TypeContext::ConditionFacts &rf,
+                               const TypeContext::NarrowingMap &afterRhs);
   Expr *applyNarrowingRead(Expr *e, const TypeContext::NarrowingPath &path);
   void applyNarrowingFacts(const TypeContext::NarrowingMap &facts);
   void killNarrowingPath(const TypeContext::NarrowingPath &path);

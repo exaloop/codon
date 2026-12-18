@@ -14,18 +14,9 @@ using namespace types;
 template <typename TT, typename TF>
 auto evaluateStaticCondition(Expr *cond, TT ready, TF notReady) {
   seqassertn(cond->getType()->getStaticKind(), "not a static condition");
-  if (cond->getType()->canRealize()) {
-    bool isTrue = false;
-    if (auto as = cond->getType()->getStrStatic())
-      isTrue = !as->value.empty();
-    else if (auto ai = cond->getType()->getIntStatic())
-      isTrue = ai->value;
-    else if (auto ab = cond->getType()->getBoolStatic())
-      isTrue = ab->value;
-    return ready(isTrue);
-  } else {
-    return notReady();
-  }
+  if (auto truth = TypecheckVisitor::evalStaticTrue(cond->getType()))
+    return ready(*truth);
+  return notReady();
 }
 
 /// Only allowed in @c MatchStmt
@@ -61,37 +52,17 @@ void TypecheckVisitor::visit(IfExpr *expr) {
   }
 
   auto cf = extractConditionFacts(expr->getCond());
-  auto savedNarrowings = ctx->state.narrowings;
-  auto *savedEffect = ctx->state.activeStmtEffect;
-  ctx->state.activeStmtEffect = nullptr;
+  {
+    NarrowingScope scope(ctx.get());
+    scope.enter(&cf.onTrue);
+    expr->ifexpr = transform(expr->getIf());
+    auto afterIf = scope.leave();
 
-  applyNarrowingFacts(cf.onTrue);
-  expr->ifexpr = transform(expr->getIf());
-  auto afterIf = std::move(ctx->state.narrowings);
+    scope.enter(&cf.onFalse);
+    expr->elsexpr = transform(expr->getElse());
+    auto afterElse = scope.leave();
 
-  ctx->state.narrowings = savedNarrowings;
-  applyNarrowingFacts(cf.onFalse);
-  expr->elsexpr = transform(expr->getElse());
-  auto afterElse = std::move(ctx->state.narrowings);
-
-  ctx->state.activeStmtEffect = savedEffect;
-  ctx->state.narrowings = std::move(savedNarrowings);
-  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
-    auto aif = afterIf.find(it->first);
-    auto ael = afterElse.find(it->first);
-    if (aif == afterIf.end() || ael == afterElse.end()) {
-      auto killedPath = it->first;
-      it = ctx->state.narrowings.erase(it);
-      if (ctx->state.activeStmtEffect)
-        ctx->state.activeStmtEffect->killed.push_back(killedPath);
-    } else {
-      if (aif->second.stale || ael->second.stale) {
-        it->second.stale = true;
-        if (ctx->state.activeStmtEffect)
-          ctx->state.activeStmtEffect->callsOccurred = true;
-      }
-      ++it;
-    }
+    scope.commit(mergeBranchNarrowings(scope.base, afterIf, false, afterElse, false));
   }
 
   wrapExpr(&expr->cond, getStdLibType(StdlibTypes::Bool));
@@ -159,91 +130,28 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
 
   auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
-  auto savedNarrowings = ctx->state.narrowings;
-  auto *outerEffect = ctx->state.activeStmtEffect;
-  ctx->state.activeStmtEffect = nullptr;
-
-  ctx->state.blockLevel++;
-  applyNarrowingFacts(cf.onTrue);
-  if (isId(stmt->getCond(), "std.typing.TYPE_CHECKING")) {
-    {
+  {
+    NarrowingScope scope(ctx.get());
+    ctx->state.blockLevel++;
+    scope.enter(&cf.onTrue);
+    if (isId(stmt->getCond(), "std.typing.TYPE_CHECKING")) {
       SetInScope typeOnly(&ctx->state.typeOnlyImports, true);
       SetInScope returnEarly(&ctx->state.returnEarly, false);
       stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
-    }
-  } else {
-    stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
-  }
-  auto afterIf = std::move(ctx->state.narrowings);
-
-  ctx->state.narrowings = savedNarrowings;
-  applyNarrowingFacts(cf.onFalse);
-  stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
-  auto afterElse = std::move(ctx->state.narrowings);
-  ctx->state.blockLevel--;
-  ctx->state.activeStmtEffect = outerEffect;
-
-  const bool ifExits = stmtAlwaysExits(stmt->getIf());
-  const bool elseExits = stmtAlwaysExits(stmt->getElse());
-  TypeContext::StmtNarrowingEffect ifEffect;
-
-  auto recordBranchDiff = [&](const TypeContext::NarrowingMap &after) {
-    for (const auto &[path, oldFact] : savedNarrowings) {
-      auto it = after.find(path);
-      if (it == after.end()) {
-        ifEffect.killed.push_back(path);
-      } else if (it->second.stale && !oldFact.stale) {
-        ifEffect.callsOccurred = true;
-      }
-    }
-    for (const auto &[path, newFact] : after) {
-      auto it = savedNarrowings.find(path);
-      if (it == savedNarrowings.end() ||
-          (it->second.targetType && newFact.targetType &&
-           it->second.targetType->canRealize() && newFact.targetType->canRealize() &&
-           it->second.targetType->realizedName() !=
-               newFact.targetType->realizedName())) {
-        ifEffect.added[path] = newFact;
-      }
-    }
-  };
-
-  if (ifExits && !elseExits) {
-    ctx->state.narrowings = std::move(afterElse);
-    recordBranchDiff(ctx->state.narrowings);
-  } else if (elseExits && !ifExits) {
-    ctx->state.narrowings = std::move(afterIf);
-    recordBranchDiff(ctx->state.narrowings);
-  } else {
-    // TODO: again see can we refactor all these union/intersect/merge
-    // operations across files
-    ctx->state.narrowings = std::move(savedNarrowings);
-    for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
-      auto aif = afterIf.find(it->first);
-      auto ael = afterElse.find(it->first);
-      if (aif == afterIf.end() || ael == afterElse.end()) {
-        ifEffect.killed.push_back(it->first);
-        it = ctx->state.narrowings.erase(it);
-      } else {
-        if (aif->second.stale || ael->second.stale) {
-          it->second.stale = true;
-          ifEffect.callsOccurred = true;
-        }
-        ++it;
-      }
-    }
-  }
-  if (!ifEffect.empty()) {
-    if (outerEffect) {
-      for (const auto &p : ifEffect.killed)
-        outerEffect->killed.push_back(p);
-      if (ifEffect.callsOccurred)
-        outerEffect->callsOccurred = true;
-      for (const auto &[p, f] : ifEffect.added)
-        outerEffect->added[p] = f;
     } else {
-      ctx->state.stmtEffects[stmt] = ifEffect;
+      stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
     }
+    auto afterIf = scope.leave();
+
+    scope.enter(&cf.onFalse);
+    stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
+    auto afterElse = scope.leave();
+    ctx->state.blockLevel--;
+
+    scope.commit(mergeBranchNarrowings(scope.base, afterIf,
+                                       stmtAlwaysExits(stmt->getIf()), afterElse,
+                                       stmtAlwaysExits(stmt->getElse())),
+                 stmt);
   }
 
   if (stmt->cond->isDone() && (!stmt->getIf() || stmt->getIf()->isDone()) &&
@@ -427,8 +335,7 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
                   N<StringExpr>("__match__"), clone(pattern)),
       N<IfStmt>(N<CallExpr>(N<DotExpr>(clone(var), "__match__"), clone(pattern)),
                 clone(suite)),
-      N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
-                            N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(var)),
+      N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), clone(var),
                             N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(pattern))),
                 N<IfStmt>(N<BinaryExpr>(var, "==", pattern), suite)));
   return p;
