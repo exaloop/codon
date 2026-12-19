@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 
+
 #include "codon/cir/dsl/codegen.h"
 #include "codon/cir/llvm/optimize.h"
 #include "codon/cir/module.h"
@@ -30,7 +31,12 @@
 #include "codon/compiler/debug_listener.h"
 #include "codon/compiler/memory_manager.h"
 #include "codon/parser/common.h"
+#include "codon/parser/cache.h"
 #include "codon/runtime/lib.h"
+#include "codon/util/compile_profile.h"
+#include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/IR/PassTimingInfo.h"
+#include "llvm/Support/Timer.h"
 #include "codon/runtime/rtti.h"
 #include "codon/util/common.h"
 
@@ -53,6 +59,8 @@ const std::string MAIN_CTOR = ".main.ctor";
 } // namespace
 
 llvm::DIFile *LLVMVisitor::DebugInfo::getFile(const std::string &path) {
+  if (auto it = fileCache.find(path); it != fileCache.end())
+    return it->second;
   std::string filename;
   std::string directory;
   auto pos = path.find_last_of("/");
@@ -63,7 +71,9 @@ llvm::DIFile *LLVMVisitor::DebugInfo::getFile(const std::string &path) {
     filename = path;
     directory = ".";
   }
-  return builder->createFile(filename, directory);
+  auto *f = builder->createFile(filename, directory);
+  fileCache.emplace(path, f);
+  return f;
 }
 
 std::string LLVMVisitor::getGlobalCtorName() { return MAIN_CTOR; }
@@ -192,7 +202,8 @@ void LLVMVisitor::registerGlobal(const Var *var) {
               llvm::Triple(M->getTargetTriple()).isWindowsMSVCEnvironment())
             storage->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
         }
-      } else if (!(tls && llvm::Triple(M->getTargetTriple()).isOSWindows())) {
+      } else if (options->debug &&
+                 !(tls && llvm::Triple(M->getTargetTriple()).isOSWindows())) {
         // debug info
         // CodeView cannot describe LLVM's emulated TLS storage. Referring to the
         // original TLS symbol leaves an undefined assembler label on COFF.
@@ -229,14 +240,16 @@ llvm::Value *LLVMVisitor::getVar(const Var *var) {
         storage->setExternallyInitialized(true);
 
         // debug info
-        auto *srcInfo = getSrcInfo(var);
-        auto *file = db.getFile(srcInfo->file);
-        auto *scope = db.unit;
-        auto *debugVar = db.builder->createGlobalVariableExpression(
-            scope, getDebugNameForVariable(var), name, file, srcInfo->line,
-            getDIType(var->getType()),
-            /*IsLocalToUnit=*/true);
-        storage->addDebugInfo(debugVar);
+        if (options->debug) {
+          auto *srcInfo = getSrcInfo(var);
+          auto *file = db.getFile(srcInfo->file);
+          auto *scope = db.unit;
+          auto *debugVar = db.builder->createGlobalVariableExpression(
+              scope, getDebugNameForVariable(var), name, file, srcInfo->line,
+              getDIType(var->getType()),
+              /*IsLocalToUnit=*/true);
+          storage->addDebugInfo(debugVar);
+        }
         insertVar(var, storage);
         return storage;
       }
@@ -289,21 +302,27 @@ llvm::Function *LLVMVisitor::getFunc(const Func *func) {
   return (it != funcs.end()) ? it->second : nullptr;
 }
 
-std::unique_ptr<llvm::Module> LLVMVisitor::makeModule(llvm::LLVMContext &context,
-                                                      const SrcInfo *src) {
+namespace {
+void setModuleTarget(llvm::Module &module, const Options &options) {
   std::string err;
   auto builder = llvm::EngineBuilder();
   builder.setErrorStr(&err);
-  builder.setMArch(options->march);
-  builder.setMCPU(options->mcpu);
-  builder.setMAttrs(options->mattrs);
-  auto target = builder.selectTarget();
+  builder.setMArch(options.march);
+  builder.setMCPU(options.mcpu);
+  builder.setMAttrs(options.mattrs);
+  std::unique_ptr<llvm::TargetMachine> target(builder.selectTarget());
   if (!target) {
     compilationError(err.empty() ? "could not select LLVM target" : err);
   }
+  module.setTargetTriple(target->getTargetTriple().str());
+  module.setDataLayout(target->createDataLayout());
+}
+} // namespace
+
+std::unique_ptr<llvm::Module> LLVMVisitor::makeModule(llvm::LLVMContext &context,
+                                                      const SrcInfo *src) {
   auto M = std::make_unique<llvm::Module>("codon", context);
-  M->setTargetTriple(target->getTargetTriple().str());
-  M->setDataLayout(target->createDataLayout());
+  setModuleTarget(*M, *options);
   B = std::make_unique<llvm::IRBuilder<>>(context);
 
   auto *srcInfo = src ? src : getDefaultSrcInfo();
@@ -366,6 +385,7 @@ void LLVMVisitor::clearLLVMData() {
   trycatch.clear();
   finally.clear();
   catches.clear();
+  aotTypeInfoLookup = nullptr;
   db.reset();
   context = {};
   M = {};
@@ -415,7 +435,7 @@ LLVMVisitor::takeModule(Module *module, const SrcInfo *src) {
 }
 
 void LLVMVisitor::setDebugInfoForNode(const Node *x) {
-  if (x && func) {
+  if (options->debug && x && func && func->getSubprogram()) {
     auto *srcInfo = getSrcInfo(x);
     B->SetCurrentDebugLocation(llvm::DILocation::get(
         *context, srcInfo->line, srcInfo->col, func->getSubprogram()));
@@ -431,9 +451,101 @@ void LLVMVisitor::process(const Node *x) {
 
 void LLVMVisitor::dump(const std::string &filename) { writeToLLFile(filename, false); }
 
+namespace {
+struct CodeGenTimingState {
+  const llvm::Function *activeFunc = nullptr;
+  CompileProfiler::Clock::time_point activeStart;
+};
+
+struct CodeGenFuncStartPass : public llvm::MachineFunctionPass {
+  static char ID;
+  CodeGenTimingState *state;
+  explicit CodeGenFuncStartPass(CodeGenTimingState *s)
+      : llvm::MachineFunctionPass(ID), state(s) {}
+  bool runOnMachineFunction(llvm::MachineFunction &MF) override {
+    state->activeFunc = &MF.getFunction();
+    state->activeStart = CompileProfiler::Clock::now();
+    return false;
+  }
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesAll();
+    llvm::MachineFunctionPass::getAnalysisUsage(AU);
+  }
+};
+char CodeGenFuncStartPass::ID = 0;
+
+struct CodeGenFuncEndPass : public llvm::MachineFunctionPass {
+  static char ID;
+  CodeGenTimingState *state;
+  explicit CodeGenFuncEndPass(CodeGenTimingState *s)
+      : llvm::MachineFunctionPass(ID), state(s) {}
+  bool runOnMachineFunction(llvm::MachineFunction &MF) override {
+    const llvm::Function &F = MF.getFunction();
+    if (state->activeFunc == &F) {
+      double ms = std::chrono::duration<double, std::milli>(
+                      CompileProfiler::Clock::now() - state->activeStart)
+                      .count();
+      uint64_t bbs = 0, insts = 0;
+      for (const auto &bb : F) {
+        bbs++;
+        insts += bb.size();
+      }
+      CompileProfiler::get().recordLLVMCodeGenFunc(F.getName().str(), ms, bbs, insts);
+      state->activeFunc = nullptr;
+    }
+    return false;
+  }
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesAll();
+    llvm::MachineFunctionPass::getAnalysisUsage(AU);
+  }
+};
+char CodeGenFuncEndPass::ID = 0;
+
+class TimingLegacyPassManager : public llvm::legacy::PassManager {
+  CodeGenTimingState *state;
+  bool inSegment = false;
+
+public:
+  explicit TimingLegacyPassManager(CodeGenTimingState *s) : state(s) {}
+
+  void add(llvm::Pass *P) override {
+    if (!P)
+      return;
+    llvm::StringRef pname = P->getPassName();
+    bool isImmutable = (P->getAsImmutablePass() != nullptr);
+    bool isModulePass = !isImmutable && P->getPassKind() == llvm::PT_Module;
+    if (isModulePass && inSegment) {
+      llvm::legacy::PassManager::add(new CodeGenFuncEndPass(state));
+      inSegment = false;
+    }
+    if (!inSegment && (pname.contains("Instruction Selection") ||
+                       pname.contains("Assembly Printer"))) {
+      llvm::legacy::PassManager::add(new CodeGenFuncStartPass(state));
+      inSegment = true;
+    }
+    llvm::legacy::PassManager::add(P);
+    if (inSegment && pname.contains("Assembly Printer")) {
+      llvm::legacy::PassManager::add(new CodeGenFuncEndPass(state));
+      inSegment = false;
+    }
+  }
+
+  void finalizeSegments() {
+    if (inSegment) {
+      llvm::legacy::PassManager::add(new CodeGenFuncEndPass(state));
+      inSegment = false;
+    }
+  }
+};
+} // namespace
+
 void LLVMVisitor::runLLVMPipeline() {
   prepareWinExports();
-  db.builder->finalize();
+  {
+    CompileProfiler::StageScope diFinScope("llvm_di_finalize");
+    db.builder->finalize();
+  }
   optimize(M.get(), options, plugins);
 }
 
@@ -451,21 +563,49 @@ void LLVMVisitor::writeToObjectFile(const std::string &filename, bool pic,
     compilationError(err.message());
   auto *os = &out->os();
 
-  auto machine =
-      getTargetMachine(M.get(), options, /*setFunctionAttributes=*/false, pic);
-  auto *mmiwp = new llvm::MachineModuleInfoWrapperPass(machine.get());
-  llvm::legacy::PassManager pm;
+  bool profiling = CompileProfiler::get().enabled();
+  bool prevTimePasses = llvm::TimePassesIsEnabled;
+  if (profiling)
+    llvm::TimePassesIsEnabled = true;
 
-  llvm::TargetLibraryInfoImpl tlii(llvm::Triple(M->getTargetTriple()));
-  pm.add(new llvm::TargetLibraryInfoWrapperPass(tlii));
-  if (machine->addPassesToEmitFile(pm, *os, nullptr,
-                                   assembly ? llvm::CodeGenFileType::AssemblyFile
-                                            : llvm::CodeGenFileType::ObjectFile,
-                                   /*DisableVerify=*/true, mmiwp))
-    seqassertn(false, "could not add passes");
-  const_cast<llvm::TargetLoweringObjectFile *>(machine->getObjFileLowering())
-      ->Initialize(mmiwp->getMMI().getContext(), *machine);
-  pm.run(*M);
+  std::unique_ptr<llvm::TargetMachine> machine;
+  CodeGenTimingState cgState;
+  std::unique_ptr<llvm::legacy::PassManager> pm;
+  {
+    CompileProfiler::StageScope setupScope("llvm_codegen_setup");
+    machine =
+        getTargetMachine(M.get(), options, /*setFunctionAttributes=*/false, pic);
+    auto *mmiwp = new llvm::MachineModuleInfoWrapperPass(machine.get());
+    if (profiling)
+      pm = std::make_unique<TimingLegacyPassManager>(&cgState);
+    else
+      pm = std::make_unique<llvm::legacy::PassManager>();
+
+    llvm::TargetLibraryInfoImpl tlii(llvm::Triple(M->getTargetTriple()));
+    pm->add(new llvm::TargetLibraryInfoWrapperPass(tlii));
+    if (machine->addPassesToEmitFile(*pm, *os, nullptr,
+                                     assembly ? llvm::CodeGenFileType::AssemblyFile
+                                              : llvm::CodeGenFileType::ObjectFile,
+                                     /*DisableVerify=*/true, mmiwp))
+      seqassertn(false, "could not add passes");
+    if (profiling)
+      static_cast<TimingLegacyPassManager *>(pm.get())->finalizeSegments();
+    const_cast<llvm::TargetLoweringObjectFile *>(machine->getObjFileLowering())
+        ->Initialize(mmiwp->getMMI().getContext(), *machine);
+  }
+  {
+    CompileProfiler::StageScope emitScope("llvm_codegen_emit");
+    TIME("llvm/codegen");
+    pm->run(*M);
+  }
+  if (profiling) {
+    std::string report;
+    llvm::raw_string_ostream ros(report);
+    llvm::reportAndResetTimings(&ros);
+    ros.flush();
+    CompileProfiler::get().setLLVMCodeGenPassesReport(std::move(report));
+    llvm::TimePassesIsEnabled = prevTimePasses;
+  }
   out->keep();
 }
 
@@ -760,11 +900,18 @@ void LLVMVisitor::writeToExecutable(const std::string &filename,
     command.push_back(pie ? "-pie" : "-no-pie");
 #endif
 
-  executeCommand(command);
+  {
+    CompileProfiler::StageScope linkScope("link");
+    TIME("llvm/link");
+    executeCommand(command);
+  }
 
 #if __APPLE__
-  if (options->debug)
+  if (options->debug) {
+    CompileProfiler::StageScope dsymScope("dsymutil");
+    TIME("llvm/dsymutil");
     executeCommand({"dsymutil", filename});
+  }
 #endif
 
   llvm::sys::fs::remove(objFile);
@@ -1426,10 +1573,13 @@ void LLVMVisitor::compile(const std::string &filename, const std::string &argv0,
   }
 }
 
-void LLVMVisitor::run(const std::vector<std::string> &args,
-                      const std::vector<std::string> &libs, const char *const *envp) {
-  runLLVMPipeline();
-
+namespace {
+void runLLVMModule(std::unique_ptr<llvm::Module> &M,
+                   std::unique_ptr<llvm::LLVMContext> &context, const Options &options,
+                   PluginManager *plugins, const std::vector<std::string> &args,
+                   const std::vector<std::string> &libs,
+                   llvm::function_ref<void()> afterTransfer,
+                   llvm::function_ref<void()> beforeExecution = [] {}) {
   Timer t1("llvm/jitlink");
   if (plugins) {
     if (auto error = plugins->loadRuntimeLibraries())
@@ -1469,6 +1619,8 @@ void LLVMVisitor::run(const std::vector<std::string> &args,
         return L;
       });
   auto jtmb = llvm::orc::JITTargetMachineBuilder(triple);
+  jtmb.setCodeGenOptLevel(options.debug ? llvm::CodeGenOptLevel::None
+                                        : llvm::CodeGenOptLevel::Aggressive);
 #ifdef _WIN32
   jtmb.setCodeModel(llvm::CodeModel::Large);
 #endif
@@ -1512,10 +1664,10 @@ void LLVMVisitor::run(const std::vector<std::string> &args,
 #endif
 
   llvm::cantFail(jit->addIRModule({std::move(M), std::move(context)}));
-  clearLLVMData();
+  afterTransfer();
   auto mainAddr = llvm::cantFail(jit->lookup("main"));
 
-  if (options->debug) {
+  if (options.debug) {
     runtime::setJITErrorCallback([dbp](const runtime::JITError &e) {
       fmt::print(stderr, "{}\n{}", e.getOutput(),
                  dbp->getPrettyBacktrace(e.getBacktrace()));
@@ -1530,11 +1682,19 @@ void LLVMVisitor::run(const std::vector<std::string> &args,
   t1.log();
 
   try {
+    beforeExecution();
     llvm::cantFail(epc->runAsMain(mainAddr, args));
   } catch (const runtime::JITError &e) {
     fmt::print(stderr, "{}\n", e.getOutput());
     std::abort();
   }
+}
+} // namespace
+
+void LLVMVisitor::run(const std::vector<std::string> &args,
+                      const std::vector<std::string> &libs, const char *const *envp) {
+  runLLVMPipeline();
+  runLLVMModule(M, context, *options, plugins, args, libs, [this] { clearLLVMData(); });
 }
 
 #define ALLOC_FAMILY "seq_alloc"
@@ -2060,20 +2220,88 @@ void LLVMVisitor::visit(const Module *x) {
   registerGlobal(x->getArgcVar());
 
   // set up global variables and initialize functions
-  for (auto *var : *x) {
-    registerGlobal(var);
+  bool profiling = CompileProfiler::get().enabled();
+  {
+    CompileProfiler::StageScope globScope("llvisitor_globals");
+    auto snap0 = profiling ? CompileProfiler::get().snapshotIRToLLVM()
+                           : CompileProfiler::IRToLLVMFuncSnapshot{};
+    uint64_t gCount = 0;
+    for (auto *var : *x) {
+      registerGlobal(var);
+      gCount++;
+    }
+    if (profiling) {
+      auto snap1 = CompileProfiler::get().snapshotIRToLLVM();
+      CompileProfiler::get().setCounter("ir_globals_count", gCount);
+      CompileProfiler::get().setStageMs("llvisitor_globals_di",
+                                        snap1.diMs - snap0.diMs);
+      CompileProfiler::get().setCounter("globals_di_nodes",
+                                        snap1.diNodes - snap0.diNodes);
+    }
   }
 
   // process functions
-  for (auto *var : *x) {
-    if (auto *f = cast<Func>(var)) {
-      process(f);
+  {
+    CompileProfiler::StageScope funcsScope("llvisitor_funcs");
+    uint64_t fCount = 0;
+    for (auto *var : *x) {
+      if (auto *f = cast<Func>(var)) {
+        fCount++;
+        if (profiling) {
+          auto snap0 = CompileProfiler::get().snapshotIRToLLVM();
+          auto t0 = CompileProfiler::Clock::now();
+          process(f);
+          double ms = std::chrono::duration<double, std::milli>(
+                          CompileProfiler::Clock::now() - t0)
+                          .count();
+          auto snap1 = CompileProfiler::get().snapshotIRToLLVM();
+          CompileProfiler::IRToLLVMFuncEntry entry;
+          entry.name = f->getName();
+          entry.llvmName = getLLVMNameForFunction(f);
+          entry.tmpl = f->getUnmangledName();
+          if (auto *parent = f->getParentType())
+            entry.tmpl = parent->getName() + "." + entry.tmpl;
+          entry.ms = ms;
+          entry.diMs = snap1.diMs - snap0.diMs;
+          entry.diCalls = snap1.diCalls - snap0.diCalls;
+          entry.diNodes = snap1.diNodes - snap0.diNodes;
+          entry.rttiMs = snap1.rttiMs - snap0.rttiMs;
+          entry.rttiCalls = snap1.rttiCalls - snap0.rttiCalls;
+          if (auto *bf = cast<BodiedFunc>(f)) {
+            entry.args = std::distance(bf->arg_begin(), bf->arg_end());
+            entry.locals = std::distance(bf->begin(), bf->end());
+            entry.isGenerator = bf->isGenerator() || bf->isAsync();
+          }
+          if (auto *lf = M->getFunction(entry.llvmName)) {
+            for (const auto &bb : *lf) {
+              entry.bbs++;
+              for (const auto &inst : bb) {
+                entry.insts++;
+                if (llvm::isa<llvm::AllocaInst>(&inst))
+                  entry.allocas++;
+                else if (llvm::isa<llvm::DbgInfoIntrinsic>(&inst))
+                  entry.dbgInsts++;
+              }
+            }
+          }
+          CompileProfiler::get().recordIRToLLVMFunc(entry);
+        } else {
+          process(f);
+        }
+      }
     }
+    if (profiling)
+      CompileProfiler::get().setCounter("ir_funcs_count", fCount);
   }
 
   const Func *main = x->getMainFunc();
   llvm::FunctionCallee realMain = makeLLVMFunction(main);
-  process(main);
+  {
+    CompileProfiler::StageScope mainScope("llvisitor_main");
+    process(main);
+  }
+  if (!options->jit)
+    finalizeAOTRuntimeTypeInfo(x);
   setDebugInfoForNode(nullptr);
 
   // build canonical main function
@@ -2275,7 +2503,7 @@ llvm::Function *LLVMVisitor::makeLLVMFunction(const Func *x, bool declarationOnl
         0, llvm::Attribute::get(*context, llvm::Attribute::StructRet, returnType));
   if (needsWinExportWrapper(x))
     f->addFnAttr("codon-c-export", getNameForFunction(x));
-  if (!isExternal && !declarationOnly) {
+  if (options->debug && !isExternal && !declarationOnly) {
     f->setSubprogram(getDISubprogramForFunc(x));
   }
   return f;
@@ -2332,7 +2560,14 @@ void LLVMVisitor::visit(const InternalFunc *x) {
   setDebugInfoForNode(x);
 
   func->setLinkage(llvm::GlobalValue::PrivateLinkage);
-  func->addFnAttr(llvm::Attribute::AttrKind::AlwaysInline);
+  if (!options->debug ||
+      x->getIntrinsic() != InternalFunc::Intrinsic::TYPEINFO_LOOKUP)
+    func->addFnAttr(llvm::Attribute::AttrKind::AlwaysInline);
+  if (!options->jit &&
+      x->getIntrinsic() == InternalFunc::Intrinsic::TYPEINFO_LOOKUP) {
+    aotTypeInfoLookup = func;
+    return;
+  }
   std::vector<llvm::Value *> args;
   for (auto it = func->arg_begin(); it != func->arg_end(); ++it) {
     args.push_back(it);
@@ -2402,12 +2637,15 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
     func = llvm::Function::Create(signature, llvm::GlobalValue::PrivateLinkage,
                                   getLLVMNameForFunction(x), M.get());
     func->addFnAttr(llvm::Attribute::AlwaysInline);
-    func->setSubprogram(getDISubprogramForFunc(x));
+    if (options->debug)
+      func->setSubprogram(getDISubprogramForFunc(x));
     auto *entry = llvm::BasicBlock::Create(*context, "entry", func);
     llvm::IRBuilder<> builder(entry);
-    auto *src = getSrcInfo(x);
-    builder.SetCurrentDebugLocation(
-        llvm::DILocation::get(*context, src->line, src->col, func->getSubprogram()));
+    if (options->debug && func->getSubprogram()) {
+      auto *src = getSrcInfo(x);
+      builder.SetCurrentDebugLocation(
+          llvm::DILocation::get(*context, src->line, src->col, func->getSubprogram()));
+    }
 
     std::vector<llvm::Value *> arguments;
     auto *tuple = func->getArg(1);
@@ -2472,7 +2710,8 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
   seqassertn(func, "function not linked in");
   func->setLinkage(llvm::GlobalValue::PrivateLinkage);
   func->addFnAttr(llvm::Attribute::AttrKind::AlwaysInline);
-  func->setSubprogram(getDISubprogramForFunc(x));
+  if (options->debug)
+    func->setSubprogram(getDISubprogramForFunc(x));
 
   // set up debug info
   // for now we just set all to func's source location
@@ -2487,7 +2726,7 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
         else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst))
           store->setAlignment(std::min(store->getAlign(), heapAlign));
       }
-      if (!inst.getDebugLoc()) {
+      if (options->debug && !inst.getDebugLoc() && func->getSubprogram()) {
         inst.setDebugLoc(llvm::DebugLoc(llvm::DILocation::get(
             *context, srcInfo->line, srcInfo->col, func->getSubprogram())));
       }
@@ -2547,7 +2786,7 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
     }
 
     // debug info
-    if (storage) {
+    if (options->debug && storage) {
       auto *srcInfo = getSrcInfo(var);
       auto *file = db.getFile(srcInfo->file);
       auto *scope = func->getSubprogram();
@@ -2573,16 +2812,18 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
       insertVar(var, storage);
 
       // debug info
-      auto *srcInfo = getSrcInfo(var);
-      auto *file = db.getFile(srcInfo->file);
-      auto *scope = func->getSubprogram();
-      auto *debugVar = db.builder->createAutoVariable(
-          scope, getDebugNameForVariable(var), file, srcInfo->line,
-          getDIType(var->getType()), options->debug);
-      db.builder->insertDeclare(
-          storage, debugVar, db.builder->createExpression(),
-          llvm::DILocation::get(*context, srcInfo->line, srcInfo->col, scope),
-          entryBlock);
+      if (options->debug) {
+        auto *srcInfo = getSrcInfo(var);
+        auto *file = db.getFile(srcInfo->file);
+        auto *scope = func->getSubprogram();
+        auto *debugVar = db.builder->createAutoVariable(
+            scope, getDebugNameForVariable(var), file, srcInfo->line,
+            getDIType(var->getType()), options->debug);
+        db.builder->insertDeclare(
+            storage, debugVar, db.builder->createExpression(),
+            llvm::DILocation::get(*context, srcInfo->line, srcInfo->col, scope),
+            entryBlock);
+      }
     }
   }
 
@@ -2876,52 +3117,49 @@ llvm::FunctionType *LLVMVisitor::getLLVMFuncType(Type *t) {
   return llvm::FunctionType::get(returnType, argTypes, x->isVariadic());
 }
 
-llvm::DIType *LLVMVisitor::getDITypeHelper(
-    Type *t, std::unordered_map<std::string, llvm::DICompositeType *> &cache) {
-  auto *type = getLLVMType(t);
-  auto &layout = M->getDataLayout();
+llvm::DIType *LLVMVisitor::getDITypeHelper(Type *t) {
+  auto *actual = t->getActual();
+  if (auto it = db.typeCache.find(actual); it != db.typeCache.end())
+    return it->second;
 
-  if (auto *x = cast<IntType>(t)) {
-    return db.builder->createBasicType(
+  auto *type = getLLVMType(actual);
+  auto &layout = M->getDataLayout();
+  llvm::DIType *result = nullptr;
+
+  if (auto *x = cast<IntType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type),
         x->isSigned() ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
-  }
-
-  if (auto *x = cast<FloatType>(t)) {
-    return db.builder->createBasicType(
+  } else if (auto *x = cast<FloatType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_float);
-  }
-
-  if (auto *x = cast<Float32Type>(t)) {
-    return db.builder->createBasicType(
+  } else if (auto *x = cast<Float32Type>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_float);
-  }
-
-  if (auto *x = cast<Float16Type>(t)) {
-    return db.builder->createBasicType(
+  } else if (auto *x = cast<Float16Type>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_float);
-  }
-
-  if (auto *x = cast<BFloat16Type>(t)) {
-    return db.builder->createBasicType(
+  } else if (auto *x = cast<BFloat16Type>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_float);
-  }
-
-  if (auto *x = cast<Float128Type>(t)) {
-    return db.builder->createBasicType(x->getName(),
-                                       layout.getTypeAllocSizeInBits(type),
-                                       llvm::dwarf::DW_ATE_HP_float128);
-  }
-
-  if (auto *x = cast<BoolType>(t)) {
-    return db.builder->createBasicType(
+  } else if (auto *x = cast<Float128Type>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(x->getName(),
+                                         layout.getTypeAllocSizeInBits(type),
+                                         llvm::dwarf::DW_ATE_HP_float128);
+  } else if (auto *x = cast<BoolType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_boolean);
-  }
-
-  if (auto *x = cast<RecordType>(t)) {
-    auto it = cache.find(x->getName());
-    if (it != cache.end()) {
-      return it->second;
+  } else if (auto *x = cast<RecordType>(actual)) {
+    auto it = db.compositeCache.find(x->getName());
+    if (it != db.compositeCache.end()) {
+      result = it->second;
     } else {
       auto *structType = llvm::cast<llvm::StructType>(type);
       auto *structLayout = layout.getStructLayout(structType);
@@ -2930,90 +3168,97 @@ llvm::DIType *LLVMVisitor::getDITypeHelper(
       auto *file = db.getFile(srcInfo->file);
       std::vector<llvm::Metadata *> members;
 
+      CompileProfiler::get().recordDINodeCreated("struct");
       auto *diType = db.builder->createStructType(
           file, x->getName(), file, srcInfo->line, structLayout->getSizeInBits(),
           /*AlignInBits=*/0, llvm::DINode::FlagZero, /*DerivedFrom=*/nullptr,
           db.builder->getOrCreateArray(members));
 
       // prevent infinite recursion on recursive types
-      cache.emplace(x->getName(), diType);
+      db.compositeCache.emplace(x->getName(), diType);
+      db.typeCache.emplace(actual, diType);
 
       unsigned memberIdx = 0;
       for (const auto &field : *x) {
         auto *subSrcInfo = srcInfo;
         auto *subFile = file;
         if (memberInfo) {
-          auto it = memberInfo->memberSrcInfo.find(field.getName());
-          if (it != memberInfo->memberSrcInfo.end()) {
-            subSrcInfo = &it->second;
+          auto mit = memberInfo->memberSrcInfo.find(field.getName());
+          if (mit != memberInfo->memberSrcInfo.end()) {
+            subSrcInfo = &mit->second;
             subFile = db.getFile(subSrcInfo->file);
           }
         }
+        CompileProfiler::get().recordDINodeCreated("member");
         members.push_back(db.builder->createMemberType(
             diType, field.getName(), subFile, subSrcInfo->line,
             layout.getTypeAllocSizeInBits(getLLVMType(field.getType())),
             /*AlignInBits=*/0, structLayout->getElementOffsetInBits(memberIdx),
-            llvm::DINode::FlagZero, getDITypeHelper(field.getType(), cache)));
+            llvm::DINode::FlagZero, getDITypeHelper(field.getType())));
         ++memberIdx;
       }
 
       db.builder->replaceArrays(diType, db.builder->getOrCreateArray(members));
       return diType;
     }
-  }
-
-  if (auto *x = cast<RefType>(t)) {
+  } else if (auto *x = cast<RefType>(actual)) {
     if (x->isPolymorphic()) {
-      auto position = cache.find(x->getName());
+      auto position = db.compositeCache.find(x->getName());
       llvm::DICompositeType *object = nullptr;
-      if (position != cache.end()) {
+      if (position != db.compositeCache.end()) {
         object = position->second;
       } else {
         auto *source = getSrcInfo(x);
         auto *file = db.getFile(source->file);
         auto *objectLayout = layout.getStructLayout(getObjectLayout(x));
         std::vector<llvm::Metadata *> members;
+        CompileProfiler::get().recordDINodeCreated("struct");
         object = db.builder->createStructType(
             file, x->getName(), file, source->line, objectLayout->getSizeInBits(), 0,
             llvm::DINode::FlagZero, nullptr, db.builder->getOrCreateArray(members));
-        cache.emplace(x->getName(), object);
+        db.compositeCache.emplace(x->getName(), object);
+        CompileProfiler::get().recordDINodeCreated("ref");
+        auto *ref = db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
+                                                    object);
+        db.typeCache.emplace(actual, ref);
         auto pointerBits = layout.getPointerSizeInBits();
+        CompileProfiler::get().recordDINodeCreated("member");
         members.push_back(db.builder->createMemberType(
             object, "typeinfo", file, source->line, pointerBits, 0, 0,
             llvm::DINode::FlagArtificial,
             db.builder->createPointerType(nullptr, pointerBits)));
         size_t index = 0;
         for (const auto &field : *x) {
+          CompileProfiler::get().recordDINodeCreated("member");
           members.push_back(db.builder->createMemberType(
               object, field.getName(), file, source->line,
               layout.getTypeAllocSizeInBits(getLLVMType(field.getType())), 0,
               getObjectFieldOffset(x, index++) * 8, llvm::DINode::FlagZero,
-              getDITypeHelper(field.getType(), cache)));
+              getDITypeHelper(field.getType())));
         }
         db.builder->replaceArrays(object, db.builder->getOrCreateArray(members));
+        return ref;
       }
-      return db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
-                                             object);
+      CompileProfiler::get().recordDINodeCreated("ref");
+      result = db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
+                                               object);
+    } else {
+      CompileProfiler::get().recordDINodeCreated("ref");
+      result = db.builder->createReferenceType(
+          llvm::dwarf::DW_TAG_reference_type, getDITypeHelper(x->getContents()));
     }
-    auto *ref = db.builder->createReferenceType(
-        llvm::dwarf::DW_TAG_reference_type, getDITypeHelper(x->getContents(), cache));
-    return ref;
-  }
-
-  if (auto *x = cast<FuncType>(t)) {
-    std::vector<llvm::Metadata *> argTypes = {
-        getDITypeHelper(x->getReturnType(), cache)};
+  } else if (auto *x = cast<FuncType>(actual)) {
+    std::vector<llvm::Metadata *> argTypes = {getDITypeHelper(x->getReturnType())};
     for (auto *argType : *x) {
-      argTypes.push_back(getDITypeHelper(argType, cache));
+      argTypes.push_back(getDITypeHelper(argType));
     }
-    return db.builder->createPointerType(
+    CompileProfiler::get().recordDINodeCreated("subroutine");
+    result = db.builder->createPointerType(
         db.builder->createSubroutineType(llvm::MDTuple::get(*context, argTypes)),
         layout.getTypeAllocSizeInBits(type));
-  }
-
-  if (auto *x = cast<OptionalType>(t)) {
+  } else if (auto *x = cast<OptionalType>(actual)) {
     if (cast<RefType>(x->getBase())) {
-      return getDITypeHelper(x->getBase(), cache);
+      result = getDITypeHelper(x->getBase());
     } else {
       auto *baseType = getLLVMType(x->getBase());
       auto *structType = llvm::StructType::get(B->getInt1Ty(), baseType);
@@ -3025,59 +3270,60 @@ llvm::DIType *LLVMVisitor::getDITypeHelper(
       auto *file = db.getFile(srcInfo->file);
       std::vector<llvm::Metadata *> members;
 
+      CompileProfiler::get().recordDINodeCreated("struct");
       auto *diType = db.builder->createStructType(
           file, x->getName(), file, srcInfo->line, structLayout->getSizeInBits(),
           /*AlignInBits=*/0, llvm::DINode::FlagZero, /*DerivedFrom=*/nullptr,
           db.builder->getOrCreateArray(members));
+      db.typeCache.emplace(actual, diType);
 
+      CompileProfiler::get().recordDINodeCreated("member");
       members.push_back(db.builder->createMemberType(
           diType, "has", file, srcInfo->line, i1SizeInBits,
           /*AlignInBits=*/0, structLayout->getElementOffsetInBits(0),
           llvm::DINode::FlagZero, i1DebugType));
 
+      CompileProfiler::get().recordDINodeCreated("member");
       members.push_back(db.builder->createMemberType(
           diType, "val", file, srcInfo->line, layout.getTypeAllocSizeInBits(baseType),
           /*AlignInBits=*/0, structLayout->getElementOffsetInBits(1),
-          llvm::DINode::FlagZero, getDITypeHelper(x->getBase(), cache)));
+          llvm::DINode::FlagZero, getDITypeHelper(x->getBase())));
 
       db.builder->replaceArrays(diType, db.builder->getOrCreateArray(members));
       return diType;
     }
-  }
-
-  if (auto *x = cast<PointerType>(t)) {
-    return db.builder->createPointerType(getDITypeHelper(x->getBase(), cache),
-                                         layout.getTypeAllocSizeInBits(type));
-  }
-
-  if (auto *x = cast<GeneratorType>(t)) {
-    return db.builder->createBasicType(
+  } else if (auto *x = cast<PointerType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("pointer");
+    result = db.builder->createPointerType(getDITypeHelper(x->getBase()),
+                                           layout.getTypeAllocSizeInBits(type));
+  } else if (auto *x = cast<GeneratorType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_address);
+  } else if (auto *x = cast<VectorType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(x->getName(),
+                                         layout.getTypeAllocSizeInBits(type),
+                                         llvm::dwarf::DW_ATE_unsigned);
+  } else if (auto *x = cast<UnionType>(actual)) {
+    CompileProfiler::get().recordDINodeCreated("basic");
+    result = db.builder->createBasicType(x->getName(),
+                                         layout.getTypeAllocSizeInBits(type),
+                                         llvm::dwarf::DW_ATE_unsigned);
+  } else if (auto *x = cast<dsl::CustomType>(actual)) {
+    result = x->getBuilder()->buildDebugType(this);
+  } else {
+    seqassertn(0, "unknown type");
+    return nullptr;
   }
 
-  if (auto *x = cast<VectorType>(t)) {
-    return db.builder->createBasicType(x->getName(),
-                                       layout.getTypeAllocSizeInBits(type),
-                                       llvm::dwarf::DW_ATE_unsigned);
-  }
-
-  if (auto *x = cast<UnionType>(t)) {
-    return db.builder->createBasicType(x->getName(),
-                                       layout.getTypeAllocSizeInBits(type),
-                                       llvm::dwarf::DW_ATE_unsigned);
-  }
-
-  if (auto *x = cast<dsl::CustomType>(t)) {
-    return x->getBuilder()->buildDebugType(this);
-  }
-
-  seqassertn(0, "unknown type");
-  return nullptr;
+  db.typeCache.emplace(actual, result);
+  return result;
 }
 
 llvm::DIType *LLVMVisitor::getDIType(Type *t) {
-  std::unordered_map<std::string, llvm::DICompositeType *> cache;
-  return getDITypeHelper(t, cache);
+  CompileProfiler::DIScope diScope;
+  return getDITypeHelper(t);
 }
 
 LLVMVisitor::LoopData *LLVMVisitor::getLoopData(id_t loopId) {
@@ -4549,11 +4795,13 @@ uint64_t LLVMVisitor::getObjectFieldOffset(RefType *type, size_t index) {
 }
 
 llvm::GlobalVariable *LLVMVisitor::getRuntimeTypeInfo(Type *type) {
+  CompileProfiler::RTTIScope rttiScope;
   auto *info = type->getRuntimeInfo();
   seqassertn(info, "missing runtime metadata for {}", type->getName());
   auto name = fmt::format(".codon.typeinfo.{}", info->id);
   if (auto *existing = M->getNamedGlobal(name))
     return existing;
+  CompileProfiler::get().addCounter("rtti_emitted", 1);
   // AOT descriptors are constants. A JIT descriptor keeps its symbol/address
   // and immutable layout across cells; only its dispatch fields are refreshed.
   // Existing objects must not keep a stale descriptor address.
@@ -4699,7 +4947,7 @@ llvm::GlobalVariable *LLVMVisitor::getRuntimeTypeInfo(Type *type) {
       valueSize <= runtime::ANY_INLINE_BYTES &&
       (cast<IntType>(type) || cast<BoolType>(type) || cast<FloatType>(type) ||
        cast<Float32Type>(type) || cast<Float16Type>(type) || cast<BFloat16Type>(type) ||
-       info->baseName == "NoneType");
+       info->baseName == ast::StdlibTypes::NoneType);
   auto *initializer = llvm::ConstantStruct::get(
       getRuntimeTypeInfoType(), {B->getInt64(info->id),
                                  B->getInt64(mro.size()),
@@ -4744,13 +4992,116 @@ llvm::GlobalVariable *LLVMVisitor::getRuntimeTypeRegistry() {
   return result;
 }
 
+/// Emits the body of AOT `TypeInfo._lookup(id)` and its backing `.codon.typeinfo.table`
+/// constant array at the end of `LLVMVisitor::visit(const Module *)`.
+///
+/// Why this is deferred until after all functions and `main` have been visited:
+///   1. Instead of emitting a huge `switch` with one basic block per realized type
+///      (which caused O(N^2) blowups in LLVM's SimplifyCFG and BlockPlacement), AOT
+///      lookup uses a 3-block bounds-checked load from a constant `[N x ptr]` global
+///      array (still constant-foldable by LLVM when `id` is constant).
+///   2. Waiting until the end of module lowering lets us see the exact set of types
+///      whose `TypeInfo` descriptor was actually referenced (`emittedTypeInfo`),
+///      rather than emitting descriptors for every realized type in the module.
+///
+/// Reachability closure:
+///   Seeds with every type that can produce a runtime type ID (`emittedTypeInfo` from
+///   `TypeInfo.cache(T)` or polymorphic allocation, `valueAccessed` from `T.__id__`,
+///   types with value-adapter `methods`, exception types, and polymorphic classes),
+///   then transitively includes their MRO bases, generic `parameters`, and used/field
+///   types (since runtime code can look up IDs stored in `mro`, `params`, or `slots`).
+void LLVMVisitor::finalizeAOTRuntimeTypeInfo(const Module *module) {
+  if (!aotTypeInfoLookup)
+    return;
+  auto *lookupFunc = aotTypeInfoLookup;
+  aotTypeInfoLookup = nullptr;
+
+  // Compute the transitive closure of types whose TypeInfo can be queried at
+  // runtime (via TypeInfo.cache(T), polymorphic allocation, T.__id__,
+  // value callbacks, or traversing MRO / slots / generic params of those).
+  std::vector<Type *> pending;
+  for (auto iterator = module->types_begin(); iterator != module->types_end();
+       ++iterator) {
+    auto *type = const_cast<Type *>(*iterator);
+    auto *info = type->getRuntimeInfo();
+    if (!info)
+      continue;
+    auto *ref = cast<RefType>(type);
+    if (emittedTypeInfo.count(info->id) || info->valueAccessed ||
+        !info->methods.empty() || info->exceptionBase || (ref && ref->isPolymorphic())) {
+      pending.push_back(type);
+    }
+  }
+
+  std::unordered_set<Type *> reachable;
+  while (!pending.empty()) {
+    auto *type = pending.back();
+    pending.pop_back();
+    if (!type)
+      continue;
+    type = type->getActual();
+    if (!reachable.insert(type).second)
+      continue;
+    auto *info = type->getRuntimeInfo();
+    if (info) {
+      for (auto *base : info->mro)
+        pending.push_back(base);
+      for (auto *param : info->parameters)
+        pending.push_back(param);
+    }
+    for (auto *used : type->getUsedTypes())
+      pending.push_back(used);
+  }
+
+  std::vector<llvm::Constant *> entries;
+  for (auto *type : reachable) {
+    auto *info = type->getRuntimeInfo();
+    if (!info)
+      continue;
+    if (entries.size() <= static_cast<size_t>(info->id))
+      entries.resize(static_cast<size_t>(info->id) + 1,
+                     llvm::ConstantPointerNull::get(B->getPtrTy()));
+    entries[static_cast<size_t>(info->id)] = getRuntimeTypeInfo(type);
+  }
+
+  func = lookupFunc;
+  setDebugInfoForNode(nullptr);
+  auto *entry = llvm::BasicBlock::Create(*context, "entry", lookupFunc);
+  auto *missing = llvm::BasicBlock::Create(*context, "typeinfo.missing", lookupFunc);
+  B->SetInsertPoint(entry);
+  if (entries.empty()) {
+    B->CreateBr(missing);
+  } else {
+    auto *arrayType = llvm::ArrayType::get(B->getPtrTy(), entries.size());
+    auto *table = new llvm::GlobalVariable(
+        *M, arrayType, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
+        llvm::ConstantArray::get(arrayType, entries), ".codon.typeinfo.table");
+    table->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+
+    auto *valid = llvm::BasicBlock::Create(*context, "typeinfo.valid", lookupFunc);
+    auto *found = llvm::BasicBlock::Create(*context, "typeinfo.found", lookupFunc);
+    auto *idArg = lookupFunc->getArg(0);
+    B->CreateCondBr(B->CreateICmpULT(idArg, B->getInt64(entries.size())), valid,
+                    missing);
+    B->SetInsertPoint(valid);
+    auto *slot = B->CreateInBoundsGEP(arrayType, table, {B->getInt64(0), idArg});
+    auto *infoPtr = B->CreateLoad(B->getPtrTy(), slot);
+    B->CreateCondBr(B->CreateIsNotNull(infoPtr), found, missing);
+    B->SetInsertPoint(found);
+    B->CreateRet(infoPtr);
+  }
+  B->SetInsertPoint(missing);
+  B->CreateCall(llvm::Intrinsic::getDeclaration(M.get(), llvm::Intrinsic::trap));
+  B->CreateUnreachable();
+}
+
 void LLVMVisitor::prepareRuntimeTypeInfo(Module *module) {
   // Each cell can replace the backing table. Previously compiled type-ID lookups
   // load the shared {count, table} registry rather than capturing one cell's array.
   std::vector<llvm::Constant *> entries;
   for (auto iterator = module->types_begin(); iterator != module->types_end();
        ++iterator) {
-    auto *type = *iterator;
+    auto *type = const_cast<Type *>(*iterator);
     auto *info = type->getRuntimeInfo();
     if (!info)
       continue;
@@ -5065,25 +5416,9 @@ llvm::Value *LLVMVisitor::codegenIntrinsic(const InternalFunc *function,
       block = found;
       return info;
     }
-    // AOT knows the full ID set. LLVM can fold constant queries or select an
-    // appropriate switch/table representation for dynamic queries.
-    auto *missing = llvm::BasicBlock::Create(*context, "typeinfo.missing", func);
-    auto *selection = B->CreateSwitch(args.at(0), missing);
-    for (auto iterator = function->getModule()->types_begin();
-         iterator != function->getModule()->types_end(); ++iterator) {
-      auto *type = *iterator;
-      if (!type->getRuntimeInfo())
-        continue;
-      auto *found = llvm::BasicBlock::Create(*context, "typeinfo.found", func);
-      selection->addCase(B->getInt64(type->getRuntimeInfo()->id), found);
-      B->SetInsertPoint(found);
-      block = found;
-      B->CreateRet(getRuntimeTypeInfo(type));
-    }
-    B->SetInsertPoint(missing);
-    block = missing;
-    B->CreateCall(llvm::Intrinsic::getDeclaration(M.get(), llvm::Intrinsic::trap));
-    B->CreateUnreachable();
+    // AOT lookup body is emitted in finalizeAOTRuntimeTypeInfo() using a
+    // constant pointer table once all reachable TypeInfo descriptors are known.
+    seqassertn(false, "AOT TYPEINFO_LOOKUP should be deferred to finalizeAOTRuntimeTypeInfo");
     return nullptr;
   }
   case Intrinsic::VIRTUAL_LOOKUP:

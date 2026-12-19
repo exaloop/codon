@@ -66,7 +66,7 @@ class bytes:
     def __copy__(self) -> bytes:
         return self
 
-    def __deepcopy__(self) -> bytes:
+    def __deepcopy__(self, memo=None) -> bytes:
         return self
 
     def __ptrcopy__(self) -> bytes:

@@ -1,5 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
+import internal.static as static
 from internal.attributes import commutative
 
 @pure
@@ -54,7 +55,7 @@ class float:
     @overload
     def __new__(what, /) -> float:
         # Keep runtime dispatch generic to avoid implicit pyobj conversion.
-        if isinstance(what, str) or isinstance(what, Optional[str]):
+        if static.isinstance(what, (str, Optional[str])):
             return float._from_str(what)
         else:
             return what.__float__()
@@ -77,7 +78,7 @@ class float:
     def __copy__(self) -> float:
         return self
 
-    def __deepcopy__(self) -> float:
+    def __deepcopy__(self, memo=None) -> float:
         return self
 
     @pure
@@ -501,7 +502,7 @@ class float32:
     def __copy__(self) -> float32:
         return self
 
-    def __deepcopy__(self) -> float32:
+    def __deepcopy__(self, memo=None) -> float32:
         return self
 
     @pure
@@ -856,7 +857,7 @@ class float16:
     def __copy__(self) -> float16:
         return self
 
-    def __deepcopy__(self) -> float16:
+    def __deepcopy__(self, memo=None) -> float16:
         return self
 
     @pure
@@ -1157,7 +1158,7 @@ class bfloat16:
     def __copy__(self) -> bfloat16:
         return self
 
-    def __deepcopy__(self) -> bfloat16:
+    def __deepcopy__(self, memo=None) -> bfloat16:
         return self
 
     @pure
@@ -1454,7 +1455,7 @@ class float128:
     def __copy__(self) -> float128:
         return self
 
-    def __deepcopy__(self) -> float128:
+    def __deepcopy__(self, memo=None) -> float128:
         return self
 
     @pure

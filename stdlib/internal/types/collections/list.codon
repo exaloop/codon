@@ -44,6 +44,8 @@ class List:
 
     @staticmethod
     def _unpack(source, count: Literal[int], has_star: Literal[bool]):
+        if isinstance(source, Optional):
+            return List._unpack(unwrap(source), count, has_star)
         if isinstance(source, Tuple):
             if static.len(source) < count:
                 compile_error("not enough values to unpack")
@@ -299,8 +301,17 @@ class List:
     def __copy__(self) -> List[T]:
         return List[T](self)
 
-    def __deepcopy__(self) -> List[T]:
-        return [l.__deepcopy__() for l in self]
+    def __deepcopy__(self, memo=None) -> List[T]:
+        from copy import deepcopy
+
+        if memo is None:
+            return deepcopy(self)
+        seen = unwrap(memo)
+        result = List[T](len(self))
+        seen[id(self)] = result.__raw__()
+        for item in self:
+            result.append(deepcopy(item, seen))
+        return result
 
     def __iter__(self, /) -> Generator[T]:
         i = 0

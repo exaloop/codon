@@ -7,5 +7,48 @@ class Error(Exception):
 def copy(x):
 	return x.__copy__()
 
-def deepcopy(x):
-	return x.__deepcopy__()
+def _deepcopy(x, memo: Dict[int, Ptr[byte]]):
+    if hasattr(x, "__deepcopy__", memo):
+        return x.__deepcopy__(memo)
+    elif hasattr(x, "__deepcopy__"):
+        return x.__deepcopy__()
+    elif isinstance(x, ByRef):
+        result = __magic__.new(type(x))
+        for key, value in static.vars(x):
+            setattr(result, key, deepcopy(value, memo))
+        return result
+    else:
+        t = tuple(deepcopy(value, memo) for value in tuple(x))
+        return type._force_value_cast(t, type(x))
+
+def deepcopy(x, memo: Optional[Dict[int, Ptr[byte]]] = None):
+    seen = Dict[int, Ptr[byte]]() if memo is None else unwrap(memo)
+    if isinstance(x, ByRef):
+        key = id(x)
+        if hasattr(x, "__deepcopy__", seen) or hasattr(x, "__deepcopy__"):
+            if key in seen:
+                R = type(_deepcopy(x, seen))
+                if isinstance(R, ByRef):
+                    return type._force_cast(seen[key], R)
+                return Ptr[R](seen[key])[0]
+            result = _deepcopy(x, seen)
+            if result is not x:
+                if isinstance(result, ByRef):
+                    seen[key] = result.__raw__().as_byte()
+                else:
+                    # A legacy hook can return a value rather than another reference.
+                    data = Ptr[type(result)](1)
+                    data[0] = result
+                    seen[key] = data.as_byte()
+            return result
+        else:
+            # if no deepcopy support, return type is type(x), so no need to compute
+            # type(deepcopy(x)) recursively and slow down the compiler
+            if key in seen:
+                return type._force_cast(seen[key], type(x))
+            result = __magic__.new(type(x))
+            seen[key] = result.__raw__().as_byte()
+            for field_name, value in static.vars(x):
+                setattr(result, field_name, deepcopy(value, seen))
+            return result
+    return _deepcopy(x, seen)

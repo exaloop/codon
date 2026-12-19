@@ -59,19 +59,16 @@ enum Error {
   ID_NOT_FOUND,
   ID_CANNOT_CAPTURE,
   ID_INVALID_BIND,
-  UNION_TOO_BIG,
   COMPILER_NO_FILE,
   COMPILER_NO_STDLIB,
   ID_NONLOCAL,
   IMPORT_NO_MODULE,
   IMPORT_NO_NAME,
-  DEL_NOT_ALLOWED,
   DEL_INVALID,
   ASSIGN_INVALID,
   ASSIGN_LOCAL_REFERENCE,
   ASSIGN_MULTI_STAR,
   INT_RANGE,
-  FLOAT_RANGE,
   STR_FSTRING_BALANCE_EXTRA,
   STR_FSTRING_BALANCE_MISSING,
   CALL_NO_TYPE,
@@ -80,7 +77,6 @@ enum Error {
   CALL_PARTIAL,
   EXPECTED_TOPLEVEL,
   CLASS_ID_NOT_FOUND,
-  CLASS_INVALID_BIND,
   CLASS_NO_INHERIT,
   CLASS_NO_EXTEND,
   CLASS_TUPLE_INHERIT,
@@ -98,17 +94,13 @@ enum Error {
   EXPECTED_TYPE,
   UNEXPECTED_TYPE,
   DOT_NO_ATTR,
-  DOT_NO_ATTR_ARGS,
   FN_NO_ATTR_ARGS,
   EXPECTED_STATIC,
-  EXPECTED_STATIC_SPECIFIED,
-  ASSIGN_UNEXPECTED_STATIC,
   ASSIGN_UNEXPECTED_FROZEN,
   CALL_BAD_UNPACK,
   CALL_BAD_ITER,
   CALL_BAD_KWUNPACK,
   CALL_REPEATED_NAME,
-  CALL_RECURSIVE_DEFAULT,
   CALL_SUPERF,
   CALL_SUPER_PARENT,
   CALL_PTR_VAR,
@@ -128,10 +120,8 @@ enum Error {
   CATCH_EXCEPTION_TYPE,
   TYPE_CANNOT_REALIZE_ATTR,
   TYPE_UNIFY,
-  TYPE_FAILED,
   MAX_REALIZATION,
-  CUSTOM,
-  __END__
+  CUSTOM
 };
 
 class ParserErrorInfo : public llvm::ErrorInfo<ParserErrorInfo> {
@@ -324,8 +314,6 @@ template <class... TA> std::string Emsg(Error e, const TA &...args) {
     return fmt::format(fmt::runtime("no module named '{}'"), args...);
   case Error::IMPORT_NO_NAME:
     return fmt::format(fmt::runtime("cannot import name '{}' from '{}'"), args...);
-  case Error::DEL_NOT_ALLOWED:
-    return fmt::format(fmt::runtime("name '{}' cannot be deleted"), args...);
   case Error::DEL_INVALID:
     return fmt::format(fmt::runtime("cannot delete given expression"), args...);
   case Error::ASSIGN_INVALID:
@@ -338,9 +326,6 @@ template <class... TA> std::string Emsg(Error e, const TA &...args) {
     return fmt::format("multiple starred expressions in assignment");
   case Error::INT_RANGE:
     return fmt::format(fmt::runtime("integer '{}' cannot fit into 64-bit integer"),
-                       args...);
-  case Error::FLOAT_RANGE:
-    return fmt::format(fmt::runtime("float '{}' cannot fit into 64-bit float"),
                        args...);
   case Error::STR_FSTRING_BALANCE_EXTRA:
     return fmt::format("expecting '}}' in f-string");
@@ -362,8 +347,6 @@ template <class... TA> std::string Emsg(Error e, const TA &...args) {
   case Error::CLASS_ID_NOT_FOUND:
     // Note that type aliases are not valid class names
     return fmt::format(fmt::runtime("class name '{}' is not defined"), args...);
-  case Error::CLASS_INVALID_BIND:
-    return fmt::format(fmt::runtime("cannot bind '{}' to class or function"), args...);
   case Error::CLASS_NO_INHERIT:
     return fmt::format(fmt::runtime("{} classes cannot inherit {} classes"), args...);
   case Error::CLASS_NO_EXTEND:
@@ -399,24 +382,12 @@ template <class... TA> std::string Emsg(Error e, const TA &...args) {
     return fmt::format(fmt::runtime("unexpected {} expression"), args...);
 
   /// Typechecking
-  case Error::UNION_TOO_BIG:
-    return fmt::format(
-        fmt::runtime(
-            "union exceeded its maximum capacity (contains more than {} types)"),
-        args...);
   case Error::DOT_NO_ATTR:
     return fmt::format(fmt::runtime("'{}' object has no attribute '{}'"), args...);
-  case Error::DOT_NO_ATTR_ARGS:
-    return fmt::format(fmt::runtime("'{}' object has no method '{}' with arguments {}"),
-                       args...);
   case Error::FN_NO_ATTR_ARGS:
     return fmt::format(fmt::runtime("no function '{}' with arguments {}"), args...);
   case Error::EXPECTED_STATIC:
     return fmt::format("expected static expression");
-  case Error::EXPECTED_STATIC_SPECIFIED:
-    return fmt::format(fmt::runtime("expected static {} expression"), args...);
-  case Error::ASSIGN_UNEXPECTED_STATIC:
-    return fmt::format("cannot modify static expressions");
   case Error::ASSIGN_UNEXPECTED_FROZEN:
     return fmt::format("cannot modify tuple attributes");
   case Error::CALL_BAD_UNPACK:
@@ -429,9 +400,6 @@ template <class... TA> std::string Emsg(Error e, const TA &...args) {
         fmt::runtime("argument after ** must be a named tuple, not '{}'"), args...);
   case Error::CALL_REPEATED_NAME:
     return fmt::format(fmt::runtime("keyword argument repeated: {}"), args...);
-  case Error::CALL_RECURSIVE_DEFAULT:
-    return fmt::format(fmt::runtime("argument '{}' has recursive default value"),
-                       args...);
   case Error::CALL_SUPERF:
     return fmt::format("no superf methods found");
   case Error::CALL_SUPER_PARENT:
@@ -482,11 +450,6 @@ template <class... TA> std::string Emsg(Error e, const TA &...args) {
         args...);
   case Error::TYPE_UNIFY:
     return fmt::format(fmt::runtime("'{}' does not match expected type '{}'"), args...);
-  case Error::TYPE_FAILED:
-    return fmt::format(
-        fmt::runtime(
-            "cannot infer the complete type of an expression (inferred only '{}')"),
-        args...);
 
   case Error::COMPILER_NO_FILE:
     return fmt::format(fmt::runtime("cannot open file '{}' for parsing"), args...);

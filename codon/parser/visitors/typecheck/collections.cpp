@@ -44,7 +44,7 @@ void TypecheckVisitor::visit(SetExpr *expr) {
 void TypecheckVisitor::visit(DictExpr *expr) {
   expr->setType(instantiateUnbound());
   if (auto *expected = expr->getExpectedType();
-      expected && expected->is(getMangledClass("", "FixedDict"))) {
+      expected && expected->is(StdlibTypes::FixedDict)) {
     prepareDictLiteral(expr, true);
     resultExpr = transformFixedDict(expr->items);
     return;
@@ -103,7 +103,7 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
       auto *type = value->getClassType();
       if (!type)
         return nullptr;
-      if (!type->is(getMangledClass("", "FixedDict")))
+      if (!type->is(StdlibTypes::FixedDict))
         E(Error::CUSTOM, spread,
           "fixed dictionary literals can only expand fixed dictionaries");
       auto *shape = extractClassGeneric(type, 0);
@@ -134,7 +134,7 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
     append(name, N<IndexExpr>(N<IdExpr>(temporary), N<IntExpr>(1)));
   }
   return transform(N<StmtExpr>(
-      statements, N<CallExpr>(N<IdExpr>(getMangledClass("", "FixedDict")),
+      statements, N<CallExpr>(N<IdExpr>(StdlibTypes::FixedDict),
                               N<TupleExpr>(values), N<IntExpr>(generateKwId(names)))));
 }
 
@@ -204,10 +204,9 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
     auto tupleVar = getTemporaryVar("tuple");
     block->addStmt(N<AssignStmt>(N<IdExpr>(tupleVar), gen));
 
-    auto forStmt = clone(cast<ForStmt>(expr->getFinalSuite()));
     auto finalExpr = expr->getFinalExpr();
     auto [ok, delay, preamble, staticItems] = transformStaticLoopCall(
-        cast<ForStmt>(expr->getFinalSuite())->getVar(), &forStmt->suite, gen,
+        cast<ForStmt>(expr->getFinalSuite())->getVar(), gen,
         [&](Stmt *wrap) { return N<StmtExpr>(clone(wrap), clone(finalExpr)); }, true);
     if (!ok)
       E(Error::CALL_BAD_ITER, gen, gen->getType()->prettyString());
@@ -230,7 +229,7 @@ void TypecheckVisitor::visit(GeneratorExpr *expr) {
         "generator cannot be compiled. If using static tuple generator, use tuple(...) "
         "instead.");
     }
-    unify(expr->getType(), instantiateType(getStdLibType("Generator"),
+    unify(expr->getType(), instantiateType(getStdLibType(StdlibTypes::Generator),
                                            {expr->getFinalExpr()->getType()}));
     if (realize(expr->getType()))
       expr->setDone();
@@ -263,9 +262,9 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
   // common ancestor of all types in the collection. For example, `type([1, 1.2]) ==
   // type([1.2, 1]) == float` because float is an "ancestor" of int.
   // TODO: use wrapExpr...
-  auto lctyp = [&](ClassType *collectionCls, ClassType *ti) -> TypePtr {
-    if (!collectionCls)
-      return ti->shared_from_this();
+  auto lctyp = [&](auto &&self, ClassType *collectionCls, ClassType *ti) -> TypePtr {
+    if (!collectionCls || !ti)
+      return nullptr;
     // NoneType introduces nullability without becoming the element type.
     if (collectionCls->is(StdlibTypes::NoneType) != ti->is(StdlibTypes::NoneType)) {
       auto member = collectionCls->is(StdlibTypes::NoneType) ? ti : collectionCls;
@@ -274,19 +273,38 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
                  : instantiateType(getStdLibType(StdlibTypes::Optional),
                                    std::vector<Type *>{member});
     }
-    if (collectionCls->is("Int") && ti->is("float")) {
+    if (collectionCls->is(StdlibTypes::Optional) || ti->is(StdlibTypes::Optional)) {
+      // Fix lctyp(Optional[A], B) when A and B have lctyp
+      auto *a = collectionCls->is(StdlibTypes::Optional)
+                    ? extractClassGeneric(collectionCls)->getClass()
+                    : collectionCls;
+      auto *b =
+          ti->is(StdlibTypes::Optional) ? extractClassGeneric(ti)->getClass() : ti;
+      TypePtr inner = nullptr;
+      if (!a && !b) {
+        return nullptr;
+      } else if (!a) {
+        inner = b->shared_from_this();
+      } else if (!b) {
+        inner = a->shared_from_this();
+      } else if (a->unify(b, nullptr) >= 0) {
+        inner = a->shared_from_this();
+      } else if (auto j = self(self, a, b)) {
+        inner = j;
+      } else if (auto j = self(self, b, a)) {
+        inner = j;
+      } else {
+        return nullptr;
+      }
+      return inner->is(StdlibTypes::Optional)
+                 ? inner
+                 : instantiateType(getStdLibType(StdlibTypes::Optional),
+                                   std::vector<Type *>{inner.get()});
+    }
+    if (collectionCls->is(StdlibTypes::Int) && ti->is(StdlibTypes::Float)) {
       // Rule: int derives from float
       return ti->shared_from_this();
-    } else if (collectionCls->name != StdlibTypes::Optional &&
-               ti->name == StdlibTypes::Optional) {
-      // Rule: T derives from Optional[T]
-      return instantiateType(getStdLibType(StdlibTypes::Optional),
-                             std::vector<types::Type *>{collectionCls});
-    } else if (collectionCls->name == StdlibTypes::Optional &&
-               ti->name != StdlibTypes::Optional) {
-      return instantiateType(getStdLibType(StdlibTypes::Optional),
-                             std::vector<types::Type *>{ti});
-    } else if (!collectionCls->is("pyobj") && ti->is("pyobj")) {
+    } else if (!collectionCls->is(StdlibTypes::PyObject) && ti->is(StdlibTypes::PyObject)) {
       // Rule: anything derives from pyobj
       return ti->shared_from_this();
     } else if (collectionCls->name != ti->name) {
@@ -323,24 +341,30 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
   }
   bool done = true;
   bool hasStar = false;
-  for (auto &i : items) {
+  std::vector<Expr *> starExprs(items.size(), nullptr);
+  for (size_t idx = 0; idx < items.size(); ++idx) {
+    auto &i = items[idx];
     ClassType *typ = nullptr;
     if (!isDict && cast<StarExpr>(i)) {
       hasStar = true;
       auto star = cast<StarExpr>(i);
-      star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "__iter__")));
-      if (star->getExpr()->getType()->is("Generator"))
-        typ = extractClassGeneric(star->getExpr()->getType())->getClass();
+      auto *iter =
+          transform(N<CallExpr>(N<DotExpr>(clone(star->getExpr()), "__iter__")));
+      starExprs[idx] = iter;
+      if (iter->getType()->is(StdlibTypes::Generator))
+        typ = extractClassGeneric(iter->getType())->getClass();
     } else if (isDict && cast<KeywordStarExpr>(i)) {
       auto star = cast<KeywordStarExpr>(i);
-      star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "items")));
+      auto *it = transform(N<CallExpr>(N<DotExpr>(clone(star->getExpr()), "items")));
       // Empty tuples contribute no key/value constraints.
-      if (star->getExpr()->getType()->is(StdlibTypes::Tuple) &&
-          !star->getExpr()->getClassType()->size())
+      if (it->getType()->is(StdlibTypes::Tuple) && !it->getClassType()->size()) {
+        starExprs[idx] = it;
         continue;
-      star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "__iter__")));
-      if (star->getExpr()->getType()->is("Generator"))
-        typ = extractClassGeneric(star->getExpr()->getType())->getClass();
+      }
+      it = transform(N<CallExpr>(N<DotExpr>(it, "__iter__")));
+      starExprs[idx] = it;
+      if (it->getType()->is(StdlibTypes::Generator))
+        typ = extractClassGeneric(it->getType())->getClass();
     } else {
       i = transform(i);
       typ = i->getClassType();
@@ -357,14 +381,28 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
       if (declaredUnions[di])
         continue;
       auto member = isDict ? extractClassGeneric(typ, di) : typ;
+      if (!member || !member->getClass()) {
+        done = false; // not yet known
+        continue;
+      }
       if (!elementTypes[di]->getClass())
         unify(elementTypes[di].get(), member);
-      else if (auto t = lctyp(elementTypes[di]->getClass(), member->getClass()))
+      else if (auto t = lctyp(lctyp, elementTypes[di]->getClass(), member->getClass()))
         elementTypes[di] = t;
     }
   }
   if (!done)
     return nullptr;
+  // Put *star transformations once everything is done to avoid
+  // repeated transformation if it is not
+  for (size_t idx = 0; idx < items.size(); ++idx) {
+    if (!starExprs[idx])
+      continue;
+    if (auto *star = cast<StarExpr>(items[idx]))
+      star->expr = starExprs[idx];
+    else if (auto *kw = cast<KeywordStarExpr>(items[idx]))
+      kw->expr = starExprs[idx];
+  }
   auto ta = instantiateType(root, ctx->cache->castVectorPtr(elementTypes));
   std::vector<Stmt *> stmts;
   Expr *var = N<IdExpr>(getTemporaryVar("cont"));

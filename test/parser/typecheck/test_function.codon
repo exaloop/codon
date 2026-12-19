@@ -849,6 +849,32 @@ def num2(a, b):
     return a+b
 print(num2(10, 20)) #: 3600
 
+#%% decorated_method_self,barebones
+def decorate(fn):
+    def wrapper(self, *args, **kwargs):
+        print("decorated")
+        return fn(self, *args, **kwargs)
+    return wrapper
+
+class Base:
+    @decorate
+    def identity(self) -> Self:
+        return self
+
+    @decorate
+    def count(self, *items, extra: int) -> int:
+        return len(items) + extra
+
+class Derived(Base):
+    pass
+
+base = Base().identity()  #: decorated
+print(base.__class__.__name__)  #: Base
+derived = Derived().identity()  #: decorated
+print(derived.__class__.__name__)  #: Derived
+#: decorated
+print(Derived().count(1, 2, extra=3))  #: 5
+
 #%% c_void_return,barebones
 from C import seq_print(str)
 x = seq_print("not ")
@@ -1249,6 +1275,27 @@ assert static.function.can_call(bound, 's')
 assert not static.function.can_call(bound)
 assert bound(1) == 1 and bound('s') == 's'
 print('bound can_call ok')  #: bound can_call ok
+
+#%% typed_class_argument,barebones
+def get[T](key: int, typ: type[T], default: T | None = None) -> T | None:
+    return default
+
+print(get(1, int).__class__.__name__, get(2, int, 7), get(3, str, "ok"))  #: Optional[int] 7 ok
+
+def make[T](typ: type[T]) -> T:
+    return typ()
+
+def class_of[T](value: T) -> type[T]:
+    return T
+
+assert make(int) == 0
+assert class_of(5) is int
+
+#%% typed_class_argument_mismatch,barebones
+def get[T](key: int, typ: type[T], default: T | None = None) -> T | None:
+    return default
+
+get(1, int, "wrong")  #! 'Optional[str]' does not match expected type 'Optional[int]'
 
 #%% finally_exception_to_caller
 import asyncio

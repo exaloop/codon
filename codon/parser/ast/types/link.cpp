@@ -269,6 +269,11 @@ bool LinkType::occurs(Type *typ, Type::Unification *undo) {
       return std::ranges::any_of(
           tc->generics.begin(), tc->generics.end(),
           [&](const auto &g) { return g.type && check(g.type.get()); });
+    } else if (auto *ct = dynamic_cast<CallableTrait *>(typ)) {
+      return std::ranges::any_of(ct->args.begin(), ct->args.end(),
+                                 [&](const auto &a) { return a && check(a.get()); });
+    } else if (auto *tt = dynamic_cast<TypeTrait *>(typ)) {
+      return tt->type && check(tt->type.get());
     } else {
       return false;
     }

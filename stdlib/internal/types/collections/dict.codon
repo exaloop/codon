@@ -25,11 +25,16 @@ class DictEntry:
     def with_value(self, new_value: V):
         return DictEntry(self.key, new_value, self.hash)
 
-    def __deepcopy__(self):
+    def __deepcopy__(self, memo=None):
+        from copy import deepcopy
+
+        if memo is None:
+            return deepcopy(self)
         return DictEntry(
-            self.key.__deepcopy__(),
-            self.value.__deepcopy__(),
-            self.hash)
+            deepcopy(self.key, memo),
+            deepcopy(self.value, memo),
+            self.hash
+        )
 
 def _get_index(indices: cobj, log2_index_bytes: u8, i: int):
     b = int(log2_index_bytes)
@@ -173,12 +178,17 @@ class OrderedDict:
     def copy(self, /):
         return self.__copy__()
 
-    def __deepcopy__(self):
-        d = self.copy()
-        for i in range(d._nentries):
-            if self._is_active(i):
-                d._entries[i] = d._entries[i].__deepcopy__()
-        return d
+    def __deepcopy__(self, memo=None) -> OrderedDict[K, V]:
+        from copy import deepcopy
+
+        if memo is None:
+            return deepcopy(self)
+        seen = unwrap(memo)
+        result = OrderedDict[K, V]()
+        seen[id(self)] = result.__raw__()
+        for key, value in self.items():
+            result[deepcopy(key, seen)] = deepcopy(value, seen)
+        return result
 
     def __len__(self, /):
         return self._used
@@ -705,8 +715,17 @@ class UnorderedDict:
             vals_copy,
         )
 
-    def __deepcopy__(self) -> UnorderedDict[K, V]:
-        return {k.__deepcopy__(): v.__deepcopy__() for k, v in self.items()}
+    def __deepcopy__(self, memo=None) -> UnorderedDict[K, V]:
+        from copy import deepcopy
+
+        if memo is None:
+            return deepcopy(self)
+        seen = unwrap(memo)
+        result = UnorderedDict[K, V]()
+        seen[id(self)] = result.__raw__()
+        for key, value in self.items():
+            result[deepcopy(key, seen)] = deepcopy(value, seen)
+        return result
 
     def __repr__(self, /) -> str:
         n = self.__len__()

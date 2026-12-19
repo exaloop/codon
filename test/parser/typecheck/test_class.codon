@@ -83,7 +83,10 @@ class Foo:
 @tuple
 class Foo:
     a: Foo
-#! name 'Foo' is not defined
+Foo  # Request the class value, which requires its layout.
+#! recursive value type 'Foo'
+#! during the realization of Foo
+#! during the realization of type[Foo]
 
 #%% class_err_8,barebones
 class Foo:
@@ -133,6 +136,62 @@ class Node2:
         self.data = data
         self.children = []
 print Node2(3).data #: 3
+
+class Parent:
+    children: List[Child]
+
+class Child(Parent):
+    pass
+
+print Child.__name__ #: Child
+
+#%% forward_class_annotations,barebones
+class First:
+    item: Later
+    items: List[Later]
+
+def first(items: List[First]) -> First:
+    return items[0]
+
+class Later:
+    value: int
+
+obj = first([First(Later(7), [Later(8)])])
+print obj.item.value, obj.items[0].value #: 7 8
+
+#%% forward_class_shadows_stdlib,barebones
+class Holder:
+    def get(self) -> Union | None:
+        return Union(7)
+
+class Union:
+    value: int
+
+print Holder().get().value #: 7
+
+#%% forward_nested_class_annotations,barebones
+def read(info: Node.SrcInfo, position: Node.SrcInfo.Position[int],
+         size: Scalar[int]) -> Node.SrcInfo:
+    print position.offset, size.value #: 7 8
+    return info
+
+Offset = int
+
+class Scalar[T: TypeTrait[Offset]]:
+    value: T
+
+    class Format:
+        width: int
+
+class Node:
+    class SrcInfo:
+        file: str
+
+        class Position[T: TypeTrait[Offset]]:
+            offset: T
+
+print read(Node.SrcInfo("source"), Node.SrcInfo.Position[int](7), Scalar[int](8)).file #: source
+assert Scalar[int].Format(3).width == 3
 
 #%% class_auto_init,barebones
 class X[T]:
@@ -376,10 +435,10 @@ class Foo:
         return bar
 
 f = Foo(1)
-print(f.x, f.y, f.__class__.__name__) #: [1] (1, 1) Foo[List[int],Tuple[int,int]]
+print(f.x, f.y, f.__class__.__name__) #: [1] (1, 1) Foo[int]
 
 f: Foo = Foo('s')
-print(f.x, f.y, f.__class__.__name__) #: ['s'] (1, 's') Foo[List[str],Tuple[int,str]]
+print(f.x, f.y, f.__class__.__name__) #: ['s'] (1, 's') Foo[str]
 
 f.foo(1.1)
 #: [1.1]
@@ -398,30 +457,64 @@ class Fox:
 
 f = Fox()
 print(f.__class__.__name__)
-#: Fox[List[int]]
+#: Fox
 
 class Fox:
     def __init__(self):
-        self.x = 5
+        self.x = self.initial_value()
         self.y = []
+
+    def initial_value(self):
+        return 5
 f = Fox()
 print(f.__class__.__name__, f.x, f.y)
-#: Fox[int,List[NoneType]] 5 []
+#: Fox 5 []
 
+class Mixed[T]:
+    def __init__[U](self, first: T, second: U, third):
+        self.pair = first, second
+        self.third = [third]
+
+m = Mixed(1, 'two', 3.0)
+print(m.__class__.__name__, m.pair, m.third)  #: Mixed[int,float,str] (1, 'two') [3.0]
+
+class Shadow[T]:
+    def __init__[T](self, value: T):
+        self.value = value
+
+s = Shadow[int, str]('text')
+print(s.__class__.__name__, s.value)  #: Shadow[int,str] text
+
+def capture(value):
+    class Captured:
+        def __init__(self):
+            self.value = value
+    return Captured()
+
+print(capture(7).__class__.__name__, capture(7).value)  #: Captured 7
+
+class Child(Foo[int]):
+    pass
+
+print(Child(10).x)  #: [10]
+
+class Updated(Foo[int]):
+    def __init__(self, value):
+        super().__init__(value)
+        self.x = [value + 1]
+        self.label = "updated"
+
+updated = Updated(10)
+print(updated.x, updated.y, updated.label)  #: [11] (1, 10) updated
+
+#%% class_deduce_multiple_inits,barebones
 class Bar:
     def __init__(self, y: float):
-        self.x = NoneType()
-        self.y = Foo(y)
-    def __init__(self, y: str):
-        self.x = Foo(y)
-        self.y = NoneType()
+        self.y = y
 
-b = Bar(3.1)
-print(b.x.__class__.__name__, b.y.__class__.__name__, b.y.x, b.__class__.__name__)
-#: NoneType Foo[List[float],Tuple[int,float]] [3.1] Bar[NoneType,Foo[List[float],Tuple[int,float]]]
-b = Bar('3.1')
-print(b.x.__class__.__name__, b.y.__class__.__name__, b.x.x, b.__class__.__name__)
-#: Foo[List[str],Tuple[int,str]] NoneType ['3.1'] Bar[Foo[List[str],Tuple[int,str]],NoneType]
+    def __init__(self, y: str):
+        self.y = y
+#! class 'Bar' with deduced fields must have a single __init__
 
 #%% class_var,barebones
 class Foo:
@@ -757,8 +850,8 @@ Factory(1)
 #! 'int' does not match expected type 'str'
 
 #%% class_inherited_self
-# Self specializes inherited methods on the static receiver, including calls
-# through an intermediate base. Upcasting must not recover a runtime Self.
+# An instance call uses the actual receiver's Self even when no class overrides
+# the method. Static calls still specialize on the type used to access them.
 class Base:
     @staticmethod
     def owner(Self: type = Base):
@@ -774,7 +867,7 @@ def describe(obj: Base):
 assert Base.owner() == "Base"
 assert First.owner() == "First"
 assert First(3).label() == "value=3"
-assert describe(First(3)) == "base"
+assert describe(First(3)) == "value=3"
 class Middle(Base):
     pass
 class Late(Middle):
@@ -782,8 +875,8 @@ class Late(Middle):
 def describe_middle(obj: Middle):
     return obj.label()
 assert Late("late").label() == "value=late"
-assert describe(Late("late")) == "base"
-assert describe_middle(Late("middle")) == "base"
+assert describe(Late("late")) == "value=late"
+assert describe_middle(Late("middle")) == "value=middle"
 assert Late.owner() == "Late"
 print("inherited self ok")  #: inherited self ok
 
@@ -814,6 +907,8 @@ class Base[T]:
         return Self.__name__
     def pair(self, value: U, U: type):
         return self, value
+    def describe(self, U: type) -> str:
+        return Self.__name__ + ":" + U.__name__
     def empty(self):
         pass
 class Child(Base[int]):
@@ -830,8 +925,9 @@ assert type(c.explicit()) is Base[int]
 def as_base(value: Base[int]):
     assert type(value.inferred()) is Base[int]
     assert type(value.annotated()) is Base[int]
+    assert value.describe(str) == "Child:str"
     return value.receiver()
-assert as_base(c) == "Base[int]"
+assert as_base(c) == "Child"
 print("self annotations ok")  #: self annotations ok
 
 #%% class_self_tuple
@@ -849,13 +945,15 @@ assert tuple(x for x in (1, "text")) == (1, "text")
 assert not TypeInfo.cache(Record[int]).rtti
 print("self tuple ok")  #: self tuple ok
 
-#%% class_self_static_virtual
-# An override elsewhere makes identify virtual, but an inherited implementation
-# must keep the caller's static Self instead of specializing for each RTTI type.
+#%% class_self_runtime_virtual
+# Dispatch picks both the inherited body and the runtime Self. Explicitly
+# calling the method through the class still bypasses virtual dispatch.
 receivers = List[str]()
 class Base:
     def identify(self):
         return Self.__name__
+    def relay(self: Base):
+        return self.identify()
     def identity(self):
         return self
 class Inherited(Base):
@@ -870,19 +968,25 @@ class OverrideChild(Override):
     pass
 def identify(value: Base):
     return value.identify()
+def identify_bound(value: Base):
+    method = value.identify
+    return method()
 assert Inherited().identify() == "Inherited"
-assert identify(Inherited()) == "Base"
+assert identify(Inherited()) == "Inherited"
 assert identify(Override()) == "override:Override"
-assert identify(OverrideChild()) == "override:Override"
+assert identify(OverrideChild()) == "override:OverrideChild"
+assert identify_bound(OverrideChild()) == "override:OverrideChild"
+assert OverrideChild().relay() == "override:OverrideChild"
 assert OverrideChild().identify() == "override:OverrideChild"
 child = OverrideChild()
 base: Base = child
+assert Base.identify(base) == "Base"
 assert base.identity() is child
-assert receivers == ["Override"]
+assert receivers == ["OverrideChild"]
 receivers.clear()
 assert child.identity() is child
 assert receivers == ["OverrideChild"]
-print("static virtual self ok")  #: static virtual self ok
+print("runtime virtual self ok")  #: runtime virtual self ok
 
 #%% class_self_inherited_super
 # Specializing self must not move the lexical anchor used by super().
@@ -925,6 +1029,39 @@ def shift(value: int):
     return 1 << value
 assert shift(3) == 8
 print("operator class generics ok")  #: operator class generics ok
+
+#%% inherited_generic_scope
+T = str
+
+class Base[T]:
+    def base_type(self):
+        return T.__name__
+
+    @staticmethod
+    def static_base_type():
+        return T.__name__
+
+class Middle[U](Base[List[U]]):
+    def middle_type(self):
+        return U.__name__
+
+    def outer_type(self):
+        return T.__name__
+
+class Child(Middle[int]):
+    pass
+
+child = Child()
+print(child.base_type(), child.middle_type(), child.outer_type())  #: List[int] int str
+print(Child.static_base_type())  #: List[int]
+
+class Forward(Base[Later]):
+    pass
+
+class Later:
+    pass
+
+print(Forward().base_type())  #: Later
 
 #%% unrealized_class_templates
 # Shared UnrealizedType payloads also cover classes. Each .T access must get its
@@ -1186,3 +1323,16 @@ def describe[T]():
     return T.__name__, type(T).__name__
 assert describe(type) == ('type', 'type')
 assert describe(int) == ('int', 'type')
+
+#%% generated_magic_builtin_shadowing,barebones
+class BuiltinNames:
+    NoneType = "none"
+    bool = "bool"
+    int = "int"
+    str = "str"
+    Ptr = "ptr"
+    u8 = "u8"
+
+value = BuiltinNames()
+print value.NoneType, value.bool, value.int, value.str  #: none bool int str
+print repr(value).startswith("<BuiltinNames")  #: True

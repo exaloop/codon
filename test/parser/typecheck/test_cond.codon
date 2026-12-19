@@ -418,3 +418,170 @@ print foo(N=1, x=(1, 2)) #: len 2
 print foo(N=3, x=(1, 2)) #: ()
 print foo(N=1, x=(1, 2, 3)) #: (3,)
 
+#%% flow_narrowing_chains_and_guards
+class Base:
+    tag: int
+
+class Foo(Base):
+    bar: str
+
+class Bar(Base):
+    val: int
+
+class Holder:
+    child: Base
+
+class Outer:
+    holder: Optional[Holder]
+
+def chain_and_or(x: Optional[int], y: Base) -> str:
+    if x is not None and isinstance(y, Foo) and y.bar == "ok":
+        return f"{x + 1}:{y.bar}"
+    if x is None or not isinstance(y, Bar) or y.val < 0:
+        return "miss"
+    return f"{x}:{y.val}"
+
+assert chain_and_or(5, Foo(bar="ok", tag=1)) == "6:ok"
+assert chain_and_or(3, Bar(val=9, tag=2)) == "3:9"
+assert chain_and_or(None, Bar(val=9, tag=2)) == "miss"
+
+def ternary_narrow(y: Base) -> str:
+    return y.bar if isinstance(y, Foo) else "nope"
+
+assert ternary_narrow(Foo(bar="yes", tag=1)) == "yes"
+assert ternary_narrow(Bar(val=0, tag=2)) == "nope"
+
+def early_return_guard(x: Optional[Base]) -> str:
+    if x is None:
+        return "none"
+    if not isinstance(x, Foo):
+        return "not-foo"
+    return x.bar
+
+assert early_return_guard(None) == "none"
+assert early_return_guard(Bar(val=2, tag=1)) == "not-foo"
+assert early_return_guard(Foo(bar="guard", tag=1)) == "guard"
+
+def assert_narrow(x: Base) -> str:
+    assert isinstance(x, Foo)
+    return x.bar
+
+assert assert_narrow(Foo(bar="asserted", tag=1)) == "asserted"
+
+def keep_original_type(x: Optional[Base]) -> Tuple[int, Optional[Base]]:
+    if x is not None and isinstance(x, Foo):
+        b: Base = x
+        t: Tuple[int, Optional[Base]] = (len(x.bar), x)
+        x = Bar(val=42, tag=9)
+        assert isinstance(x, Bar) and x.val == 42
+        return t
+    return (0, x)
+
+res = keep_original_type(Foo(bar="abc", tag=1))
+assert res[0] == 3 and isinstance(res[1], Foo)
+
+class Node:
+    v: int
+    nxt: Optional[Node]
+
+def sum_list(head: Optional[Node]) -> int:
+    total = 0
+    cur = head
+    while cur is not None:
+        total += cur.v
+        cur = cur.nxt
+    return total
+
+assert sum_list(Node(1, Node(2, Node(3, None)))) == 6
+
+def walrus_and_comp(items: list[Base]) -> list[str]:
+    return [x.bar for x in items if isinstance(x, Foo) and len(x.bar) > 1]
+
+assert walrus_and_comp([Foo(bar="a", tag=1), Bar(val=3, tag=2), Foo(bar="hello", tag=4)]) == ["hello"]
+
+def mutate_holder(h: Holder):
+    h.child = Bar(val=777, tag=99)
+
+def noop(h: Holder):
+    pass
+
+def deep_path_stale(o: Outer, do_mutate: bool) -> str:
+    if o.holder is not None and isinstance(o.holder.child, Foo):
+        s1 = o.holder.child.bar
+        if do_mutate:
+            mutate_holder(o.holder)
+        else:
+            noop(o.holder)
+        s2 = o.holder.child.bar
+        return s1 + ":" + s2
+    return "no"
+
+assert deep_path_stale(Outer(Holder(Foo(bar="hi", tag=1))), False) == "hi:hi"
+try:
+    deep_path_stale(Outer(Holder(Foo(bar="hi", tag=1))), True)
+    assert False
+except TypeError:
+    pass
+
+def union_narrow(u: Union[int, str]) -> int:
+    if isinstance(u, str):
+        return len(u)
+    else:
+        return u + 10
+
+assert union_narrow("abcd") == 4
+assert union_narrow(5) == 15
+
+def loop_call_stale(o: Outer) -> str:
+    res = ""
+    if o.holder is not None and isinstance(o.holder.child, Foo):
+        for i in range(2):
+            res += o.holder.child.bar
+            mutate_holder(o.holder)
+    return res
+
+try:
+    loop_call_stale(Outer(Holder(Foo(bar="hi", tag=1))))
+    assert False
+except TypeError:
+    pass
+
+def deep_tuple_subtyping():
+    deep_src: Tuple[int, Tuple[Foo, Optional[Tuple[str]]]] = (
+        1,
+        (Foo(bar="deep", tag=7), Optional(("ok",))),
+    )
+    deep_dst: Tuple[Optional[int], Tuple[Base, Optional[Tuple[Optional[str]]]]] = deep_src
+    assert deep_dst[0] == 1
+    assert isinstance(deep_dst[1][0], Foo) and deep_dst[1][0].bar == "deep"
+    assert deep_dst[1][1] is not None and deep_dst[1][1][0] == "ok"
+
+    none_src: Optional[Tuple[Foo]] = None
+    none_dst: Optional[Tuple[Base]] = none_src
+    assert none_dst is None
+
+deep_tuple_subtyping()
+
+print("flow_narrowing ok")  # EXPECT: flow_narrowing ok
+
+#%% flow_narrowing_kill_on_assign_err
+class Base:
+    tag: int
+
+class Foo(Base):
+    bar: str
+
+class Bar(Base):
+    val: int
+
+def bad(x: Base, other: Base) -> str:
+    if isinstance(x, Foo):
+        x = other
+        return x.bar
+    return ""
+
+bad(Foo(bar="a", tag=1), Bar(val=2, tag=1))
+#! 'Base' object has no attribute 'bar'
+#! during the realization of bad(x: Base, other: Base)
+
+

@@ -67,7 +67,10 @@ public:
 private:
   ir::Type *getType(types::Type *t) const;
 
-  void transformFunctionRealizations(const std::string &name, bool isLLVM);
+  void transformPendingRealizations();
+  std::pair<std::vector<std::string>, std::vector<int>>
+  prepareFunctionIR(const types::FuncType *type, FunctionStmt *ast, ir::Func *func,
+                    bool skipFuncArgs) const;
   void transformFunction(const types::FuncType *type, FunctionStmt *ast,
                          ir::Func *func);
   void transformLLVMFunction(types::FuncType *type, FunctionStmt *ast,

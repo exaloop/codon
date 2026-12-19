@@ -9,6 +9,7 @@
 #include "codon/cir/llvm/llvisitor.h"
 #include "codon/cir/llvm/native/native.h"
 #include "codon/util/common.h"
+#include "codon/util/compile_profile.h"
 
 static llvm::codegen::RegisterCodeGenFlags CFG;
 
@@ -26,7 +27,7 @@ std::string getFeaturesStr(const std::vector<std::string> &mattrs) {
 std::unique_ptr<llvm::TargetMachine>
 getTargetMachine(llvm::Triple triple, llvm::StringRef cpuStr,
                  llvm::StringRef featuresStr, const llvm::TargetOptions &targetOptions,
-                 llvm::StringRef march, bool pic) {
+                 llvm::StringRef march, bool pic, llvm::CodeGenOptLevel optLevel) {
   std::string err;
   const llvm::Target *target = llvm::TargetRegistry::lookupTarget(march, triple, err);
 
@@ -36,7 +37,7 @@ getTargetMachine(llvm::Triple triple, llvm::StringRef cpuStr,
   auto *tm = target->createTargetMachine(
       triple.getTriple(), cpuStr, featuresStr, targetOptions,
       pic ? llvm::Reloc::Model::PIC_ : llvm::codegen::getExplicitRelocModel(),
-      llvm::codegen::getExplicitCodeModel(), llvm::CodeGenOptLevel::Aggressive);
+      llvm::codegen::getExplicitCodeModel(), optLevel);
   if (!tm)
     compilationError("could not create LLVM target machine");
   return std::unique_ptr<llvm::TargetMachine>(tm);
@@ -55,8 +56,10 @@ std::unique_ptr<llvm::TargetMachine> getTargetMachine(llvm::Module *module,
   if (moduleTriple.getArch()) {
     cpuStr = options->mcpu;
     featuresStr = getFeaturesStr(options->mattrs);
+    auto optLevel = options->debug ? llvm::CodeGenOptLevel::None
+                                   : llvm::CodeGenOptLevel::Aggressive;
     auto machine = getTargetMachine(moduleTriple, cpuStr, featuresStr, targetOptions,
-                                    options->march, pic);
+                                    options->march, pic, optLevel);
     if (setFunctionAttributes)
       llvm::codegen::setFunctionAttributes(cpuStr, featuresStr, *module);
     return machine;
@@ -1633,9 +1636,48 @@ void runLLVMOptimizationPasses(llvm::Module *module, PluginManager *plugins,
   llvm::PassInstrumentationCallbacks callbacks;
   llvm::TimeProfilingPassesHandler passTracing;
   bool tracing = llvm::timeTraceProfilerEnabled();
+  bool profiling = CompileProfiler::get().enabled();
   if (tracing)
     passTracing.registerCallbacks(callbacks);
-  llvm::PassBuilder pb(machine.get(), {}, std::nullopt, tracing ? &callbacks : nullptr);
+
+  struct OptPassFrame {
+    std::string passName;
+    std::string funcName;
+    CompileProfiler::Clock::time_point start;
+  };
+  std::vector<OptPassFrame> optPassStack;
+  if (profiling) {
+    callbacks.registerBeforeNonSkippedPassCallback(
+        [&](llvm::StringRef passID, llvm::Any IR) {
+          std::string fn;
+          if (auto *fp = llvm::any_cast<const llvm::Function *>(&IR)) {
+            if (*fp)
+              fn = (*fp)->getName().str();
+          } else if (auto *lp = llvm::any_cast<const llvm::Loop *>(&IR)) {
+            if (*lp)
+              if (auto *h = (*lp)->getHeader())
+                if (auto *f = h->getParent())
+                  fn = f->getName().str();
+          }
+          optPassStack.push_back(
+              {passID.str(), std::move(fn), CompileProfiler::Clock::now()});
+        });
+    callbacks.registerAfterPassCallback(
+        [&](llvm::StringRef, llvm::Any, const llvm::PreservedAnalyses &) {
+          if (optPassStack.empty())
+            return;
+          auto frame = std::move(optPassStack.back());
+          optPassStack.pop_back();
+          double ms = std::chrono::duration<double, std::milli>(
+                          CompileProfiler::Clock::now() - frame.start)
+                          .count();
+          CompileProfiler::get().recordLLVMOptPass(frame.passName, ms);
+          if (!frame.funcName.empty())
+            CompileProfiler::get().recordLLVMOptFunc(frame.funcName, ms);
+        });
+  }
+  llvm::PassBuilder pb(machine.get(), {}, std::nullopt,
+                       (tracing || profiling) ? &callbacks : nullptr);
 
   llvm::Triple moduleTriple(module->getTargetTriple());
   llvm::TargetLibraryInfoImpl tlii(moduleTriple);
@@ -1684,18 +1726,50 @@ void optimize(llvm::Module *module, Options *options, PluginManager *plugins) {
   bool debug = options->debug;
   bool jit = options->jit;
 
-  verify(module);
+  auto recordModuleStats = [&](const std::string &prefix) {
+    if (!CompileProfiler::get().enabled())
+      return;
+    uint64_t funcs = 0, defs = 0, bbs = 0, insts = 0, globals = 0;
+    for (const auto &g : module->globals()) {
+      (void)g;
+      globals++;
+    }
+    for (const auto &f : *module) {
+      funcs++;
+      if (!f.isDeclaration()) {
+        defs++;
+        for (const auto &bb : f) {
+          bbs++;
+          insts += bb.size();
+        }
+      }
+    }
+    CompileProfiler::get().setCounter(prefix + "_funcs", funcs);
+    CompileProfiler::get().setCounter(prefix + "_defs", defs);
+    CompileProfiler::get().setCounter(prefix + "_bbs", bbs);
+    CompileProfiler::get().setCounter(prefix + "_insts", insts);
+    CompileProfiler::get().setCounter(prefix + "_globals", globals);
+  };
+
+  recordModuleStats("llvm_pre_opt");
+  {
+    CompileProfiler::StageScope verifyPreScope("llvm_verify_pre");
+    verify(module);
+  }
   std::unique_ptr<llvm::Module> GPUmodule;
   {
+    CompileProfiler::StageScope gpuPrepScope("llvm_prepare_gpu");
     TIME("preparing/gpu");
     GPUmodule = prepareGPUmodule(module, options);
   }
   {
+    CompileProfiler::StageScope opt1Scope("llvm_opt1");
     TIME("llvm/opt1");
     llvm::TimeTraceScope trace("Codon LLVM", "host round 1");
     runLLVMOptimizationPasses(module, plugins, options);
   }
   if (!debug && !options->quick) {
+    CompileProfiler::StageScope opt2Scope("llvm_opt2");
     TIME("llvm/opt2");
     llvm::TimeTraceScope trace("Codon LLVM", "host round 2");
     runLLVMOptimizationPasses(module, plugins, options);
@@ -1719,7 +1793,11 @@ void optimize(llvm::Module *module, Options *options, PluginManager *plugins) {
       applyGPUTransformations(module, std::move(GPUmodule), options);
     }
   }
-  verify(module);
+  {
+    CompileProfiler::StageScope verifyPostScope("llvm_verify_post");
+    verify(module);
+  }
+  recordModuleStats("llvm_post_opt");
 }
 
 } // namespace ir

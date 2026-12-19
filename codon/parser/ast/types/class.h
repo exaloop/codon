@@ -48,19 +48,17 @@ struct ClassType : public Type {
   /// List of generics, if present.
   std::vector<Generic> generics;
 
-  std::vector<Generic> hiddenGenerics;
-
   bool isTuple = false;
+  /// Tuple with literal element types, but with the usual runtime tuple layout.
+  bool literalTuple = false;
   /// Fully generalized concrete types should be reused.
   bool immutable = false;
   std::string _rn;
 
   explicit ClassType(Cache *cache, std::string_view name,
-                     std::vector<Generic> generics = {},
-                     std::vector<Generic> hiddenGenerics = {});
+                     std::vector<Generic> generics = {});
   explicit ClassType(Cache *cache, InternedString name,
-                     std::vector<Generic> generics = {},
-                     std::vector<Generic> hiddenGenerics = {});
+                     std::vector<Generic> generics = {});
   explicit ClassType(const ClassType *base);
   bool freeze();
 
@@ -78,7 +76,7 @@ public:
   std::string debugString(char mode) const override;
   std::string realizedName() const override;
   ClassType *getClass() override;
-  ClassType *getPartial() override { return name == "Partial" ? getClass() : nullptr; }
+  ClassType *getPartial() override;
   bool isRecord() const { return isTuple; }
 
   size_t size() const { return generics.size(); }

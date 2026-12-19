@@ -73,16 +73,20 @@ void TypecheckVisitor::visit(DelStmt *stmt) {
     resultStmt = N<ExprStmt>(transform(
         N<CallExpr>(N<DotExpr>(idx->getExpr(), "__delitem__"), idx->getIndex())));
   } else if (auto ei = cast<IdExpr>(stmt->getExpr())) {
+    stmt->getExpr()->setAttribute(Attr::ExprNoNarrow);
+    auto *typeArg = clone(stmt->getExpr());
+    typeArg->setAttribute(Attr::ExprNoNarrow);
     // Assign `a` to `type(a)()` to mark it for deletion
-    resultStmt = transform(N<AssignStmt>(
-        stmt->getExpr(),
-        N<CallExpr>(N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(stmt->getExpr()))),
-        nullptr, AssignStmt::Update));
+    resultStmt = transform(
+        N<AssignStmt>(stmt->getExpr(),
+                      N<CallExpr>(N<CallExpr>(N<IdExpr>(StdlibTypes::Type), typeArg)),
+                      nullptr, AssignStmt::Update));
 
     // Allow deletion *only* if the binding is dominated
     auto val = ctx->find(ei->getValue());
     if (!val)
       E(Error::ID_NOT_FOUND, ei, ei->getValue());
+    killNarrowingPath({val->canonicalName, {}});
     // TODO: check if variable can be deleted (e.g., can you delete a variable in
     // outside scope?!)
     ctx->remove(ei->getValue());
@@ -340,7 +344,7 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
   }
   auto val = std::make_shared<TypecheckItem>(
       canonical, ctx->getBaseName(), ctx->getModule(),
-      assign->getLhs()->getType()->shared_from_this(), ctx->blockLevel);
+      assign->getLhs()->getType()->shared_from_this(), ctx->state.blockLevel);
   val->time = getTime();
   val->setSrcInfo(getSrcInfo());
   ctx->add(e->getValue(), val);
@@ -361,7 +365,7 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
     // Generalize non-variable types. That way we can support cases like:
     // `a = foo(x, ...); a(1); a('s')`
     if (!val->isVar()) {
-      val->type = val->type->generalize(ctx->typecheckLevel - 1);
+      val->type = val->type->generalize(ctx->state.typecheckLevel - 1);
       // See capture_function_partial_proper_realize test
       assign->getLhs()->setType(val->type);
       assign->getRhs()->setType(val->type);
@@ -402,22 +406,64 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
 /// statements (e.g., `a += b`).
 /// See @c transformInplaceUpdate and @c wrapExpr for details.
 Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
+  if (stmt->getLhs())
+    stmt->getLhs()->setAttribute(Attr::ExprNoNarrow);
   stmt->lhs = transform(stmt->getLhs());
+  bool lhsImm = false;
+  auto lhsPath = extractNarrowingPath(stmt->getLhs(), &lhsImm);
 
   // Check inplace updates
   auto [inPlace, inPlaceStmt] = transformInplaceUpdate(stmt);
   if (inPlace) {
+    if (lhsPath)
+      killNarrowingPath(*lhsPath);
     return inPlaceStmt;
   }
 
   stmt->rhs = transform(stmt->getRhs());
+  if (lhsPath && stmt->getRhs()) {
+    killNarrowingPath(*lhsPath);
+    if (!stmt->getTypeExpr()) {
+      // No type update, try to refresh stale flag
+      // TODO: refactor so that this logic does not repeat 5x in code
+      auto *lhsCls = extractClassType(stmt->getLhs());
+      auto *rhsTyp = stmt->getRhs()->getType();
+      auto *rhsCls = rhsTyp ? getUnderlyingStaticType(rhsTyp)->getClass() : nullptr;
+      if (lhsCls && lhsCls->canRealize() && rhsCls && rhsCls->canRealize()) {
+        std::optional<TypeContext::NarrowingFact> assignFact;
+        if (lhsCls->is(StdlibTypes::Optional) && !rhsCls->is(StdlibTypes::Optional) &&
+            !rhsCls->is(StdlibTypes::NoneType)) {
+          if (auto *inner = extractClassGeneric(lhsCls)->getClass();
+              inner && inner->canRealize()) {
+            bool ok = rhsCls->realizedName() == inner->realizedName();
+            if (!ok && getClass(inner)->hasRTTI() && getClass(rhsCls)->hasRTTI())
+              ok = isSubtypeMRO(rhsCls, inner);
+            if (ok) {
+              assignFact = {rhsCls->shared_from_this(), false, lhsImm};
+            }
+          }
+        } else if (lhsCls->is(StdlibTypes::Any) && !rhsCls->is(StdlibTypes::Any) &&
+                   !rhsCls->is(StdlibTypes::NoneType)) {
+          assignFact = {rhsCls->shared_from_this(), false, lhsImm};
+        } else if (getClass(lhsCls)->hasRTTI() && getClass(rhsCls)->hasRTTI() &&
+                   lhsCls->name != rhsCls->name && isSubtypeMRO(rhsCls, lhsCls)) {
+          assignFact = {rhsCls->shared_from_this(), false, lhsImm};
+        }
+        if (assignFact) {
+          ctx->state.narrowings[*lhsPath] = *assignFact;
+          if (ctx->state.activeStmtEffect)
+            ctx->state.activeStmtEffect->added[*lhsPath] = *assignFact;
+        }
+      }
+    }
+  }
   stmt->type = transformType(stmt->getTypeExpr());
   if (stmt->getTypeExpr()) {
     unify(stmt->getLhs()->getType(), instantiateType(stmt->getTypeExpr()->getSrcInfo(),
                                                      extractType(stmt->getTypeExpr())));
   }
 
-  // Annotation-only updates refine the hoisted variable's type, not its value.
+  // Annotation-only updates refine the variable's type, not its value.
   if (!stmt->getRhs()) {
     if (realize(stmt->getLhs()->getType()))
       stmt->setDone();
@@ -479,7 +525,7 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
     // Case: transform `pyobj.member = value` to `pyobj._setattr("member", value)`.
     // Mirrors the read path in @c getClassMember, deferring the attribute write to
     // CPython at runtime.
-    if (!member && lhsClass->is("pyobj")) {
+    if (!member && lhsClass->is(StdlibTypes::PyObject)) {
       resultStmt = transform(
           N<ExprStmt>(N<CallExpr>(N<DotExpr>(stmt->getLhs(), "_setattr"),
                                   N<StringExpr>(stmt->getMember()), stmt->getRhs())));
@@ -491,8 +537,10 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
       u->staticKind = LiteralKind::String;
       if (auto m =
               findBestMethod(lhsClass, "__setattr__", {lhsClass, u.get(), v.get()})) {
-        if (m->funcGenerics.size() >= 1 &&
-            extractFuncGeneric(m)->getStaticKind() == LiteralKind::String) {
+        if (std::ranges::any_of(m->funcGenerics, [&](const auto &generic) {
+              return getUnmangledName(generic.name) != "Self" &&
+                     generic.getType()->getStaticKind() == LiteralKind::String;
+            })) {
           resultStmt = transform(N<ExprStmt>(
               N<CallExpr>(N<DotExpr>(stmt->getLhs(), "__setattr__"),
                           N<StringExpr>(stmt->getMember()), stmt->getRhs())));
@@ -510,6 +558,11 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
       E(Error::ASSIGN_UNEXPECTED_FROZEN, stmt->getLhs());
 
     stmt->rhs = transform(stmt->getRhs());
+    if (auto lhsPath = extractNarrowingPath(stmt->getLhs())) {
+      lhsPath->fields.push_back(stmt->getMember());
+      killNarrowingPath(*lhsPath);
+    }
+    killNarrowingField(stmt->getMember());
     stmt->type = transformType(stmt->getTypeExpr());
     if (stmt->getTypeExpr()) {
       unify(stmt->getRhs()->getType(),
@@ -517,8 +570,7 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
                             extractType(stmt->getTypeExpr())));
     }
 
-    auto ftyp =
-        instantiateType(stmt->getLhs()->getSrcInfo(), member->getType(), lhsClass);
+    auto ftyp = instantiateClassField(*member, lhsClass);
     if (!ftyp->canRealize() && member->typeExpr) {
       unify(ftyp.get(), extractType(withClassGenerics(lhsClass, [&]() {
               return transform(clean_clone(member->typeExpr));
@@ -549,11 +601,11 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
 std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stmt) {
   // Case: capsule operations
   if (auto c = cast<CallExpr>(stmt->getLhs());
-      c && isFunctionExpr(c->getExpr(), getMangledMethod("", "Capsule", "_get"))) {
+      c && isFunctionExpr(c->getExpr(), getMangledMethod("", StdlibTypes::Capsule, "_get"))) {
     return {
         true,
         transform(N<AssignStmt>(
-            N<IndexExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Capsule", "_ptr")),
+            N<IndexExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Capsule, "_ptr")),
                                      c->begin()->getExpr()),
                          N<IntExpr>(0)),
             stmt->getRhs()))};
@@ -606,7 +658,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stm
         return {true,
                 transform(N<ExprStmt>(N<CallExpr>(
                     N<IdExpr>(method->getFuncName()),
-                    N<CallExpr>(N<IdExpr>("__ptr__"), stmt->getLhs()), (*call)[1])))};
+                    N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()), (*call)[1])))};
       }
     }
   }
@@ -623,7 +675,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stm
               findBestMethod(lhsClass, "__atomic_xchg__", {ptrType.get(), rhsClass})) {
         return {true, transform(N<ExprStmt>(
                           N<CallExpr>(N<IdExpr>(m->getFuncName()),
-                                      N<CallExpr>(N<IdExpr>("__ptr__"), stmt->getLhs()),
+                                      N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()),
                                       stmt->getRhs())))};
       }
     }

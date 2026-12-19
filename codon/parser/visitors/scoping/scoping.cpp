@@ -69,12 +69,11 @@ bool ScopingVisitor::transform(Expr *expr) {
   if (!canContinue())
     return false;
 
-  ScopingVisitor v(*this);
   if (expr) {
-    v.setSrcInfo(expr->getSrcInfo());
-    expr->accept(v);
-    if (v.hasErrors())
-      errors.append(v.errors);
+    auto oldSrc = getSrcInfo();
+    setSrcInfo(expr->getSrcInfo());
+    auto restore = llvm::make_scope_exit([&] { setSrcInfo(oldSrc); });
+    expr->accept(*this);
     if (!canContinue())
       return false;
   }
@@ -85,13 +84,12 @@ bool ScopingVisitor::transform(Stmt *stmt) {
   if (!canContinue())
     return false;
 
-  ScopingVisitor v(*this);
   if (stmt) {
-    v.setSrcInfo(stmt->getSrcInfo());
+    auto oldSrc = getSrcInfo();
+    setSrcInfo(stmt->getSrcInfo());
+    auto restore = llvm::make_scope_exit([&] { setSrcInfo(oldSrc); });
     stmt->setAttribute(Attr::ExprTime, ++ctx->time);
-    stmt->accept(v);
-    if (v.hasErrors())
-      errors.append(v.errors);
+    stmt->accept(*this);
     if (!canContinue())
       return false;
   }
@@ -130,15 +128,33 @@ void ScopingVisitor::visit(IdExpr *expr) {
 }
 
 void ScopingVisitor::visit(DotExpr *expr) {
+  bool assignment = ctx->root != nullptr;
   SetInScope s(&(ctx->root), (ASTNode *)nullptr); // to handle a.x, y = b
   CallbackASTVisitor<bool, bool>::visit(expr);
-  if (!ctx->classDeduce.first.empty() &&
+  if (assignment && !ctx->loopMutations.empty())
+    ctx->loopMutations.back().fields.insert(expr->getMember());
+  // Only deduce assignments
+  if (assignment && !ctx->classDeduce.first.empty() &&
       match(expr->getExpr(), M<IdExpr>(ctx->classDeduce.first)))
     ctx->classDeduce.second.insert(expr->getMember());
 }
 
 void ScopingVisitor::visit(IndexExpr *expr) {
+  if (ctx->root && !ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   SetInScope s(&(ctx->root), (ASTNode *)nullptr); // to handle a[x], y = b
+  CallbackASTVisitor<bool, bool>::visit(expr);
+}
+
+void ScopingVisitor::visit(CallExpr *expr) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
+  CallbackASTVisitor<bool, bool>::visit(expr);
+}
+
+void ScopingVisitor::visit(PipeExpr *expr) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   CallbackASTVisitor<bool, bool>::visit(expr);
 }
 
@@ -336,26 +352,40 @@ void ScopingVisitor::visit(AssignExpr *expr) {
   CHECK(transform(expr->getVar()));
 }
 
-void ScopingVisitor::visit(LambdaExpr *expr) {
+void ScopingVisitor::scopeFunction(ASTNode *owner, const Items<Param> &params,
+                                   FunctionStmt *fnScope, Stmt *suite, Expr *bodyExpr) {
   auto c = std::make_shared<ScopingVisitor::Context>();
   c->cache = ctx->cache;
-  FunctionStmt f("lambda", nullptr, {}, nullptr);
-  c->functionScope = &f;
+  FunctionStmt lambdaStub("lambda", nullptr, {}, nullptr);
+  c->functionScope = fnScope ? fnScope : &lambdaStub;
+  if (fnScope && ctx->inClass && !params.empty())
+    c->classDeduce = {params.front().getName(), {}};
   c->renames = ctx->renames;
   ScopingVisitor v;
-  c->scope.emplace_back(0, nullptr);
+  c->scope.emplace_back(0);
   v.ctx = c;
-  for (const auto &a : *expr) {
+  if (fnScope) {
+    for (auto &rm : c->renames)
+      rm.erase(fnScope->getName());
+    v.visitName(fnScope->getName(), true, owner, owner->getSrcInfo());
+  }
+  for (const auto &a : params) {
     auto [_, n] = a.getNameWithStars();
-    v.visitName(n, true, expr, a.getSrcInfo());
+    // Do not inherit comprehension renames
+    for (auto &rm : c->renames)
+      rm.erase(n);
+    v.visitName(n, true, owner, a.getSrcInfo());
     if (a.defaultValue)
       CHECK(transform(a.defaultValue));
   }
   c->scope.pop_back();
 
-  SuiteStmt s;
-  c->scope.emplace_back(0, &s);
-  v.transform(expr->getExpr());
+  SuiteStmt lambdaSuite;
+  c->scope.emplace_back(0, suite ? suite : &lambdaSuite);
+  if (bodyExpr)
+    v.transform(bodyExpr);
+  else
+    v.transform(suite);
   v.processChildCaptures();
   c->scope.pop_back();
   if (v.hasErrors())
@@ -367,9 +397,35 @@ void ScopingVisitor::visit(LambdaExpr *expr) {
   b->captures = c->captures;
   for (const auto &n : c->captures)
     ctx->childCaptures.insert(n);
-  for (auto &[u, v] : c->map)
-    b->bindings[u] = {u, v.size()};
-  expr->setAttribute(Attr::Bindings, std::move(b));
+  if (fnScope) {
+    // Recursive capture if used
+    if (c->map[fnScope->getName()].size() == 1 && in(c->firstSeen, fnScope->getName()))
+      b->captures[fnScope->getName()] = BindingsAttribute::Read;
+  }
+  for (auto &[u, bindings] : c->map) {
+    b->bindings[u] = {u, bindings.size()};
+    if (fnScope) {
+      auto cp = in(c->childCaptures, u);
+      if (!cp)
+        cp = in(c->captures, u);
+      if (cp && *cp == BindingsAttribute::Nonlocal) {
+        b->bindings[u].isNonlocal = true;
+        ctx->childCaptures[u] = BindingsAttribute::Nonlocal;
+      }
+    }
+  }
+  owner->setAttribute(Attr::Bindings, std::move(b));
+
+  if (fnScope && !c->classDeduce.second.empty()) {
+    auto s = std::make_unique<ir::StringListAttribute>();
+    for (const auto &n : c->classDeduce.second)
+      s->values.push_back(n);
+    owner->setAttribute(Attr::ClassDeduce, std::move(s));
+  }
+}
+
+void ScopingVisitor::visit(LambdaExpr *expr) {
+  scopeFunction(expr, *expr, nullptr, nullptr, expr->getExpr());
 }
 
 void ScopingVisitor::visit(AssignStmt *stmt) {
@@ -438,24 +494,35 @@ bool ScopingVisitor::transformPattern(Expr *pattern) {
   return transform(pattern);
 }
 
+void ScopingVisitor::visit(AssignMemberStmt *stmt) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().fields.insert(stmt->getMember());
+  CallbackASTVisitor<bool, bool>::visit(stmt);
+}
+
 void ScopingVisitor::visit(WhileStmt *stmt) {
   std::unordered_set<std::string> seen;
   {
-    ConditionalBlock c(ctx.get(), stmt->getSuite());
-    ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
-    CHECK(transform(stmt->getCond()));
-    seen.insert(ctx->scope.back().seenVars->begin(), ctx->scope.back().seenVars->end());
+    LoopMutationScope lm(ctx.get(), stmt);
+    {
+      ConditionalBlock c(ctx.get(), stmt->getSuite());
+      ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
+      CHECK(transform(stmt->getCond()));
+      seen.insert(ctx->scope.back().seenVars->begin(),
+                  ctx->scope.back().seenVars->end());
+    }
+    for (auto &var : seen)
+      findDominatingBinding(var);
+    {
+      ConditionalBlock c(ctx.get(), stmt->getSuite());
+      ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
+      CHECK(transform(stmt->getSuite()));
+      seen.insert(ctx->scope.back().seenVars->begin(),
+                  ctx->scope.back().seenVars->end());
+    }
+    for (auto &var : seen)
+      findDominatingBinding(var);
   }
-  for (auto &var : seen)
-    findDominatingBinding(var);
-  {
-    ConditionalBlock c(ctx.get(), stmt->getSuite());
-    ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
-    CHECK(transform(stmt->getSuite()));
-    seen.insert(ctx->scope.back().seenVars->begin(), ctx->scope.back().seenVars->end());
-  }
-  for (auto &var : seen)
-    findDominatingBinding(var);
 
   CHECK(transformScope(stmt->getElse()));
 }
@@ -468,6 +535,7 @@ void ScopingVisitor::visit(ForStmt *stmt) {
 
   std::unordered_set<std::string> seen, seenDef;
   {
+    LoopMutationScope lm(ctx.get(), stmt);
     ConditionalBlock c(ctx.get(), stmt->getSuite());
 
     ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
@@ -516,10 +584,20 @@ void ScopingVisitor::visit(ImportStmt *stmt) {
 
   if (stmt->getAs().empty()) {
     if (stmt->getWhat()) {
-      if (!match(stmt->getWhat(), M<IdExpr>("*"))) {
+      if (auto *dot = cast<DotExpr>(stmt->getWhat())) {
+        // Special handling of dot since "import a.b.c"
+        // must make "a" also a binding (not a read capture)
+        visitName(dot->getMember(), true, stmt, dot->getSrcInfo());
+      } else if (!match(stmt->getWhat(), M<IdExpr>("*"))) {
         SetInScope s(&(ctx->root), (ASTNode *)stmt);
         CHECK(transform(stmt->getWhat()));
       }
+    } else if (auto *dot = cast<DotExpr>(stmt->getFrom())) {
+      Expr *root = dot;
+      while (auto *d = cast<DotExpr>(root))
+        root = d->getExpr();
+      if (auto *id = cast<IdExpr>(root))
+        visitName(id->getValue(), true, stmt, id->getSrcInfo());
     } else {
       SetInScope s(&(ctx->root), (ASTNode *)stmt);
       CHECK(transform(stmt->getFrom()));
@@ -553,7 +631,29 @@ void ScopingVisitor::visit(TryStmt *stmt) {
   CHECK(transform(stmt->getFinally()));
 }
 
-void ScopingVisitor::visit(DelStmt *stmt) { CHECK(transform(stmt->getExpr())); }
+void ScopingVisitor::visit(DelStmt *stmt) {
+  CHECK(transform(stmt->getExpr()));
+  if (!ctx->loopMutations.empty()) {
+    auto recordDel = [&](auto &&self, const Expr *e) -> void {
+      if (!e)
+        return;
+      if (auto *id = cast<IdExpr>(e)) {
+        ctx->loopMutations.back().vars.insert(id->getValue());
+      } else if (auto *dot = cast<DotExpr>(e)) {
+        ctx->loopMutations.back().fields.insert(dot->getMember());
+      } else if (cast<IndexExpr>(e)) {
+        ctx->loopMutations.back().hasCalls = true;
+      } else if (auto *tup = cast<TupleExpr>(e)) {
+        for (auto *item : *tup)
+          self(self, item);
+      } else if (auto *lst = cast<ListExpr>(e)) {
+        for (auto *item : *lst)
+          self(self, item);
+      }
+    };
+    recordDel(recordDel, stmt->getExpr());
+  }
+}
 
 /// Process `global` statements.
 void ScopingVisitor::visit(GlobalStmt *stmt) {
@@ -572,6 +672,12 @@ void ScopingVisitor::visit(GlobalStmt *stmt) {
 }
 
 void ScopingVisitor::visit(YieldStmt *stmt) {
+  if (ctx->functionScope)
+    ctx->functionScope->setAttribute(Attr::IsGenerator);
+  CHECK(transform(stmt->getExpr()));
+}
+
+void ScopingVisitor::visit(YieldFromStmt *stmt) {
   if (ctx->functionScope)
     ctx->functionScope->setAttribute(Attr::IsGenerator);
   CHECK(transform(stmt->getExpr()));
@@ -680,59 +786,7 @@ void ScopingVisitor::visit(FunctionStmt *stmt) {
   if (!isOverload)
     visitName(stmt->getName(), true, stmt, stmt->getSrcInfo());
 
-  auto c = std::make_shared<ScopingVisitor::Context>();
-  c->cache = ctx->cache;
-  c->functionScope = stmt;
-  if (ctx->inClass && !stmt->empty())
-    c->classDeduce = {stmt->front().getName(), {}};
-  c->renames = ctx->renames;
-  ScopingVisitor v;
-  c->scope.emplace_back(0);
-  v.ctx = c;
-  v.visitName(stmt->getName(), true, stmt, stmt->getSrcInfo());
-  for (const auto &a : *stmt) {
-    auto [_, n] = a.getNameWithStars();
-    v.visitName(n, true, stmt, a.getSrcInfo());
-    if (a.defaultValue)
-      CHECK(transform(a.defaultValue));
-  }
-  c->scope.pop_back();
-
-  c->scope.emplace_back(0, stmt->getSuite());
-  v.transform(stmt->getSuite());
-  v.processChildCaptures();
-  c->scope.pop_back();
-  if (v.hasErrors())
-    errors.append(v.errors);
-  if (!canContinue())
-    return;
-
-  auto b = std::make_unique<BindingsAttribute>();
-  b->captures = c->captures;
-  for (const auto &n : c->captures) {
-    ctx->childCaptures.insert(n);
-  }
-  // Recursive capture if used
-  if (c->map[stmt->getName()].size() == 1 && in(c->firstSeen, stmt->getName()))
-    b->captures[stmt->getName()] = BindingsAttribute::Read;
-  for (auto &[u, v] : c->map) {
-    b->bindings[u] = {u, v.size()};
-    auto cp = in(c->childCaptures, u);
-    if (!cp)
-      cp = in(c->captures, u);
-    if (cp && *cp == BindingsAttribute::Nonlocal) {
-      b->bindings[u].isNonlocal = true;
-      ctx->childCaptures[u] = BindingsAttribute::Nonlocal;
-    }
-  }
-  stmt->setAttribute(Attr::Bindings, std::move(b));
-
-  if (!c->classDeduce.second.empty()) {
-    auto s = std::make_unique<ir::StringListAttribute>();
-    for (const auto &n : c->classDeduce.second)
-      s->values.push_back(n);
-    stmt->setAttribute(Attr::ClassDeduce, std::move(s));
-  }
+  scopeFunction(stmt, *stmt, stmt, stmt->getSuite(), nullptr);
 }
 
 void ScopingVisitor::visit(WithStmt *stmt) {
@@ -761,9 +815,7 @@ void ScopingVisitor::visit(ClassStmt *stmt) {
       {"from_gpu_new", false}, {"tuplesize", true}};
 
   for (auto &d : stmt->getDecorators()) {
-    if (isId(d, "__notuple__")) {
-      stmt->setAttribute(Attr::ClassNoTuple);
-    } else if (isId(d, "__noextend__")) {
+    if (isId(d, "__noextend__")) {
       stmt->setAttribute(Attr::NoExtend);
     } else if (isId(d, "dataclass")) {
       stmt->setAttribute(Attr::Dataclass);
@@ -772,10 +824,12 @@ void ScopingVisitor::visit(ClassStmt *stmt) {
         stmt->setAttribute(Attr::Tuple);
         for (auto &val : tupleMagics | std::views::values)
           val = true;
-      } else if (!isId(c->getExpr(), "dataclass")) {
+      } else if (isId(c->getExpr(), "dataclass")) {
+        if (stmt->hasAttribute(Attr::Tuple))
+          STOP_ERROR(Error::CLASS_CONFLICT_DECORATOR, c, "dataclass", "tuple");
+        stmt->setAttribute(Attr::Dataclass);
+      } else {
         STOP_ERROR(Error::CLASS_BAD_DECORATOR, c->getExpr());
-      } else if (stmt->hasAttribute(Attr::Tuple)) {
-        STOP_ERROR(Error::CLASS_CONFLICT_DECORATOR, c, "dataclass", "tuple");
       }
       for (const auto &a : *c) {
         auto b = cast<BoolExpr>(a);
@@ -828,7 +882,8 @@ void ScopingVisitor::visit(ClassStmt *stmt) {
     }
   }
   if (!stmt->hasAttribute(Attr::Tuple) && !stmt->hasAttribute(Attr::Internal) &&
-      !stmt->hasAttribute(Attr::Dataclass) && stmt->size() == 0) {
+      !stmt->hasAttribute(Attr::Dataclass) &&
+      std::ranges::all_of(*stmt, &Param::isGeneric)) {
     stmt->setAttribute(Attr::ClassDeduce);
   }
   if (!stmt->hasAttribute(Attr::Tuple)) {
@@ -919,15 +974,26 @@ void ScopingVisitor::switchToUpdate(ASTNode *binding, const std::string &name,
     STOP_ERROR(error::Error::ID_INVALID_BIND, binding, name);
 }
 
-bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *root,
+void ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *root,
                                const SrcInfo &src) {
   if (adding && ctx->inClass)
-    return false;
+    return;
   if (adding) {
+    if (!ctx->loopMutations.empty() && !cast<GlobalStmt>(root)) {
+      auto *as = cast<AssignStmt>(ctx->root);
+      if (!as || as->getRhs()) // skip annotation-only assign
+        ctx->loopMutations.back().vars.insert(name);
+    }
     if (auto p = in(ctx->captures, name)) {
       if (*p == BindingsAttribute::CaptureType::Read) {
-        addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name, src);
-        return false;
+        if (ctx->functionScope) {
+          addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name, src);
+          return;
+        }
+        // Module assignments do not make earlier reads local to a function.
+        // Those reads can resolve to a builtin or an existing global binding.
+        ctx->captures.erase(name);
+        ctx->map[name].emplace_front(ctx->getScope(), root);
       } else if (root) { // global, nonlocal
         switchToUpdate(root, name, false);
       }
@@ -943,11 +1009,11 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
               .suite->getAttribute<BindingsAttribute>(Attr::Bindings)
               ->bindings[name] = {name, 0,
                                   *i == BindingsAttribute::CaptureType::Nonlocal};
-          auto newItem = ScopingVisitor::Context::Item(src, newScope, nullptr);
+          auto newItem = ScopingVisitor::Context::Item(newScope, nullptr);
           ctx->map[name].push_back(newItem);
         }
       }
-      ctx->map[name].emplace_front(src, ctx->getScope(), root);
+      ctx->map[name].emplace_front(ctx->getScope(), root);
     }
   } else {
     if (!in(ctx->firstSeen, name))
@@ -974,29 +1040,7 @@ bool ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
       }
       scope.pop_back();
     }
-
-    // Variable binding check for variables that are defined within conditional blocks
-    if (!val->accessChecked.empty()) {
-      bool checked = false;
-      for (size_t ai = val->accessChecked.size(); ai-- > 0;) {
-        auto &a = val->accessChecked[ai];
-        if (a.size() <= ctx->scope.size() &&
-            a[a.size() - 1] == ctx->scope[a.size() - 1].id) {
-          checked = true;
-          break;
-        }
-      }
-      if (!checked) {
-        seqassert(!adding, "bad branch");
-        if (!(val->binding && val->binding->hasAttribute(Attr::Bindings))) {
-          // If the expression is not conditional, we can just do the check once
-          val->accessChecked.push_back(ctx->getScope());
-        }
-        return true;
-      }
-    }
   }
-  return false;
 }
 
 /// Get an item from the context. Perform domination analysis for accessing items
@@ -1040,7 +1084,7 @@ ScopingVisitor::findDominatingBinding(const std::string &name, bool allowShadow)
     lastGood = it->end();
     --lastGood;
     int p = std::min(commonScope, static_cast<int>(lastGood->scope.size()));
-    while (p >= 0 && lastGood->scope[p - 1] != ctx->scope[p - 1].id)
+    while (p > 0 && lastGood->scope[p - 1] != ctx->scope[p - 1].id)
       p--;
     commonScope = p;
   }
@@ -1055,7 +1099,7 @@ ScopingVisitor::findDominatingBinding(const std::string &name, bool allowShadow)
 
     // Make sure to prepend a binding declaration: `var` and `var__used__ = False`
     // to the dominating scope.
-    for (size_t si = commonScope; si-- > 0; si--) {
+    for (size_t si = commonScope; si-- > 0;) {
       if (!ctx->scope[si].suite)
         continue;
       if (!ctx->scope[si].suite->hasAttribute(Attr::Bindings))
@@ -1064,8 +1108,7 @@ ScopingVisitor::findDominatingBinding(const std::string &name, bool allowShadow)
       ctx->scope[si]
           .suite->getAttribute<BindingsAttribute>(Attr::Bindings)
           ->bindings[name] = {name, 1};
-      auto newItem = ScopingVisitor::Context::Item(
-          getSrcInfo(), newScope, ctx->scope[si].suite, {lastGood->scope});
+      auto newItem = ScopingVisitor::Context::Item(newScope, ctx->scope[si].suite);
       lastGood = it->insert(++lastGood, newItem);
       gotUsedVar = true;
       break;
@@ -1088,11 +1131,6 @@ ScopingVisitor::findDominatingBinding(const std::string &name, bool allowShadow)
     lastGood->binding->getAttribute<BindingsAttribute>(Attr::Bindings)
         ->bindings[name] = {name, 0};
   return &(*lastGood);
-}
-
-auto format_as(BindingsAttribute::CaptureType c) {
-  return c == BindingsAttribute::Read ? "RD"
-                                      : (c == BindingsAttribute::Global ? "GL" : "NL");
 }
 
 } // namespace codon::ast

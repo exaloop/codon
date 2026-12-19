@@ -254,7 +254,6 @@ This project would not be possible without:
   [LLVM Compiler Infrastructure](https://llvm.org/),
   [yhirose's peglib](https://github.com/yhirose/cpp-peglib),
   [Boehm-Demers-Weiser Garbage Collector](https://github.com/ivmai/bdwgc),
-  [KonanM's tser](https://github.com/KonanM/tser),
   [{fmt}](https://github.com/fmtlib/fmt),
   [toml++](https://marzer.github.io/tomlplusplus/),
   [semver](https://github.com/Neargye/semver),

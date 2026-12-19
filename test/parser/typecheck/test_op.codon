@@ -320,18 +320,18 @@ print(result)  #: hoo
 
 x: Optional[List[int]] = None
 z = x if x else []
-print(z, z.__class__.__name__)  #: [] Optional[List[int]]
+print(z, z.__class__.__name__)  #: [] List[int]
 z = x if x is not None else []
-print(z, z.__class__.__name__)  #: [] Optional[List[int]]
+print(z, z.__class__.__name__)  #: [] List[int]
 z = x or []
-print(z, z.__class__.__name__)  #: [] Optional[List[int]]
+print(z, z.__class__.__name__)  #: [] List[int]
 
 # Make sure that T|Optional[T] == T, not Union[Optional[T]]
 x = (1, 2)
 y: Optional[Tuple[int,int]] = None
 z = y or x
 print(z, z.__class__.__name__)
-#: (1, 2) Optional[Tuple[int,int]]
+#: (1, 2) Tuple[int,int]
 
 
 #%% chain_binary,barebones
@@ -416,6 +416,20 @@ def index_union_arg(t: Union[IndexUnionTemplate[IndexUnionA], IndexUnionTemplate
 
 index_union_arg(IndexUnionTemplate[IndexUnionA]())  #: ok
 
+#%% generic_type_union,barebones
+def maybe[T](value: T) -> T | None:
+    return value
+
+class Box[T]:
+    value: T
+
+@extend
+class Box:
+    def maybe(self) -> T | None:
+        return self.value
+
+print(maybe(7), Box(8).maybe())  #: 7 8
+
 #%% index_special,barebones
 class Foo:
     def __getitem__(self, foo):
@@ -428,6 +442,10 @@ f[:,0] #: (slice(None, None, None), 0)
 
 #%% index_error,barebones
 Ptr[9.99] #! expected type expression
+
+#%% index_unbound_type_parameter,barebones
+def unsupported[T](value: T[int]):  #! expected type expression
+    pass
 
 #%% index_error_b,barebones
 Ptr['s'] #! expected type expression

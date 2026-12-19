@@ -50,6 +50,10 @@ class Ptr:
         ret ptr %self
 
     @pure
+    def __deepcopy__(self, memo=None) -> Ptr[T]:
+        return self
+
+    @pure
     @llvm
     def __bool__(self) -> bool:
         %0 = icmp ne ptr %self, null

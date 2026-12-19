@@ -14,7 +14,6 @@
 #include "codon/compiler/error.h"
 #include "codon/parser/ast.h"
 #include "codon/parser/common.h"
-#include "codon/parser/ctx.h"
 
 #define FILE_GENERATED "<generated>"
 
@@ -27,7 +26,6 @@
 #define FN_DISPATCH_SUFFIX ":dispatch"
 #define FN_SETTER_SUFFIX ":set_"
 
-#define VAR_CLASS_TOPLEVEL ":toplevel"
 #define VAR_USED_SUFFIX ":used"
 
 #define MAX_ERRORS 5
@@ -42,29 +40,34 @@ class Compiler;
 
 namespace codon::ast {
 
+struct TypecheckItem;
+
 extern CODON_API const std::string VAR_ARGV;
 extern CODON_API const std::string VAR_ARGC;
 extern CODON_API const std::string FN_OPTIONAL_UNWRAP;
 
 namespace StdlibTypes {
 extern CODON_API const std::string Any;
-extern CODON_API const std::string Array;
 extern CODON_API const std::string BaseException;
 extern CODON_API const std::string Bool;
 extern CODON_API const std::string Callable;
 extern CODON_API const std::string Capsule;
-extern CODON_API const std::string CObj;
 extern CODON_API const std::string Complex;
 extern CODON_API const std::string Complex64;
 extern CODON_API const std::string Coroutine;
 extern CODON_API const std::string Dict;
 extern CODON_API const std::string Float;
 extern CODON_API const std::string Float16;
+extern CODON_API const std::string Float32;
+extern CODON_API const std::string Float128;
+extern CODON_API const std::string BFloat16;
 extern CODON_API const std::string Function;
 extern CODON_API const std::string Generator;
 extern CODON_API const std::string Int;
+extern CODON_API const std::string Int64;
 extern CODON_API const std::string List;
 extern CODON_API const std::string FixedDict;
+extern CODON_API const std::string LiteralTuple;
 extern CODON_API const std::string NDArray;
 extern CODON_API const std::string NoneType;
 extern CODON_API const std::string Object;
@@ -82,9 +85,41 @@ extern CODON_API const std::string TypeWrap;
 extern CODON_API const std::string UInt;
 extern CODON_API const std::string Union;
 extern CODON_API const std::string UnrealizedType;
+extern CODON_API const std::string UInt8;
 extern CODON_API const std::string Vec;
 
+extern CODON_API const std::string AsyncGenerator;
+extern CODON_API const std::string ByRef;
+extern CODON_API const std::string Bytes;
+extern CODON_API const std::string ByVal;
 extern CODON_API const std::string CallableTrait;
+extern CODON_API const std::string ClassVar;
+extern CODON_API const std::string Ellipsis;
+extern CODON_API const std::string HasAttr;
+extern CODON_API const std::string HasAttrDynamic;
+extern CODON_API const std::string GetAttr;
+extern CODON_API const std::string SetAttr;
+extern CODON_API const std::string CompileError;
+extern CODON_API const std::string Import;
+extern CODON_API const std::string Internal;
+extern CODON_API const std::string InternalArray;
+extern CODON_API const std::string IsInstance;
+extern CODON_API const std::string IsSubclass;
+extern CODON_API const std::string Literal;
+extern CODON_API const std::string LiteralBool;
+extern CODON_API const std::string LiteralInt;
+extern CODON_API const std::string LiteralStr;
+extern CODON_API const std::string Magic;
+extern CODON_API const std::string NTuple;
+extern CODON_API const std::string Overload;
+extern CODON_API const std::string Partial;
+extern CODON_API const std::string PtrOf;
+extern CODON_API const std::string PyObject;
+extern CODON_API const std::string RTTIType;
+extern CODON_API const std::string Super;
+extern CODON_API const std::string SuperF;
+extern CODON_API const std::string SuperType;
+extern CODON_API const std::string TypeInfo;
 extern CODON_API const std::string TypeTrait;
 }; // namespace StdlibTypes
 
@@ -121,10 +156,10 @@ struct Cache {
 
   /// Holds module import data.
   struct Module {
+    /// Predeclared classes, keyed by source identity (preserved by AST cloning).
+    std::unordered_map<int, std::shared_ptr<TypecheckItem>> classHeaders;
     /// Relative module name (e.g., `foo.bar`)
     std::string name;
-    /// Absolute filename of an import.
-    std::string filename;
     /// Import typechecking context.
     std::shared_ptr<TypeContext> ctx;
     /// Unique import variable for checking already loaded imports.
@@ -134,10 +169,8 @@ struct Cache {
     /// Set if loaded at toplevel
     bool loadedAtToplevel = true;
 
-    void update(const std::string &name, const std::string &filename,
-                const std::shared_ptr<TypeContext> &ctx) {
+    void update(const std::string &name, const std::shared_ptr<TypeContext> &ctx) {
       this->name = name;
-      this->filename = filename;
       this->ctx = ctx;
     }
   };
@@ -152,6 +185,9 @@ struct Cache {
   /// and the main module is "".
   std::unordered_map<std::string, Module> imports;
 
+  /// Classes whose field layouts have not been checked yet.
+  std::unordered_set<std::string> incompleteClasses;
+
   /// Set of unique (canonical) global identifiers for marking such variables as global
   /// in code-generation step and in JIT.
   std::map<std::string, ir::Var *> globals;
@@ -163,8 +199,9 @@ struct Cache {
 
     /// Generic (unrealized) class template AST.
     ClassStmt *ast = nullptr;
-    /// Non-simplified AST. Used for base class instantiation.
-    ClassStmt *originalAst = nullptr;
+    std::vector<Param> headerParams;
+    /// Maps constructor parameters to the class generics they determine.
+    std::unordered_map<std::string, std::string> deducedInitGenerics;
 
     /// Class method lookup table. Each non-canonical name points
     /// to a root function name of a corresponding method.
@@ -179,6 +216,8 @@ struct Cache {
       /// Base class name (if available)
       std::string baseClass;
       Expr *typeExpr;
+      /// Whether this field was inferred from this class's initializer.
+      bool autoDeduced = false;
 
       ClassField(const std::string &name, const types::TypePtr &type,
                  const std::string &baseClass, Expr *typeExpr = nullptr)
@@ -217,10 +256,6 @@ struct Cache {
     /// ClassRealization instance.
     std::unordered_map<std::string, std::shared_ptr<ClassRealization>> realizations;
 
-    /// Set if a class is polymorphic and has RTTI.
-    bool rtti = false;
-    /// List of virtual method names
-    std::unordered_set<std::string> virtuals;
     /// MRO
     std::vector<std::shared_ptr<types::ClassType>> mro;
     /// Classes whose base is this class
@@ -240,20 +275,24 @@ struct Cache {
   Class *getClass(const types::ClassType *);
 
   std::map<std::string, size_t> thunkIds;
+  struct VirtualCall {
+    /// Caller's ABI and the receiver type before coercing the self argument.
+    std::shared_ptr<types::FuncType> signature;
+    std::shared_ptr<types::ClassType> receiver;
+    /// Whether the receiver can require runtime dispatch.
+    bool active = false;
+  };
+  std::map<size_t, VirtualCall> virtualCalls;
   std::map<size_t, std::shared_ptr<types::FuncType>> superCalls;
   std::map<size_t, std::shared_ptr<types::FuncType>> superCallSignatures;
 
   struct Function {
-    /// Module information
-    std::string module;
     std::string rootName;
     /// Generic (unrealized) function template AST.
     FunctionStmt *ast;
     /// Unrealized function type.
     std::shared_ptr<types::FuncType> type;
 
-    /// Non-simplified AST.
-    FunctionStmt *origAst = nullptr;
     bool isToplevel = false;
 
     /// A function realization.
@@ -265,8 +304,6 @@ struct Cache {
       FunctionStmt *ast;
       /// IR function pointer.
       ir::Func *ir;
-      /// Resolved captures
-      std::vector<std::string> captures;
       /// Whether this constructor requires an independent field-initialization check.
       /// Targets realized only for super() dispatch are checked through the caller.
       bool checkInitialization = false;
@@ -277,7 +314,6 @@ struct Cache {
     /// FunctionRealization instance.
     std::unordered_map<std::string, std::shared_ptr<FunctionRealization>> realizations =
         {};
-    std::set<std::string> captures = {};
 
     types::FuncType *getType() const { return type.get(); }
   };
@@ -337,8 +373,6 @@ public:
   /// pointer or a nullptr if a function is not found.
   /// Returns an _uninstantiated_ type.
   types::FuncType *findFunction(const std::string &name) const;
-  /// Find the canonical name of a class method.
-  std::string getMethod(types::ClassType *typ, const std::string &member);
   /// Find the class method in a given class type that best matches the given arguments.
   /// Returns an _uninstantiated_ type.
   types::FuncType *findMethod(types::ClassType *typ, const std::string &member,
@@ -363,8 +397,6 @@ public:
   ir::Type *makeUnion(const std::vector<types::TypePtr> &types);
 
   size_t getRealizationId(types::ClassType *type);
-  std::vector<size_t> getBaseRealizationIds(types::ClassType *type);
-  std::vector<size_t> getChildRealizationIds(types::ClassType *type);
 
   std::vector<ir::SeriesFlow *> parseCode(const std::string &code);
 
@@ -394,18 +426,10 @@ public:
     return t;
   }
 
-  std::unordered_map<std::string, double> _timings;
-  struct CTimer {
-    Cache *c;
-    Timer t;
-    std::string name;
-    CTimer(Cache *c, std::string n) : c(c), t(Timer("")), name(std::move(n)) {}
-    double elapsed() const { return t.elapsed(); }
-    ~CTimer() {
-      c->_timings[name] += t.elapsed();
-      t.logged = true;
-    }
-  };
+  /// Memoized deferred function realizations mapped to their active
+  /// recursive dependencies; invalidated when a dependent base is resolved.
+  std::unordered_map<std::string, std::set<types::TypePtr>> deferredRealizations;
+  std::unordered_map<std::string, std::string> nestedFunctions;
 
   template <typename T>
   std::vector<T *> castVectorPtr(std::vector<std::shared_ptr<T>> v) {

@@ -74,7 +74,7 @@ class Enum:
     def __copy__(self) -> Self:
         return self
 
-    def __deepcopy__(self) -> Self:
+    def __deepcopy__(self, memo=None) -> Self:
         return self
 
 

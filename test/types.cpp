@@ -86,7 +86,6 @@ TEST(TypeCoreTest, NewFunctionRealizationIsIncomplete) {
   EXPECT_EQ(realization->type, nullptr);
   EXPECT_EQ(realization->ast, nullptr);
   EXPECT_EQ(realization->ir, nullptr);
-  EXPECT_TRUE(realization->captures.empty());
 }
 
 TEST(TypeCoreTest, ReplacingFunctionArguments) {
@@ -876,6 +875,11 @@ class CellChild(CellBase):
 old_object = CellChild()
 base: CellBase = old_object
 assert dispatch_old(base) == 42
+class CellLeaf(object):
+    def identify(self): return Self.__name__
+def dispatch_leaf(value: CellLeaf):
+    return value.identify()
+assert dispatch_leaf(CellLeaf()) == "CellLeaf"
 class CellPayload(CellBase):
   left: int
   right: int
@@ -909,6 +913,9 @@ later: CellBase = CellLater()
 assert later.method() == 43
 assert dispatch_old(later) == 43
 assert dispatch_old(base) == 42
+class CellInherited(CellLeaf):
+    pass
+assert dispatch_leaf(CellInherited()) == "CellInherited"
 assert lookup_id(CellLater.__id__) == CellLater.__id__
 assert base.method() == 42
 print("second")

@@ -10,7 +10,6 @@
 
 #include "codon/parser/ast/expr.h"
 #include "codon/parser/common.h"
-#include "codon/util/serialize.h"
 
 namespace codon::ast {
 
@@ -20,16 +19,13 @@ namespace codon::ast {
   using AcceptorExtend::accept;                                                        \
   ASTNode *clone(bool c) const override;                                               \
   void accept(VISITOR &visitor) override;                                              \
-  std::string toPythonString(bool attributes = false, int indent = -1, int level = 0)  \
-      const override;                                                                  \
   detail::CodonString formatCodonString(bool attributes, int indent, int level)        \
       const override;                                                                  \
   std::string toString(int) const override;                                            \
   friend class TypecheckVisitor;                                                       \
   template <typename TE, typename TS> friend struct CallbackASTVisitor;                \
   friend struct ReplacingCallbackASTVisitor;                                           \
-  inline decltype(auto) match_members() const { return std::tie(__VA_ARGS__); }        \
-  SERIALIZE(CLASS, BASE(Stmt), ##__VA_ARGS__)
+  inline decltype(auto) match_members() const { return std::tie(__VA_ARGS__); }
 
 // Forward declarations
 struct ASTVisitor;
@@ -53,9 +49,6 @@ struct Stmt : public AcceptorExtend<Stmt, ASTNode> {
   virtual Stmt *firstInBlock() { return this; }
 
   static CODON_API const char NodeId;
-  virtual std::string toPythonString(bool attributes = false, int indent = -1,
-                                     int level = 0) const = 0;
-  SERIALIZE(Stmt, BASE(ASTNode), done);
 
   virtual std::string wrapStmt(const std::string &) const;
 
@@ -134,13 +127,9 @@ struct AssignStmt : public AcceptorExtend<AssignStmt, Stmt> {
   Expr *getRhs() const { return rhs; }
   Expr *getTypeExpr() const { return type; }
 
-  void setLhs(Expr *expr) { lhs = expr; }
-  void setRhs(Expr *expr) { rhs = expr; }
-
-  bool isAssignment() const { return update == Assign; }
   bool isUpdate() const { return update == Update; }
   bool isAtomicUpdate() const { return update == UpdateAtomic; }
-  bool isThreadLocal() { return update == ThreadLocalAssign; }
+  bool isThreadLocal() const { return update == ThreadLocalAssign; }
   void setUpdate() { update = Update; }
   void setAtomicUpdate() { update = UpdateAtomic; }
   void setThreadLocal() { update = ThreadLocalAssign; }
@@ -280,7 +269,6 @@ struct ForStmt : public AcceptorExtend<ForStmt, Stmt> {
   bool isAsync() const { return async; }
   void setAsync() { async = true; }
   bool isWrapped() const { return wrapped; }
-  bool isFlat() const { return flat; }
 
   ACCEPT(ForStmt, ASTVisitor, var, iter, suite, elseSuite, decorator, ompArgs, async,
          wrapped, flat);
@@ -336,7 +324,6 @@ struct MatchCase {
   SuiteStmt *getSuite() const { return suite; }
 
   MatchCase clone(bool) const;
-  SERIALIZE(MatchCase, pattern, guard, suite);
 
 private:
   Expr *pattern;
@@ -455,22 +442,17 @@ private:
 /// Throw statement (raise expr).
 /// @li: raise a
 struct ThrowStmt : public AcceptorExtend<ThrowStmt, Stmt> {
-  explicit ThrowStmt(Expr *expr = nullptr, Expr *from = nullptr,
-                     bool transformed = false);
+  explicit ThrowStmt(Expr *expr = nullptr, Expr *from = nullptr);
   ThrowStmt(const ThrowStmt &, bool);
 
   Expr *getExpr() const { return expr; }
   Expr *getFrom() const { return from; }
-  bool isTransformed() const { return transformed; }
 
-  ACCEPT(ThrowStmt, ASTVisitor, expr, from, transformed);
+  ACCEPT(ThrowStmt, ASTVisitor, expr, from);
 
 private:
   Expr *expr;
   Expr *from;
-  // True if a statement was transformed during type-checking stage
-  // (to avoid setting up ExcHeader multiple times).
-  bool transformed;
 };
 
 /// Global variable statement (global var).
@@ -525,8 +507,6 @@ struct FunctionStmt : public AcceptorExtend<FunctionStmt, Stmt>, Items<Param> {
       nonInferrableGenerics->clear();
   }
 
-  size_t getStarArgs() const;
-  size_t getKwStarArgs() const;
   std::string getDocstr() const;
   const std::unordered_set<std::string> &getNonInferrableGenerics();
   bool hasFunctionAttribute(const std::string &attr) const;
@@ -693,8 +673,3 @@ private:
 #undef ACCEPT
 
 } // namespace codon::ast
-
-namespace tser {
-void operator<<(codon::ast::Stmt *t, BinaryArchive &a);
-void operator>>(codon::ast::Stmt *&t, BinaryArchive &a);
-} // namespace tser

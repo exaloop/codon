@@ -34,10 +34,14 @@ class FormatVisitor : public CallbackASTVisitor<std::string, std::string> {
 private:
   template <typename T, typename... Ts>
   std::string renderExpr(T &&t, const char *fmt, Ts &&...args) {
-    std::string s = t->getType()
-                        ? fmt::format("{}{}{}", typeStart,
-                                      anchor(t->getType()->realizedName()), typeEnd)
-                        : "";
+    auto type = t->getType();
+    std::string s = type ? fmt::format("{}{}{}", typeStart,
+                                       anchor(type->canRealize() &&
+                                                      !type->hasUnbounds(true)
+                                                  ? type->realizedName()
+                                                  : type->debugString(2)),
+                                       typeEnd)
+                         : "";
     return fmt::format("{}{}{}{}{}{}", exprStart, nodeStart,
                        fmt::format(fmt::runtime(fmt), args...), nodeEnd, s, exprEnd);
   }

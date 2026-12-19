@@ -833,10 +833,9 @@ do2(x)  #: do2 bee
 z: int|str = 1
 print isinstance(z, int), isinstance(z, str), isinstance(z, float), \
       isinstance(z, int|float), isinstance(z, int|str)
-#: True False False False True
-# TODO here:
+#: True False False True True
 print isinstance(z, Union[int]), isinstance(z, int|float|str)
-#: True False
+#: True True
 if True:
     z = 's'
 print isinstance(z, int), isinstance(z, str), isinstance(z, float), \

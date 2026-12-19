@@ -15,6 +15,7 @@
 #include "codon/parser/visitors/scoping/scoping.h"
 #include "codon/parser/visitors/translate/translate.h"
 #include "codon/parser/visitors/typecheck/typecheck.h"
+#include "codon/util/compile_profile.h"
 
 using namespace codon::error;
 
@@ -33,8 +34,6 @@ using namespace types;
 Type *TypecheckVisitor::unify(Type *a, Type *b) const {
   seqassert(a, "lhs is nullptr");
   if (!((*a) << b)) {
-    types::Type::Unification undo;
-    a->unify(b, &undo);
     E(Error::TYPE_UNIFY, getSrcInfo(), a->prettyString(), b->prettyString());
     return nullptr;
   }
@@ -65,6 +64,31 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
   if (!result)
     return nullptr;
 
+  // Ensure that realizations do not interact with outer narrowings
+  struct NarrowingStateGuard {
+    std::shared_ptr<TypeContext> ctx;
+    TypeContext::NarrowingMap savedNarrowings;
+    std::unordered_map<const Expr *, TypeContext::ConditionFacts> savedCondFacts;
+    std::unordered_map<const Stmt *, TypeContext::StmtNarrowingEffect> savedStmtEffects;
+    TypeContext::StmtNarrowingEffect *savedActiveEffect;
+    explicit NarrowingStateGuard(std::shared_ptr<TypeContext> c)
+        : ctx(std::move(c)), savedNarrowings(std::move(ctx->state.narrowings)),
+          savedCondFacts(std::move(ctx->state.condFacts)),
+          savedStmtEffects(std::move(ctx->state.stmtEffects)),
+          savedActiveEffect(ctx->state.activeStmtEffect) {
+      ctx->state.narrowings.clear();
+      ctx->state.condFacts.clear();
+      ctx->state.stmtEffects.clear();
+      ctx->state.activeStmtEffect = nullptr;
+    }
+    ~NarrowingStateGuard() {
+      ctx->state.narrowings = std::move(savedNarrowings);
+      ctx->state.condFacts = std::move(savedCondFacts);
+      ctx->state.stmtEffects = std::move(savedStmtEffects);
+      ctx->state.activeStmtEffect = savedActiveEffect;
+    }
+  } narrowingGuard(ctx);
+
   for (ctx->getBase()->iteration = 1;; ctx->getBase()->iteration++) {
     LOG_TYPECHECK("[iter] {} :: {}", ctx->getBase()->name, ctx->getBase()->iteration);
     if (ctx->getBase()->iteration >= MAX_TYPECHECK_ITER) {
@@ -85,16 +109,14 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
     //   (1) success: the statement is marked as done; or
     //   (2) failure: no expression or statements were marked as done during an
     //                iteration (i.e., changedNodes is zero)
-    ctx->typecheckLevel++;
-    auto changedNodes = ctx->changedNodes;
-    ctx->changedNodes = 0;
-    auto returnEarly = ctx->returnEarly;
-    ctx->returnEarly = false;
+    ctx->state.typecheckLevel++;
+    auto changedNodes = ctx->state.changedNodes;
+    ctx->state.changedNodes = 0;
+    auto returnEarly = ctx->state.returnEarly;
+    ctx->state.returnEarly = false;
+    ctx->state.narrowings.clear();
+    ctx->state.activeStmtEffect = nullptr;
     auto tv = TypecheckVisitor(ctx, preamble);
-    // if (preamble) {
-    //   auto pt = tv.transform(preamble);
-    //   preamble = cast<SuiteStmt>(pt);
-    // }
     result = tv.transform(result);
     auto base = ctx->getBase();
     // Join reached returns before wrapping them; early unification with NoneType
@@ -121,12 +143,12 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
         unify(base->returnType.get(), hasEmptyReturn ? first.get() : inferred.get());
         base->inferReturnType = false;
         base->returnStatements.clear();
-        ctx->changedNodes++;
+        ctx->state.changedNodes++;
       }
     }
-    std::swap(ctx->changedNodes, changedNodes);
-    std::swap(ctx->returnEarly, returnEarly);
-    ctx->typecheckLevel--;
+    std::swap(ctx->state.changedNodes, changedNodes);
+    std::swap(ctx->state.returnEarly, returnEarly);
+    ctx->state.typecheckLevel--;
 
     if (sweepForceRealize && ctx->getBase()->iteration == 1) {
       // Realize all @force_realize functions
@@ -171,10 +193,14 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
                 if (u->defaultType->getClass()) { // type[...]
                   if (u->unify(extractClassType(u->defaultType.get()), &undo) >= 0) {
                     anotherRound = true;
+                  } else {
+                    undo.undo();
                   }
                 } else { // generic
                   if (u->unify(u->defaultType.get(), &undo) >= 0) {
                     anotherRound = true;
+                  } else {
+                    undo.undo();
                   }
                 }
               }
@@ -195,6 +221,13 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
   return result;
 }
 
+/// Realize the type of an expression, except for class values in type annotations.
+types::Type *TypecheckVisitor::realizeExprType(types::Type *type) {
+  if (ctx->state.deferTypeRealization && type && type->is(StdlibTypes::Type))
+    return nullptr;
+  return realize(type);
+}
+
 /// Realize a type and create IR type stub. If type is a function type, also realize the
 /// underlying function and generate IR function stub.
 /// @return realized type or nullptr if the type cannot be realized
@@ -207,9 +240,6 @@ types::Type *TypecheckVisitor::realize(types::Type *typ) {
     if (auto f = typ->getFunc()) {
       // Cache::CTimer t(ctx->cache, f->realizedName());
       if (auto ret = realizeFunc(f)) {
-        // Realize Function[..] type as well
-        auto t = std::make_shared<ClassType>(ret->getClass());
-        realizeType(t.get());
         // Needed for return type unification
         unify(f->getRetType(), extractClassGeneric(ret, 1));
         return ret;
@@ -273,7 +303,7 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   if (type->is(StdlibTypes::UnrealizedType))
     type->generics[0].type = extractClassGeneric(type)->generalize(0);
 
-  if (type->is("__NTuple__")) {
+  if (type->is(StdlibTypes::NTuple)) {
     auto n = std::max(static_cast<int64_t>(0), getIntLiteral(type));
     auto tt = extractClassGeneric(type, 1)->getClass();
     std::vector<ClassType::Generic> generics;
@@ -300,6 +330,10 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
   auto fields = getClassFields(realized);
   if (!cls->ast)
     return nullptr; // not yet done!
+  codon::CompileProfiler::TCTypeScope profileScope(rn, type->name);
+  const bool deduce = cls->ast->hasAttribute(Attr::ClassDeduce);
+  if (deduce && !cls->ast->isDone())
+    return nullptr; // The constructor may call methods declared later in the class.
   auto fTypes = getClassFieldTypes(realized);
   for (auto &field : fTypes) {
     if (!field)
@@ -319,6 +353,24 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
         return nullptr;
     }
 
+  // Check base arguments before finishing the realization:
+  // a base can still have unresolved generics even when the subclass itself has none.
+  std::vector<std::shared_ptr<ClassType>> bases;
+  const auto &mros = getClass(realized)->mro;
+  for (size_t i = 1; i < mros.size(); i++) {
+    // Generics are not yet generalized when parsing methods.
+    auto g = mros[i]->generalize(0);
+    auto mt = instantiateType(g->getClass(), realized);
+    if (!mt->canRealize()) {
+      if (mt->hasUnbounds(true))
+        E(Error::CUSTOM, getSrcInfo(),
+          "cannot resolve generic arguments of base class '{}'",
+          getUserFacingName(mt->name));
+      return nullptr; // A base argument may refer to a class still being defined.
+    }
+    bases.push_back(std::move(mt));
+  }
+
   // Realizations should always be visible, so add them to the toplevel
   rn = type->ClassType::realizedName();
   auto rt = std::static_pointer_cast<ClassType>(realized->generalize(0));
@@ -333,42 +385,70 @@ types::Type *TypecheckVisitor::realizeType(types::ClassType *type) {
       std::make_shared<Cache::Class::ClassRealization>();
   realization->type = rt;
   realization->id = ++ctx->cache->classRealizationCnt;
-
-  const auto &mros = getClass(realized)->mro;
-  for (size_t i = 1; i < mros.size(); i++) {
-    auto g = mros[i]->generalize(0); // need to generalize it first because generics are
-                                     // not yet generalized when parsing methods
-    auto mt = instantiateType(g->getClass(), realized);
-    seqassert(mt->canRealize(), "cannot realize {}", mt->debugString(2));
-    realization->bases.push_back(mt);
-  }
+  realization->bases = std::move(bases);
 
   // Create LLVM stub
   auto lt = makeIRType(realized);
 
-  // Realize fields
-  std::vector<ir::Type *> typeArgs;          // needed for IR
-  std::vector<std::string> names;            // needed for IR
-  std::map<std::string, SrcInfo> memberInfo; // needed for IR
-  for (size_t i = 0; i < fTypes.size(); i++) {
-    if (!realize(fTypes[i].get())) {
-      // realize(fTypes[i].get());
-      E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
+  // Publish the per-specialization field slots before typechecking __init__.
+  for (size_t i = 0; i < fields.size(); ++i) {
+    const auto &field = fields[i];
+    if (!field.type && field.baseClass != realized->name)
+      for (const auto &base : realization->bases)
+        if (field.baseClass == base->name) {
+          fTypes[i] = instantiateClassField(field, base.get());
+          break;
+        }
+    realization->fields.emplace_back(field.name, fTypes[i]);
+  }
+  if (deduce) {
+    auto inits = findMethod(realized, "__init__");
+    seqassert(!inits.empty(), "missing __init__ for {}", *realized);
+    auto init = instantiateType(inits.front(), realized);
+    unify(extractFuncArgType(init.get()), realized);
+    // Typecheck init (if it was not already) to get fields!
+    if (!realize(init.get()))
+      E(Error::CUSTOM, getSrcInfo(), "cannot infer fields of '{}' from __init__",
         realized->prettyString());
-    }
-    realization->fields.emplace_back(fields[i].name, fTypes[i]);
-    names.emplace_back(fields[i].name);
-    typeArgs.emplace_back(makeIRType(fTypes[i]->getClass()));
-    memberInfo[fields[i].name] = fTypes[i]->getSrcInfo();
+    for (size_t i = 0; i < fields.size(); ++i)
+      if (!fields[i].type && fields[i].baseClass == realized->name &&
+          fTypes[i]->getUnbound())
+        // Keep the old fallback for unreachable assignments. Initialization is
+        // checked separately on all paths where __init__ can return.
+        unify(fTypes[i].get(), getStdLibType(StdlibTypes::NoneType));
   }
 
-  // Set IR attributes
-  if (!names.empty()) {
-    if (auto *ir = cast<ir::RefType>(lt)) {
+  // Realize fields
+  if (auto *ir = cast<ir::RefType>(lt)) {
+    std::vector<ir::Type *> typeArgs;          // needed for IR
+    std::vector<std::string> names;            // needed for IR
+    std::map<std::string, SrcInfo> memberInfo; // needed for IR
+    typeArgs.reserve(fTypes.size());
+    names.reserve(fTypes.size());
+    for (size_t i = 0; i < fTypes.size(); i++) {
+      if (!realize(fTypes[i].get())) {
+        // realize(fTypes[i].get());
+        E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
+          realized->prettyString());
+      }
+      names.emplace_back(fields[i].name);
+      typeArgs.emplace_back(makeIRType(fTypes[i]->getClass()));
+      memberInfo[fields[i].name] = fTypes[i]->getSrcInfo();
+    }
+    // Set IR attributes
+    if (!names.empty()) {
       ir->getContents()->realize(typeArgs, names);
       ir->setAttribute(std::make_unique<ir::MemberAttribute>(memberInfo));
       ir->getContents()->setAttribute(
           std::make_unique<ir::MemberAttribute>(memberInfo));
+    }
+  } else if (!realized->isRecord() || realized->is(StdlibTypes::String) ||
+             realized->is(StdlibTypes::Bytes)) {
+    for (size_t i = 0; i < fTypes.size(); i++) {
+      if (!realize(fTypes[i].get())) {
+        E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
+          realized->prettyString());
+      }
     }
   }
   for (const auto &field : fields) {
@@ -389,7 +469,8 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
   auto module = type->ast->getAttribute<ir::StringValueAttribute>(Attr::Module)->value;
   auto &realizations = getFunction(type->getFuncName())->realizations;
   auto imp = getImport(module);
-  if (auto r = in(realizations, type->realizedName())) {
+  auto realizedKey = type->realizedName();
+  if (auto r = in(realizations, realizedKey)) {
     if (!force) {
       if (!(*r)->ast && !(*r)->getType()->getRetType()->canRealize())
         ctx->getBase()->recursiveDependencies.insert((*r)->type);
@@ -397,251 +478,311 @@ types::Type *TypecheckVisitor::realizeFunc(types::FuncType *type, bool force) {
     }
   }
 
-  llvm::TimeTraceScope trace("Codon Realize Function",
-                             [&] { return type->getFuncName(); });
-  auto oldCtx = this->ctx;
-  this->ctx = imp->ctx;
-  ctx->prepareCheckpoint();
-  if (ctx->getRealizationDepth() > MAX_REALIZATION_DEPTH) {
-    E(Error::MAX_REALIZATION, getSrcInfo(), getUserFacingName(type->getFuncName()));
-  }
-
-  bool isImport = isImportFn(type->getFuncName());
-  if (!isImport) {
-    getLogger().level++;
-    ctx->addBlock();
-    ctx->typecheckLevel++;
-    ctx->bases.push_back({type->getFuncName(), type->getFunc()->shared_from_this(),
-                          type->getRetType()->shared_from_this()});
-    for (size_t t = ctx->bases.size() - 1; t-- > 0;) {
-      if (startswith(ctx->getBaseName(), ctx->bases[t].name)) {
-        ctx->getBase()->parent = static_cast<int>(t);
-        break;
+  // We have deferred realization: if this exact realization already failed due to
+  // unresolved recursive dependencies at the current progress epoch (i.e. no
+  // new types, functions, or return types have resolved since), bail out immediately
+  // (don't attempt to do all checking/cloning in vain).
+  if (!force) {
+    if (auto defIt = ctx->cache->deferredRealizations.find(realizedKey);
+        defIt != ctx->cache->deferredRealizations.end()) {
+      bool stillBlocked = false;
+      for (const auto &dep : defIt->second) {
+        if (!dep->getFunc()->getRetType()->canRealize()) {
+          // Propagate dependencies
+          ctx->getBase()->recursiveDependencies.insert(dep);
+          stillBlocked = true;
+        }
       }
+      if (stillBlocked)
+        return nullptr;
+      // We are good, remove it and continue
+      ctx->cache->deferredRealizations.erase(defIt);
     }
   }
+
+  llvm::TimeTraceScope trace("Codon Realize Function",
+                             [&] { return type->getFuncName(); });
+  codon::CompileProfiler::TCFuncScope profileScope(realizedKey, type->getFuncName());
+  auto oldCtx = this->ctx;
+  this->ctx = imp->ctx;
+
+  bool isImport = isImportFn(type->getFuncName());
+  auto *bindingsAttr = type->ast->getAttribute<BindingsAttribute>(Attr::Bindings);
+  bool hasBindings = bindingsAttr && (!bindingsAttr->captures.empty() ||
+                                      !bindingsAttr->localRenames.empty());
+
+  // Trivial no-AST functions (@__internal__ / bodyless @C without special AST
+  // generation) skip checkpointing, scope/base-stack setup, clean_clone, generic
+  // injection, and early realization registration when arg & return types are ready.
+  bool isTrivialNoAst =
+      !isImport && !force && !hasBindings &&
+      (type->ast->hasAttribute(Attr::Internal) ||
+       (!type->ast->getSuite() && type->ast->hasAttribute(Attr::C))) &&
+      !type->ast->hasAttribute(Attr::AutoGenerated) && !type->hasUnbounds(false) &&
+      type->getRetType()->canRealize();
+  // Imports have no function block / frame as they are treated as toplevel code
+  bool pushFrame = !isImport && !isTrivialNoAst;
+
+  if (!isTrivialNoAst) {
+    ctx->prepareCheckpoint();
+    if (ctx->getRealizationDepth() > MAX_REALIZATION_DEPTH) {
+      E(Error::MAX_REALIZATION, getSrcInfo(), getUserFacingName(type->getFuncName()));
+    }
+  }
+
+  if (pushFrame) {
+    getLogger().level++;
+    ctx->addBlock();
+    ctx->state.typecheckLevel++;
+    ctx->state.bases.push_back({type->getFuncName(),
+                                type->getFunc()->shared_from_this(),
+                                type->getRetType()->shared_from_this()});
+  }
+  auto popFrame = [&]() {
+    if (pushFrame) {
+      if (ctx->state.bases.back().hasDependents) {
+        const auto &depType = ctx->state.bases.back().type;
+        std::erase_if(ctx->cache->deferredRealizations, [&](const auto &entry) {
+          return entry.second.contains(depType);
+        });
+      }
+      ctx->state.bases.pop_back();
+      ctx->popBlock();
+      ctx->state.typecheckLevel--;
+      getLogger().level--;
+    }
+  };
 
   // Types might change after realization, fix it
   for (auto &t : *type)
     realizeType(t.getType()->getClass());
 
-  // Clone the generic AST that is to be realized
-  auto ast = clean_clone(type->ast);
-  if (auto s = generateSpecialAst(type))
-    ast->suite = s;
-  addClassGenerics(type, true);
-  ctx->getBase()->func = ast;
-  ctx->getBase()->inferReturnType = !ast->getReturn() &&
-                                    isUnbound(type->getRetType()) && !ast->isAsync() &&
-                                    !ast->hasAttribute(Attr::IsGenerator);
+  FunctionStmt *ast = type->ast;
+  Stmt *suite = nullptr;
+  std::string key = realizedKey;
+  std::shared_ptr<Cache::Function::FunctionRealization> r;
 
-  // Internal functions have no AST that can be realized
-  bool hasAst = ast->getSuite() && !ast->hasAttribute(Attr::Internal);
-  // Add function arguments
-  if (auto b = ast->getAttribute<BindingsAttribute>(Attr::Bindings)) {
-    for (const auto &[c, t] : sorted_view(b->captures)) {
-      if (t == BindingsAttribute::CaptureType::Global) {
-        auto cp = ctx->find(c);
-        if (!cp)
-          E(Error::ID_NOT_FOUND, getSrcInfo(), c);
-        if (!cp->isGlobal())
-          E(Error::FN_GLOBAL_NOT_FOUND, getSrcInfo(), "global", c);
-      }
-    }
-    for (const auto &[name, canonical] : sorted_view(b->localRenames)) {
-      auto val = ctx->forceFind(canonical);
-      ctx->add(name, val);
-    }
-  }
-  for (size_t i = 0, j = 0, gi = 0; hasAst && i < ast->size(); i++) {
-    auto [_, varName] = (*ast)[i].getNameWithStars();
-    auto un = getUnmangledName(varName);
-    if ((*ast)[i].isValue()) {
-      TypePtr at = extractFuncArgType(type, j++)->shared_from_this();
-      bool isStatic = ast && getStaticGeneric((*ast)[i].getType());
-      if (!isStatic && at && at->getStatic())
-        at = at->getStatic()->getNonStaticType()->shared_from_this();
+  if (!isTrivialNoAst) {
+    // Clone the generic AST that is to be realized
+    ast = clean_clone(type->ast);
+    if (auto s = generateSpecialAst(type))
+      ast->suite = s;
+    addClassGenerics(type, true);
+    ctx->getBase()->func = ast;
+    ctx->getBase()->inferReturnType =
+        !ast->getReturn() && isUnbound(type->getRetType()) && !ast->isAsync() &&
+        !ast->hasAttribute(Attr::IsGenerator);
 
-      if (startswith(un, "$"))
-        un = un.substr(1);
-      if (at->is(StdlibTypes::TypeWrap)) {
-        ctx->addType(un, varName, instantiateTypeVar(extractClassGeneric(at.get())));
-      } else {
-        ctx->addVar(un, varName, std::make_shared<LinkType>(at));
-      }
-    } else {
-      if (startswith(un, "$")) {
-        un = un.substr(1);
-        auto g = type->funcGenerics[gi];
-        auto t = g.type;
-        if (!g.staticKind && (!t->is(StdlibTypes::Type) || isMetaclassType(t.get())))
-          t = instantiateTypeVar(t.get());
-        auto v = ctx->addType(un, varName, t);
-        v->generic = true;
-      }
-      gi++;
-    }
-  }
-
-  // Populate realization table in advance to support recursive realizations
-  auto key = type->realizedName(); // note: the key might change later
-  ir::Func *oldIR = nullptr;       // Get it if it was already made (force mode)
-  if (auto i = in(realizations, key))
-    oldIR = (*i)->ir;
-  auto r = realizations[key] = std::make_shared<Cache::Function::FunctionRealization>();
-  r->type = std::static_pointer_cast<FuncType>(type->shared_from_this());
-  r->ir = oldIR;
-  if (auto b = ast->getAttribute<BindingsAttribute>(Attr::Bindings))
-    for (const auto &[c, _] : sorted_view(b->captures)) {
-      auto h = ctx->find(c);
-      r->captures.push_back(h ? h->canonicalName : "");
-    }
-
-  // Realizations should always be visible, so add them to the toplevel
-  auto val = std::make_shared<TypecheckItem>(key, "", ctx->getModule(),
-                                             type->shared_from_this());
-  ctx->addAlwaysVisible(val, true);
-
-  ctx->getBase()->suite = ast->getSuite();
-  if (hasAst) {
-    // Prepare captured parameters once per realization, before inference retries.
-    auto bindings = ast->getAttribute<BindingsAttribute>(Attr::Bindings);
-    auto declaredAtToplevel =
-        ast->getSuite()->getAttribute<BindingsAttribute>(Attr::Bindings);
-    std::vector<Stmt *> prepend;
-    for (const auto &param : *ast) {
-      if (!param.isValue())
-        continue;
-      auto name = getUnmangledName(param.getNameWithStars().second);
-      auto binding = bindings ? in(bindings->bindings, name) : nullptr;
-      auto declaration =
-          declaredAtToplevel ? in(declaredAtToplevel->bindings, name) : nullptr;
-      if (declaration || (binding && binding->isNonlocal)) {
-        // Do not overwrite argument with a declaration if
-        // argument is captured by some local function.
-        prepend.push_back(N<AssignStmt>(N<IdExpr>(name), N<IdExpr>(name)));
-        if (declaration) {
-          if (declaration->count > 0)
-            prepend.push_back(
-                N<AssignStmt>(N<IdExpr>(fmt::format("{}{}", name, VAR_USED_SUFFIX)),
-                              N<BoolExpr>(false)));
-          // The suite must not introduce another, uninitialized parameter binding.
-          declaredAtToplevel->bindings.erase(name);
+    // Internal functions have no AST that can be realized
+    bool hasAst = ast->getSuite() && !ast->hasAttribute(Attr::Internal);
+    // Add function arguments
+    if (auto b = ast->getAttribute<BindingsAttribute>(Attr::Bindings)) {
+      for (const auto &[c, t] : sorted_view(b->captures)) {
+        if (t == BindingsAttribute::CaptureType::Global) {
+          auto cp = ctx->find(c);
+          if (!cp)
+            E(Error::ID_NOT_FOUND, getSrcInfo(), c);
+          if (!cp->isGlobal())
+            E(Error::FN_GLOBAL_NOT_FOUND, getSrcInfo(), "global", c);
         }
       }
-    }
-    // Entry bindings must be visible throughout the body, regardless of call time.
-    auto time = ast->getSuite()->getAttribute<ir::IntValueAttribute>(Attr::ExprTime);
-    for (auto *stmt : prepend) {
-      stmt->setAttribute(Attr::ExprTime, time ? time->value : 0);
-      stmt->setSrcInfo(ast->getSuite()->getSrcInfo());
-    }
-    ast->getSuite()->items.insert(ast->getSuite()->items.begin(), prepend.begin(),
-                                  prepend.end());
-
-    auto oldBlockLevel = ctx->blockLevel;
-    ctx->blockLevel = 0;
-    auto ret = inferTypes(ctx->getBase()->suite);
-    ctx->blockLevel = oldBlockLevel;
-
-    if (!ret) {
-      realizations.erase(key);
-      auto dependencies = std::move(ctx->getBase()->recursiveDependencies);
-      ParserErrors errors;
-      if (!startswith(ast->name, "%_lambda")) {
-        // Lambda typecheck failures are "ignored" as they are treated as statements,
-        // not functions.
-        // TODO: generalize this further.
-        errors = findTypecheckErrors(ctx->getBase()->suite);
+      for (const auto &[name, canonical] : sorted_view(b->localRenames)) {
+        auto val = ctx->forceFind(canonical);
+        ctx->add(name, val);
       }
-      if (!isImport) {
-        ctx->bases.pop_back();
-        ctx->popBlock();
-        ctx->typecheckLevel--;
-        getLogger().level--;
+    }
+    for (size_t i = 0, j = 0, gi = 0; hasAst && i < ast->size(); i++) {
+      auto [_, varName] = (*ast)[i].getNameWithStars();
+      auto un = getUnmangledName(varName);
+      if ((*ast)[i].isValue()) {
+        TypePtr at = extractFuncArgType(type, j++)->shared_from_this();
+        bool isStatic = ast && getStaticGeneric((*ast)[i].getType());
+        if (!isStatic && at && at->getStatic())
+          at = at->getStatic()->getNonStaticType()->shared_from_this();
+
+        if (startswith(un, "$"))
+          un = un.substr(1);
+        if (at->is(StdlibTypes::TypeWrap)) {
+          ctx->addType(un, varName, instantiateTypeVar(extractClassGeneric(at.get())));
+        } else {
+          ctx->addVar(un, varName, std::make_shared<LinkType>(at));
+        }
+      } else {
+        if (startswith(un, "$")) {
+          un = un.substr(1);
+          auto g = type->funcGenerics[gi];
+          auto t = g.type;
+          if (!g.staticKind && (!t->is(StdlibTypes::Type) || isMetaclassType(t.get())))
+            t = instantiateTypeVar(t.get());
+          auto v = ctx->addType(un, varName, t);
+          v->generic = true;
+        }
+        gi++;
       }
-      bool deferred = false;
-      for (const auto &dependency : dependencies) {
-        if (dependency->getFunc()->getRetType()->canRealize())
+    }
+
+    // Populate realization table in advance to support recursive realizations
+    key = type->realizedName(); // note: the key might change later
+    ir::Func *oldIR = nullptr;  // Get it if it was already made (force mode)
+    if (auto i = in(realizations, key))
+      oldIR = (*i)->ir;
+    r = realizations[key] = std::make_shared<Cache::Function::FunctionRealization>();
+    r->type = std::static_pointer_cast<FuncType>(type->shared_from_this());
+    r->ir = oldIR;
+
+    // Realizations should always be visible, so add them to the toplevel
+    auto val = std::make_shared<TypecheckItem>(key, "", ctx->getModule(),
+                                               type->shared_from_this());
+    ctx->addAlwaysVisible(val, true);
+
+    ctx->getBase()->suite = ast->getSuite();
+    if (hasAst) {
+      // Prepare captured parameters once per realization, before inference retries.
+      auto bindings = ast->getAttribute<BindingsAttribute>(Attr::Bindings);
+      auto declaredAtToplevel =
+          ast->getSuite()->getAttribute<BindingsAttribute>(Attr::Bindings);
+      std::vector<Stmt *> prepend;
+      for (const auto &param : *ast) {
+        if (!param.isValue())
           continue;
-        for (const auto &[name, imported] : ctx->cache->imports) {
-          if (!imported.ctx)
-            continue;
-          for (const auto &base : imported.ctx->bases) {
-            if (base.type == dependency) {
-              oldCtx->getBase()->recursiveDependencies.insert(dependency);
-              deferred = true;
-            }
+        auto name = getUnmangledName(param.getNameWithStars().second);
+        auto binding = bindings ? in(bindings->bindings, name) : nullptr;
+        auto declaration =
+            declaredAtToplevel ? in(declaredAtToplevel->bindings, name) : nullptr;
+        if (declaration || (binding && binding->isNonlocal)) {
+          // Do not overwrite argument with a declaration if
+          // argument is captured by some local function.
+          prepend.push_back(N<AssignStmt>(N<IdExpr>(name), N<IdExpr>(name)));
+          if (declaration) {
+            if (declaration->count > 0)
+              prepend.push_back(
+                  N<AssignStmt>(N<IdExpr>(fmt::format("{}{}", name, VAR_USED_SUFFIX)),
+                                N<BoolExpr>(false)));
+            // The suite must not introduce another, uninitialized parameter binding.
+            declaredAtToplevel->bindings.erase(name);
           }
         }
       }
-      if (!errors.empty() && !deferred) {
-        throw exc::ParserException(errors);
+      // Entry bindings must be visible throughout the body, regardless of call time.
+      auto time = ast->getSuite()->getAttribute<ir::IntValueAttribute>(Attr::ExprTime);
+      for (auto *stmt : prepend) {
+        stmt->setAttribute(Attr::ExprTime, time ? time->value : 0);
+        stmt->setSrcInfo(ast->getSuite()->getSrcInfo());
       }
-      this->ctx = oldCtx;
-      return nullptr; // inference must be delayed
-    } else {
-      ctx->getBase()->suite = ret;
+      ast->getSuite()->items.insert(ast->getSuite()->items.begin(), prepend.begin(),
+                                    prepend.end());
+
+      auto oldBlockLevel = ctx->state.blockLevel;
+      ctx->state.blockLevel = 0;
+      auto ret = inferTypes(ctx->getBase()->suite);
+      ctx->state.blockLevel = oldBlockLevel;
+
+      if (!ret) {
+        realizations.erase(key);
+        auto dependencies = std::move(ctx->getBase()->recursiveDependencies);
+        auto *failedSuite = ctx->getBase()->suite;
+        popFrame();
+        bool deferred = false;
+        std::set<types::TypePtr> activeDeps;
+        for (const auto &dependency : dependencies) {
+          if (dependency->getFunc()->getRetType()->canRealize())
+            continue;
+          for (const auto &[name, imported] : ctx->cache->imports) {
+            if (!imported.ctx)
+              continue;
+            for (auto &base : imported.ctx->state.bases) {
+              if (base.type == dependency) {
+                oldCtx->getBase()->recursiveDependencies.insert(dependency);
+                activeDeps.insert(dependency);
+                base.hasDependents = true;
+                deferred = true;
+              }
+            }
+          }
+        }
+        if (!deferred && !startswith(ast->name, "%_lambda")) {
+          // This is costly, so only run it if the realization is not deferred
+          auto errors = findTypecheckErrors(failedSuite);
+          if (!errors.empty()) {
+            throw exc::ParserException(errors);
+          }
+        }
+        if (deferred && !force) {
+          // If deferred (i.e., recursive cycle, need more data to complete)
+          // add it to a cache so that a later _same_ attempt does not have to try from
+          // scratch but can just reuse the results
+          ctx->cache->deferredRealizations[key] = std::move(activeDeps);
+        }
+        this->ctx = oldCtx;
+        return nullptr; // inference must be delayed
+      } else {
+        ctx->getBase()->suite = ret;
+      }
+      // Use NoneType as the return type when the return type is not specified and
+      // function has no return statement
+      if (!ast->getReturn() && isUnbound(type->getRetType())) {
+        auto rt = getStdLibType(StdlibTypes::NoneType)->shared_from_this();
+        if (ast->isAsync())
+          rt = instantiateType(getStdLibType(StdlibTypes::Coroutine), {rt.get()});
+        unify(type->getRetType(), rt.get());
+      }
     }
-    // Use NoneType as the return type when the return type is not specified and
-    // function has no return statement
-    if (!ast->getReturn() && isUnbound(type->getRetType())) {
-      auto rt = getStdLibType(StdlibTypes::NoneType)->shared_from_this();
-      if (ast->isAsync())
-        rt = instantiateType(getStdLibType(StdlibTypes::Coroutine), {rt.get()});
-      unify(type->getRetType(), rt.get());
-    }
+    suite = ctx->getBase()->suite;
   }
+
   // Realize the return type
   auto ret = realize(type->getRetType());
   if (type->hasUnbounds(/*includeGenerics*/ false)) {
     // log("cannot realize {}; undoing...", type->debugString(2));
-    realizations.erase(key);
-    ctx->bases.pop_back();
-    ctx->popBlock();
-    ctx->typecheckLevel--;
-    getLogger().level--;
+    if (!isTrivialNoAst)
+      realizations.erase(key);
+    popFrame();
     this->ctx = oldCtx;
     return nullptr;
   }
-  seqassert(ret, "cannot realize return type '{}'", *(type->getRetType()));
+  if (!ret)
+    E(Error::CUSTOM, getSrcInfo(), "cannot realize return type '{}'",
+      type->getRetType()->prettyString());
+
+  auto newType = std::static_pointer_cast<types::FuncType>(type->generalize(0));
+  auto newKey = newType->realizedName();
+  if (!r)
+    r = std::make_shared<Cache::Function::FunctionRealization>();
+  r->type = newType;
 
   std::vector<Param> args;
+  args.reserve(ast->size());
   for (auto &i : *ast) {
     auto [_, varName] = i.getNameWithStars();
     args.emplace_back(varName, nullptr, nullptr, i.status, i.kind);
   }
-  r->ast =
-      N<FunctionStmt>(r->type->realizedName(), nullptr, args, ctx->getBase()->suite,
-                      std::vector<Expr *>{}, ast->isAsync());
+  r->ast = N<FunctionStmt>(newKey, nullptr, std::move(args), suite,
+                           std::vector<Expr *>{}, ast->isAsync());
   r->ast->setSrcInfo(ast->getSrcInfo());
   r->ast->cloneAttributesFrom(ast);
 
-  auto newType = std::static_pointer_cast<types::FuncType>(type->generalize(0));
-  auto newKey = newType->realizedName();
-
   if (!in(ctx->cache->pendingRealizations, make_pair(newType->getFuncName(), newKey))) {
     realizations[newKey] = r;
+    if (isTrivialNoAst && newKey != key)
+      realizations[key] = r;
   } else {
     realizations[key] = realizations[newKey];
   }
   if (force)
     realizations[newKey]->ast = r->ast;
-  r->type = newType;
   if (!r->ir)
     r->ir = makeIRFunction(r);
-  val = std::make_shared<TypecheckItem>(newKey, "", ctx->getModule(), r->type);
+  auto val = std::make_shared<TypecheckItem>(newKey, "", ctx->getModule(), r->type);
   ctx->addAlwaysVisible(val, true);
-  if (!isImport) {
-    ctx->bases.pop_back();
-    ctx->popBlock();
-    ctx->typecheckLevel--;
-    getLogger().level--;
-  }
+  popFrame();
   this->ctx = oldCtx;
+  if (!ctx->cache->deferredRealizations.empty()) {
+    ctx->cache->deferredRealizations.erase(key);
+    ctx->cache->deferredRealizations.erase(newKey);
+  }
 
   LOG_REALIZE("[func] {}", r->getType()->debugString(2));
-
+  profileScope.markSucceeded();
   return r->getType();
 }
 
@@ -651,7 +792,16 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   auto realizedName = t->ClassType::realizedName();
   auto cls = ctx->cache->getClass(t);
   if (!in(cls->realizations, realizedName)) {
-    t = realize(t->getClass())->getClass();
+    if (t->getFunc()) {
+      auto fnCls = std::make_shared<ClassType>(t->getClass());
+      auto *rt = realizeType(fnCls.get());
+      seqassert(rt, "cannot realize {}", fnCls->debugString(1));
+      t = rt->getClass();
+    } else {
+      auto *rt = realize(t->getClass());
+      seqassert(rt, "cannot realize {}", t->debugString(1));
+      t = rt->getClass();
+    }
     realizedName = t->ClassType::realizedName();
     cls = ctx->cache->getClass(t);
   }
@@ -666,6 +816,8 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
     auto ttc = tt->getClass();
     auto rn = ttc->ClassType::realizedName();
     auto ttcls = ctx->cache->getClass(ttc);
+    if (!in(ttcls->realizations, rn) && ttc->name == StdlibTypes::Function)
+      return makeIRType(ttc);
     seqassert(ttc && in(ttcls->realizations, rn), "{} not realized", *tt);
     auto l = ttcls->realizations[rn]->ir;
     seqassert(l, "no LLVM type for {}", *tt);
@@ -693,17 +845,17 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
     handle = module->getBoolType();
   } else if (t->name == StdlibTypes::Float) {
     handle = module->getFloatType();
-  } else if (t->name == "float32") {
+  } else if (t->name == StdlibTypes::Float32) {
     handle = module->getFloat32Type();
   } else if (t->name == StdlibTypes::Float16) {
     handle = module->getFloat16Type();
-  } else if (t->name == "bfloat16") {
+  } else if (t->name == StdlibTypes::BFloat16) {
     handle = module->getBFloat16Type();
-  } else if (t->name == "float128") {
+  } else if (t->name == StdlibTypes::Float128) {
     handle = module->getFloat128Type();
   } else if (t->name == StdlibTypes::String) {
     handle = module->getStringType();
-  } else if (t->name == "bytes") {
+  } else if (t->name == StdlibTypes::Bytes) {
     handle = module->getBytesType();
   } else if (t->name == StdlibTypes::Int || t->name == StdlibTypes::UInt) {
     handle = module->unsafeGetIntType(getIntLiteral(statics[0]),
@@ -711,7 +863,7 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   } else if (t->name == StdlibTypes::Ptr) {
     seqassert(types.size() == 1, "bad generics/statics");
     handle = module->unsafeGetPointerType(types[0]);
-  } else if (t->name == StdlibTypes::Generator || t->name == "AsyncGenerator") {
+  } else if (t->name == StdlibTypes::Generator || t->name == StdlibTypes::AsyncGenerator) {
     seqassert(types.size() == 1, "bad generics/statics");
     handle = module->unsafeGetGeneratorType(types[0]);
   } else if (t->name == StdlibTypes::Coroutine) {
@@ -761,13 +913,21 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
       std::vector<std::string> names;            // needed for IR
       std::map<std::string, SrcInfo> memberInfo; // needed for IR
 
-      seqassert(!t->is("__NTuple__"), "ntuple not inlined");
+      seqassert(!t->is(StdlibTypes::NTuple), "ntuple not inlined");
       auto ft = getClassFieldTypes(t->getClass());
       const auto &fields = cls->fields;
       for (size_t i = 0; i < ft.size(); i++) {
-        if (!realize(ft[i].get())) {
+        auto *field = realize(ft[i].get());
+        if (!field) {
           E(Error::TYPE_CANNOT_REALIZE_ATTR, getSrcInfo(), fields[i].name,
             t->prettyString());
+        }
+        if (auto *record = field->getClass(); record->isRecord()) {
+          const auto &realizations = getClass(record)->realizations;
+          auto entry = in(realizations, record->ClassType::realizedName());
+          if (entry && !(*entry)->ir)
+            E(Error::CUSTOM, getSrcInfo(), "recursive value type '{}'",
+              record->prettyString());
         }
         names.emplace_back(fields[i].name);
         typeArgs.emplace_back(makeIRType(ft[i]->getClass()));
@@ -794,32 +954,44 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   runtimeInfo.niceName = t->prettyString();
   runtimeInfo.baseName = t->name;
   runtimeInfo.mro.push_back(handle);
-  for (const auto &base : realization->bases) {
-    auto baseType = realize(base.get())->getClass();
-    runtimeInfo.mro.push_back(makeIRType(baseType));
+
+  auto *info = &runtimeInfo;
+  if (cast<ir::RefType>(handle)) {
+    // A base class can reference this type through its fields
+    // Create stubs before realizing bases
+    handle->setRuntimeInfo(std::move(runtimeInfo));
+    info = handle->getRuntimeInfo();
+    realization->ir = handle;
   }
-  for (auto *base : runtimeInfo.mro) {
+  for (const auto &base : realization->bases) {
+    auto *rb = realize(base.get());
+    seqassert(rb, "cannot realize base {}", base->debugString(1));
+    auto baseType = rb->getClass();
+    info->mro.push_back(makeIRType(baseType));
+  }
+  for (auto *base : info->mro) {
     auto baseName = base->getAstType()->getClass()->name;
     if (baseName == StdlibTypes::BaseException)
-      runtimeInfo.exceptionBase = base;
+      info->exceptionBase = base;
     if (baseName == getMangledClass("std.internal.types.error", "SystemExit"))
-      runtimeInfo.systemExitBase = base;
+      info->systemExitBase = base;
   }
   if (!t->is(StdlibTypes::UnrealizedType)) {
     if (t->is(StdlibTypes::Int)) { // special case for Int[N] to avoid recursion
-      runtimeInfo.parameters.push_back(handle);
+      info->parameters.push_back(handle);
     } else {
       for (const auto &generic : t->generics) {
         auto *parameter = generic.getType();
         if (auto *literal = parameter->getStatic())
           parameter = literal->getNonStaticType();
-        runtimeInfo.parameters.push_back(makeIRType(parameter->getClass()));
+        info->parameters.push_back(makeIRType(parameter->getClass()));
       }
     }
   }
-  handle->setRuntimeInfo(std::move(runtimeInfo));
+  if (info == &runtimeInfo)
+    handle->setRuntimeInfo(std::move(runtimeInfo));
 
-  return cls->realizations[realizedName]->ir = handle;
+  return realization->ir = handle;
 }
 
 /// Make IR node for a realized function.
@@ -894,15 +1066,19 @@ ir::Func *TypecheckVisitor::makeIRFunction(
   fn->realize(irType, names);
   // Identify builtins at the frontend boundary; CIR consumers use intrinsic IDs.
   if (auto *internal = ir::cast<ir::InternalFunc>(fn)) {
-    if (r->type->getFuncName() == getMangledMethod("", "type", "_ref_alloc")) {
+    if (r->type->getFuncName() ==
+        getMangledMethod("", StdlibTypes::Type, "_ref_alloc")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::ALLOCATE,
                              ir::cast<ir::FuncType>(irType)->getReturnType());
-    } else if (r->type->getFuncName() == getMangledMethod("", "type", "_force_cast") ||
-               r->type->getFuncName() == getMangledMethod("", "type", "_ref_raw") ||
+    } else if (r->type->getFuncName() ==
+                   getMangledMethod("", StdlibTypes::Type, "_force_cast") ||
                r->type->getFuncName() ==
-                   getMangledMethod("", "type", "_force_value_cast")) {
+                   getMangledMethod("", StdlibTypes::Type, "_ref_raw") ||
+               r->type->getFuncName() ==
+                   getMangledMethod("", StdlibTypes::Type, "_force_value_cast")) {
       auto *target = ir::cast<ir::FuncType>(irType)->getReturnType();
-      if (r->type->getFuncName() != getMangledMethod("", "type", "_force_value_cast")) {
+      if (r->type->getFuncName() !=
+          getMangledMethod("", StdlibTypes::Type, "_force_value_cast")) {
         auto pointerLike = [](ir::Type *type) {
           if (auto *optional = ir::cast<ir::OptionalType>(type))
             return ir::isA<ir::RefType>(optional->getBase());
@@ -914,24 +1090,28 @@ ir::Func *TypecheckVisitor::makeIRFunction(
             "pointer cast requires pointer-like source and destination types");
       }
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::REPRESENTATION_CAST, target);
-    } else if (r->type->getFuncName() == getMangledMethod("", "type", "_ref_size")) {
+    } else if (r->type->getFuncName() ==
+               getMangledMethod("", StdlibTypes::Type, "_ref_size")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::ALLOCATION_SIZE,
                              makeIRType(extractFuncGeneric(r->getType())->getClass()));
-    } else if (r->type->getFuncName() == getMangledMethod("", "TypeInfo", "_get")) {
+    } else if (r->type->getFuncName() ==
+               getMangledMethod("", StdlibTypes::TypeInfo, "_get")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::TYPEINFO,
                              makeIRType(extractFuncGeneric(r->getType())->getClass()));
-    } else if (r->type->getFuncName() == getMangledMethod("", "TypeInfo", "_lookup")) {
+    } else if (r->type->getFuncName() ==
+               getMangledMethod("", StdlibTypes::TypeInfo, "_lookup")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::TYPEINFO_LOOKUP);
     } else if (r->type->getFuncName() ==
-               getMangledMethod("", "TypeInfo", "_lookup_method")) {
+               getMangledMethod("", StdlibTypes::TypeInfo, "_lookup_method")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::TYPEINFO_METHOD_LOOKUP);
     } else if ((unmangledName == "__new__" &&
                 ir::isA<ir::RecordType>(internal->getParentType())) ||
-               r->type->getFuncName() == getMangledMethod("", "Partial", "__new__")) {
+               r->type->getFuncName() ==
+                   getMangledMethod("", StdlibTypes::Partial, "__new__")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::RECORD_NEW,
                              ir::cast<ir::FuncType>(irType)->getReturnType());
     } else if (r->type->getFuncName() ==
-               getMangledMethod("", "Generator", "__promise__")) {
+               getMangledMethod("", StdlibTypes::Generator, "__promise__")) {
       internal->setIntrinsic(ir::InternalFunc::Intrinsic::GENERATOR_PROMISE,
                              internal->getParentType());
     }
@@ -944,8 +1124,12 @@ ir::Func *TypecheckVisitor::realizeIRFunc(types::FuncType *fn,
   // TODO: used by cytonization. Probably needs refactoring.
   auto fnType = instantiateType(fn);
   types::Type::Unification u;
-  for (size_t i = 0; i < generics.size(); i++)
-    fnType->getFunc()->funcGenerics[i].type->unify(generics[i].get(), &u);
+  for (size_t i = 0; i < generics.size(); i++) {
+    if (fnType->getFunc()->funcGenerics[i].type->unify(generics[i].get(), &u) < 0) {
+      u.undo();
+      return nullptr;
+    }
+  }
   if (!realize(fnType.get()))
     return nullptr;
 

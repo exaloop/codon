@@ -39,8 +39,6 @@ bool Type::hasUnbounds(bool) const { return false; }
 
 std::vector<Type *> Type::getUnbounds(bool) const { return {}; }
 
-std::string Type::toString() const { return debugString(2); }
-
 std::string Type::prettyString() const { return debugString(0); }
 
 bool Type::is(const std::string &s) { return getClass() && getClass()->name == s; }
@@ -65,11 +63,11 @@ LiteralKind Type::literalFromString(const std::string &s) {
 
 std::string Type::stringFromLiteral(LiteralKind k) {
   if (k == LiteralKind::Int)
-    return "int";
+    return StdlibTypes::LiteralInt;
   if (k == LiteralKind::String)
-    return "str";
+    return StdlibTypes::LiteralStr;
   if (k == LiteralKind::Bool)
-    return "bool";
+    return StdlibTypes::LiteralBool;
   return "";
 }
 

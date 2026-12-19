@@ -47,9 +47,13 @@ void TypecheckVisitor::visit(UnaryExpr *expr) {
   }
 
   if (expr->getOp() == "!") {
+    auto cf = extractConditionFacts(expr->getExpr());
     // `not expr` -> `expr.__bool__().__invert__()`
     resultExpr = transform(N<CallExpr>(N<DotExpr>(
         N<CallExpr>(N<DotExpr>(expr->getExpr(), "__bool__")), "__invert__")));
+    // Swap onTrue/onFalse when negating stuff
+    if (resultExpr && !cf.empty())
+      ctx->state.condFacts[resultExpr] = {std::move(cf.onFalse), std::move(cf.onTrue)};
   } else {
     std::string magic;
     if (expr->getOp() == "~")
@@ -79,69 +83,26 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
     expr->getRhs()->setExpectedType(getStdLibType(StdlibTypes::Bool));
   }
 
+  // Do not narrow x is None to prevent crashes later
+  // TODO: prettify / merge somehow with later is check?
+  if ((expr->getOp() == "is" || expr->getOp() == "is not") &&
+      cast<NoneExpr>(expr->getRhs()) && expr->getLhs()) {
+    expr->getLhs()->setAttribute(Attr::ExprNoNarrow);
+  } else if ((expr->getOp() == "is" || expr->getOp() == "is not") &&
+             cast<NoneExpr>(expr->getLhs()) && expr->getRhs()) {
+    expr->getRhs()->setAttribute(Attr::ExprNoNarrow);
+  }
+
   expr->lexpr = transform(expr->getLhs(), true);
 
   // Static short-circuit
-  if (expr->getLhs()->getType()->getStaticKind() && expr->op == "&&") {
-    if (auto tb = expr->getLhs()->getType()->getBoolStatic()) {
-      if (!tb->value) {
+  if (expr->getLhs()->getType()->getStaticKind() &&
+      (expr->op == "&&" || expr->op == "||")) {
+    if (auto truth = evalStaticTrue(expr->getLhs()->getType())) {
+      const bool shortCircuit = (expr->op == "&&") ? !*truth : *truth;
+      if (shortCircuit) {
         if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(false));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ts = expr->getLhs()->getType()->getStrStatic()) {
-      if (ts->value.empty()) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(false));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ti = expr->getLhs()->getType()->getIntStatic()) {
-      if (!ti->value) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(false));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else {
-      expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
-    }
-    return;
-  } else if (expr->getLhs()->getType()->getStaticKind() && expr->op == "||") {
-    if (auto tb = expr->getLhs()->getType()->getBoolStatic()) {
-      if (tb->value) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(true));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ts = expr->getLhs()->getType()->getStrStatic()) {
-      if (!ts->value.empty()) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(true));
-        else
-          resultExpr = expr->getLhs();
-      } else {
-        resultExpr =
-            transform(N<StmtExpr>(N<ExprStmt>(expr->getLhs()), expr->getRhs()));
-      }
-    } else if (auto ti = expr->getLhs()->getType()->getIntStatic()) {
-      if (ti->value) {
-        if (expr->getExpectedType() && expr->getExpectedType()->is(StdlibTypes::Bool))
-          resultExpr = transform(N<BoolExpr>(true));
+          resultExpr = transform(N<BoolExpr>(*truth));
         else
           resultExpr = expr->getLhs();
       } else {
@@ -154,7 +115,23 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
     return;
   }
 
-  expr->rexpr = transform(expr->getRhs(), true);
+  const bool isLogical = expr->getOp() == "&&" || expr->getOp() == "||";
+  TypeContext::ConditionFacts combinedFacts;
+  if (isLogical) {
+    auto lf = extractConditionFacts(expr->getLhs());
+    const bool isAnd = expr->getOp() == "&&";
+    NarrowingScope scope(ctx.get());
+    scope.enter(isAnd ? &lf.onTrue : &lf.onFalse);
+    expr->rexpr = transform(expr->getRhs(), true);
+    auto rf = extractConditionFacts(expr->getRhs());
+    auto afterRhs = scope.leave();
+    auto merged = scope.base;
+    intersectNarrowings(merged, afterRhs);
+    scope.commit(std::move(merged));
+    combinedFacts = combineLogicalConditionFacts(isAnd, lf, rf, afterRhs);
+  } else {
+    expr->rexpr = transform(expr->getRhs(), true);
+  }
 
   StaticType *staticType = nullptr;
   static std::unordered_map<LiteralKind, std::unordered_set<std::string>> staticOps = {
@@ -220,6 +197,9 @@ void TypecheckVisitor::visit(BinaryExpr *expr) {
 
   if (staticType)
     resultExpr->setType(staticType->shared_from_this());
+  if (isLogical && !combinedFacts.empty()) {
+    ctx->state.condFacts[resultExpr ? resultExpr : expr] = std::move(combinedFacts);
+  }
 }
 
 /// Transform chain binary expression.
@@ -294,22 +274,16 @@ void TypecheckVisitor::visit(PipeExpr *expr) {
 
   // Return T if t is of type `Generator[T]`; otherwise just `type(t)`
   auto getIterableType = [&](Type *t) {
-    if (t->is("Generator")) {
+    if (t->is(StdlibTypes::Generator)) {
       hasGenerator = true;
       return extractClassGeneric(t);
     }
     return t;
   };
 
-  // List of output types
-  // (e.g., for `a|>b|>c` it is `[type(a), type(a|>b), type(a|>b|>c)]`).
-  // Note: the generator types are completely preserved (i.e., not extracted)
-  expr->inTypes.clear();
-
   // Process the pipeline head
   expr->front().expr = transform(expr->front().expr);
   auto inType = expr->front().expr->getType(); // input type to the next stage
-  expr->inTypes.push_back(inType->shared_from_this());
   inType = getIterableType(inType);
   auto done = expr->front().expr->isDone();
   for (size_t pi = 1; pi < expr->size(); pi++) {
@@ -373,7 +347,6 @@ void TypecheckVisitor::visit(PipeExpr *expr) {
     inType = (*expr)[pi].expr->getType();
     if (!realize(inType))
       done = false;
-    expr->inTypes.push_back(inType->shared_from_this());
 
     // Do not extract the generator in the last stage of a pipeline
     if (pi + 1 < expr->items.size())
@@ -431,7 +404,10 @@ void TypecheckVisitor::visit(IndexExpr *expr) {
   if (isTypeExpr(expr->getExpr())) {
     // enum_test / class_static_protocols: static __getitem__ is ordinary class
     // subscription; instance __getitem__ methods still allow generic T[...].
-    auto methods = findMethod(extractClassType(expr->getExpr()), "__getitem__");
+    auto *cls = extractClassType(expr->getExpr());
+    if (!cls)
+      return; // The type parameter is not known yet (a generic)
+    auto methods = findMethod(cls, "__getitem__");
     if (std::ranges::any_of(methods, [](auto *method) {
           return method->ast->hasAttribute(Attr::StaticMethod);
         })) {
@@ -450,7 +426,7 @@ void TypecheckVisitor::visit(IndexExpr *expr) {
     return;
   }
 
-  if (cls->is(getMangledClass("", "FixedDict"))) {
+  if (cls->is(StdlibTypes::FixedDict)) {
     auto *constant = expr->getIndex()->getType()->getStrStatic();
     if (constant) {
       if (!extractClassGeneric(cls, 0)->canRealize())
@@ -509,7 +485,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
         auto et = N<InstantiateExpr>(
             N<IdExpr>(StdlibTypes::Tuple),
             std::vector<Expr *>(expr->items.begin() + 1, expr->items.end()));
-        resultExpr = transform(N<InstantiateExpr>(N<IdExpr>("__NTuple__"),
+        resultExpr = transform(N<InstantiateExpr>(N<IdExpr>(StdlibTypes::NTuple),
                                                   std::vector<Expr *>{(*expr)[0], et}));
         return;
       }
@@ -557,8 +533,9 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
       (*expr)[i] = transformType((*expr)[i]);
       auto t = extractType((*expr)[i]->getType());
       isOptional |= t->is(StdlibTypes::Optional) || t->is(StdlibTypes::NoneType);
-      if (t->getUnion()) {
-        for (auto &g : t->getUnion()->generics[0].type->getClass()->generics) {
+      if (auto *u = t->getUnion()) {
+        auto *members = extractClassGeneric(u)->getClass();
+        for (auto &g : members->generics) {
           auto gt = g.getType()->shared_from_this();
           types.emplace_back(gt);
           isOptional |= gt->is(StdlibTypes::Optional);
@@ -596,7 +573,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
       auto t = instantiateType(generateTuple(tt.size()), tt);
       unify(typ->getUnion()->generics[0].getType(), t);
       unify(expr->getType(), instantiateTypeVar(typ.get()));
-      if (auto realized = realize(expr->getType()); realized && !resultExpr) {
+      if (auto realized = realizeExprType(expr->getType()); realized && !resultExpr) {
         auto unionType = extractType(realized);
         resultExpr = N<IdExpr>(unionType->realizedName());
         resultExpr->setType(realized->shared_from_this());
@@ -607,11 +584,11 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
     for (size_t i = 0; i < expr->size(); i++) {
       (*expr)[i] = transformType((*expr)[i]);
       auto t = instantiateType((*expr)[i]->getSrcInfo(), extractType((*expr)[i]));
-      if ((*expr)[i]->getType()->getStaticKind() !=
-          generics[i].getType()->getStaticKind()) {
+      const auto kind = generics[i].getType()->getStaticKind();
+      if ((*expr)[i]->getType()->getStaticKind() != kind) {
         if (cast<NoneExpr>((*expr)[i])) // `None` -> `NoneType`
           (*expr)[i] = transformType((*expr)[i]);
-        if (!isTypeExpr((*expr)[i]))
+        if (kind || !isTypeExpr((*expr)[i]))
           E(Error::EXPECTED_TYPE, (*expr)[i], "type");
       }
       unify(t.get(), generics[i].getType());
@@ -620,7 +597,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
 
     // If the type is realizable, use the realized name instead of instantiation
     // (e.g. use Id("Ptr[u8]") instead of Instantiate(Ptr, {u8}))
-    if (auto rt = realize(expr->getType()); rt && !resultExpr) {
+    if (auto rt = realizeExprType(expr->getType()); rt && !resultExpr) {
       auto t = extractType(rt);
       resultExpr = N<IdExpr>(t->realizedName());
       resultExpr->setType(rt->shared_from_this());
@@ -629,7 +606,7 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
   }
 
   // Handle side effects
-  if (!ctx->simpleTypes) {
+  if (!ctx->state.simpleTypes) {
     std::vector<Stmt *> prepends;
     for (auto &t : *expr) {
       if (hasSideEffect(t)) {
@@ -651,7 +628,8 @@ void TypecheckVisitor::visit(InstantiateExpr *expr) {
 /// @example
 ///   `start::step` -> `Slice(start, Optional.__new__(), step)`
 void TypecheckVisitor::visit(SliceExpr *expr) {
-  Expr *none = N<CallExpr>(N<IdExpr>(getMangledMethod("", "Optional", "__new__")));
+  Expr *none =
+      N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "__new__")));
   resultExpr = transform(N<CallExpr>(N<IdExpr>(StdlibTypes::Slice),
                                      expr->getStart() ? expr->getStart() : clone(none),
                                      expr->getStop() ? expr->getStop() : clone(none),
@@ -668,10 +646,10 @@ Expr *TypecheckVisitor::evaluateStaticUnary(const UnaryExpr *expr) {
       if (expr->getExpr()->getType()->canRealize()) {
         bool value = getStrLiteral(expr->getExpr()->getType()).empty();
         LOG_TYPECHECK("[cond::un] {}: {}", getSrcInfo(), value);
-        return transform(N<IntExpr>(value));
+        return transform(N<BoolExpr>(value));
       } else {
         // Cannot be evaluated yet: just set the type
-        expr->getType()->getUnbound()->staticKind = LiteralKind::Int;
+        expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
       }
     }
     return nullptr;
@@ -798,10 +776,6 @@ Expr *TypecheckVisitor::evaluateStaticBinary(const BinaryExpr *expr) {
       lvalue = lvalue == rvalue;
     else if (expr->getOp() == "!=")
       lvalue = lvalue != rvalue;
-    else if (expr->getOp() == "&&")
-      lvalue = lvalue ? rvalue : lvalue;
-    else if (expr->getOp() == "||")
-      lvalue = lvalue ? lvalue : rvalue;
     else if (expr->getOp() == "+")
       lvalue = lvalue + rvalue;
     else if (expr->getOp() == "-")
@@ -825,22 +799,16 @@ Expr *TypecheckVisitor::evaluateStaticBinary(const BinaryExpr *expr) {
     else
       seqassert(false, "unknown static operator {}", expr->getOp());
     LOG_TYPECHECK("[cond::bin] {}: {}", getSrcInfo(), lvalue);
-    if (in(std::set<std::string>{"==", "!=", "<", "<=", ">", ">="}, expr->getOp())) {
-      return transform(N<BoolExpr>(lvalue));
-    } else if ((expr->getOp() == "&&" || expr->getOp() == "||") &&
-               expr->getLhs()->getType()->getBoolStatic() &&
-               expr->getLhs()->getType()->getBoolStatic()) {
+    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<", "<=", ">", ">="};
+    if (in(cmpOps, expr->getOp())) {
       return transform(N<BoolExpr>(lvalue));
     } else {
       return transform(N<IntExpr>(lvalue));
     }
   } else {
     // Cannot be evaluated yet: just set the type
-    if (in(std::set<std::string>{"==", "!=", "<", "<=", ">", ">="}, expr->getOp())) {
-      expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
-    } else if ((expr->getOp() == "&&" || expr->getOp() == "||") &&
-               expr->getLhs()->getType()->getBoolStatic() &&
-               expr->getLhs()->getType()->getBoolStatic()) {
+    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<", "<=", ">", ">="};
+    if (in(cmpOps, expr->getOp())) {
       expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
     } else {
       expr->getType()->getUnbound()->staticKind = LiteralKind::Int;
@@ -921,10 +889,27 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
 
   // Case: `is None` expressions
   if (cast<NoneExpr>(expr->getRhs())) {
-    if (extractClassType(expr->getLhs())->getUnion() && !isTypeExpr(expr->getLhs()))
-      return transform(
+    if (extractClassType(expr->getLhs())->getUnion() && !isTypeExpr(expr->getLhs())) {
+      auto *uCls = extractClassType(expr->getLhs());
+      auto *transformed = transform(
           N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_isinstance"),
                       expr->getLhs(), N<IdExpr>(StdlibTypes::NoneType)));
+      if (transformed && uCls->getUnion()) {
+        auto members = uCls->getUnion()->getRealizationTypes();
+        if (members.size() == 2) {
+          // Union[X,Y] is None (true/false known for real)
+          Type *other = nullptr;
+          if (members[0]->is(StdlibTypes::NoneType))
+            other = members[1];
+          else if (members[1]->is(StdlibTypes::NoneType))
+            other = members[0];
+          if (other && other->canRealize())
+            setConditionFacts(transformed, expr->getLhs(),
+                              getStdLibType(StdlibTypes::NoneType), other);
+        }
+      }
+      return transformed;
+    }
     if (extractClassType(expr->getLhs())->is(StdlibTypes::NoneType))
       return transform(wrapSide(N<BoolExpr>(true)));
     if (!extractClassType(expr->getLhs())->is(StdlibTypes::Optional)) {
@@ -948,8 +933,18 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
       // lhs is optional: `return lhs.__has__().__invert__()`
       if (expr->getType()->getUnbound() && expr->getType()->getStaticKind())
         expr->getType()->getUnbound()->staticKind = LiteralKind::Runtime;
-      return transform(N<CallExpr>(N<DotExpr>(
-          N<CallExpr>(N<DotExpr>(expr->getLhs(), "__has__")), "__invert__")));
+      auto *optCls = extractClassType(expr->getLhs());
+      auto *inner = extractClassGeneric(optCls)->getClass();
+      auto *transformed = transform(N<CallExpr>(
+          N<IdExpr>(getMangledMethod("", StdlibTypes::Bool, "__invert__")),
+          N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "__has__")),
+                      expr->getLhs())));
+      if (transformed && inner && inner->canRealize()) {
+        // Optional is None: do narrowing
+        setConditionFacts(transformed, expr->getLhs(),
+                          getStdLibType(StdlibTypes::NoneType), inner);
+      }
+      return transformed;
     }
   }
 
@@ -971,8 +966,9 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
   }
   if (!lc->getClass()->isRecord() && !rc->getClass()->isRecord()) {
     // Both reference types: `return type._is(lhs, rhs)`
-    return transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "type", "_is")),
-                                 expr->getLhs(), expr->getRhs()));
+    return transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Type, "_is")),
+                    expr->getLhs(), expr->getRhs()));
   }
   if (lc->is(StdlibTypes::Optional)) {
     // lhs is optional: `return lhs.__is_optional__(rhs)`
@@ -984,7 +980,12 @@ Expr *TypecheckVisitor::transformBinaryIs(const BinaryExpr *expr) {
     return transform(
         N<CallExpr>(N<DotExpr>(expr->getRhs(), "__is_optional__"), expr->getLhs()));
   }
-  if (lc->realizedName() != rc->realizedName()) {
+  auto tupleName = [&](Type *type) {
+    auto *cls = type->getClass();
+    return cls->literalTuple ? getTupleStorageType(cls)->realizedName()
+                             : type->realizedName();
+  };
+  if (tupleName(lc) != tupleName(rc)) {
     // tuple names do not match: `return False`
     return transform(wrapSide(N<BoolExpr>(false)));
   }
@@ -1031,7 +1032,7 @@ Expr *TypecheckVisitor::transformBinaryInplaceMagic(BinaryExpr *expr, bool isAto
                                std::vector<types::Type *>{lt});
     if ((method = findBestMethod(lt, fmt::format("__atomic_{}__", magic),
                                  {ptr.get(), expr->getRhs()->getType()}))) {
-      expr->lexpr = N<CallExpr>(N<IdExpr>("__ptr__"), expr->getLhs());
+      expr->lexpr = N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), expr->getLhs());
     }
   }
 
@@ -1059,11 +1060,11 @@ Expr *TypecheckVisitor::transformBinaryMagic(const BinaryExpr *expr) {
   // (e.g. an array plus an int-or-complex scalar). Select both active types through
   // a helper that evaluates operands once, in source order, before testing their tags.
   if (lt->getUnion() || rt->getUnion())
-    return transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "Union", "_binary")),
-                                 expr->getLhs(), expr->getRhs(),
-                                 N<StringExpr>(expr->getOp())));
+    return transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Union, "_binary")),
+                    expr->getLhs(), expr->getRhs(), N<StringExpr>(expr->getOp())));
 
-  if (!lt->is("pyobj") && rt->is("pyobj")) {
+  if (!lt->is(StdlibTypes::PyObject) && rt->is(StdlibTypes::PyObject)) {
     // Special case: `obj op pyobj` -> `rhs.__rmagic__(lhs)` on lhs
     // Assumes that pyobj implements all left and right magics
     auto l = getTemporaryVar("l");
@@ -1187,6 +1188,14 @@ TypecheckVisitor::transformStaticTupleIndex(ClassType *tuple, Expr *expr, Expr *
   } else {
     auto classFields = getClassFields(tuple);
     if (!multiple) {
+      // Extract literal directly, and keep side effect
+      if (auto *literal =
+              tuple->literalTuple ? (*tuple)[start]->getStatic() : nullptr) {
+        auto *value = literal->getStaticExpr();
+        if (hasSideEffect(expr))
+          value = N<StmtExpr>(N<ExprStmt>(expr), value);
+        return {true, transform(value)};
+      }
       return {true, transform(N<DotExpr>(expr, classFields[start].name))};
     } else {
       // Generate a sub-tuple

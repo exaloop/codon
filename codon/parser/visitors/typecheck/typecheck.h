@@ -63,6 +63,8 @@ public: // Convenience transformators
   Stmt *transform(Stmt *s) override;
   Expr *transformType(Expr *expr, bool simple = false);
 
+  static std::optional<bool> evalStaticTrue(types::Type *t);
+
 private:
   void defaultVisit(Expr *e) override;
   void defaultVisit(Stmt *s) override;
@@ -146,10 +148,15 @@ private: // Node typechecking rules
   std::pair<std::shared_ptr<types::FuncType>, Expr *> getCalleeFn(CallExpr *,
                                                                   PartialCallData &);
   Expr *callReorderArguments(types::FuncType *, CallExpr *, PartialCallData &);
+  Expr *emitEmptyExpansionPreamble(CallExpr *, const PartialCallData &);
+  Expr *packStarArguments(const std::vector<Expr *> &, bool literalTuple);
+  void unifyCallGenerics(types::FuncType *, const std::vector<Expr *> &, bool partial);
   bool typecheckCallArgs(types::FuncType *, std::vector<CallArg> &,
                          const PartialCallData &);
   std::pair<bool, Expr *> transformSpecialCall(CallExpr *);
   std::vector<types::TypePtr> getMRO(types::ClassType *);
+  bool isSubtypeMRO(types::ClassType *sub, types::Type *base);
+  static bool canUnify(types::Type *a, types::Type *b);
 
   /* Assignments (assign.cpp) */
   void visit(AssignExpr *) override;
@@ -197,19 +204,40 @@ private: // Node typechecking rules
   void visit(LambdaExpr *) override;
   void visit(GlobalStmt *) override;
   void visit(FunctionStmt *) override;
+  bool parseFunctionDecorators(FunctionStmt *);
+  void resolveFunctionCaptures(FunctionStmt *, const std::string &, bool);
+  Expr *handleDefaultArgument(FunctionStmt *, const Param &, const std::string &, bool,
+                              bool);
+  Stmt *wrapDecoratedFunction(FunctionStmt *, FunctionStmt *, const std::string &, bool,
+                              std::vector<Param>, Expr *);
   Stmt *transformPythonDefinition(const std::string &, const std::vector<Param> &,
                                   Expr *, Stmt *);
   Stmt *transformLLVMDefinition(Stmt *);
   std::tuple<bool, std::string, std::string> getDecorator(Expr *);
   std::shared_ptr<types::ClassType> getFuncTypeBase(size_t);
+  std::string uniqueFunctionSignature(
+      const FunctionStmt *stmt, const std::string &rootName,
+      const std::vector<Param> &args,
+      const std::vector<types::ClassType::Generic> &explicits,
+      types::ClassType *baseType) const;
 
 private:
   /* Classes (class.cpp) */
   void visit(ClassStmt *) override;
+  void bindClassGenerics(ClassStmt *, types::ClassType *, std::vector<Param> &,
+                         const std::vector<Param> &, bool);
+  void collectClassFields(ClassStmt *, Cache::Class &, const std::string &,
+                          std::vector<Param> &, const std::vector<Param> &,
+                          std::vector<Stmt *> &);
+  void populateClassMemberTypes(Cache::Class &, const std::string &,
+                                const std::vector<Param> &);
+  void generateClassMethods(ClassStmt *, const std::string &, Expr *,
+                            const std::vector<Param> &, std::vector<Stmt *> &);
+  TypeContext::Item preregisterClasses(Stmt *, std::vector<Param> *localParams = nullptr);
   std::vector<std::shared_ptr<types::ClassType>>
   parseBaseClasses(std::vector<Expr *> &, std::vector<Param> &, const Stmt *,
                    const std::string &, types::ClassType *);
-  bool autoDeduceMembers(ClassStmt *, std::vector<Param> &);
+  bool autoDeduceMembers(ClassStmt *, Cache::Class &);
   /// Diagnose fields not initialized on every modeled normal constructor exit.
   void checkFieldInitialization(types::FuncType *, FunctionStmt *);
   std::vector<Stmt *> prepareEnum(ClassStmt *, types::ClassType *,
@@ -244,6 +272,7 @@ public:
   }
 
 private:
+  types::Type *realizeExprType(types::Type *type);
   Stmt *inferTypes(Stmt *, bool sweepForceRealize = false);
   types::TypePtr joinNullableTypes(types::Type *, types::Type *);
   types::Type *realizeFunc(types::FuncType *, bool = false);
@@ -282,6 +311,11 @@ private:
     std::string name;
     std::vector<std::string> path;
   };
+  bool isLiteralTupleParam(const Param &parameter) const;
+  types::TypePtr makeLiteralTupleType(const std::vector<types::Type *> &elements,
+                                      types::ClassType *storage = nullptr);
+  types::TypePtr getTupleStorageType(types::ClassType *tuple) const;
+  Expr *castTupleRepresentation(Expr *value, types::Type *target);
   std::vector<RecordField> getRecordFields(types::ClassType *) const;
   Expr *getRecordField(Expr *, const RecordField &);
   std::vector<std::pair<std::string, Expr *>> extractRecord(Expr *);
@@ -296,14 +330,26 @@ public:
   canWrapExpr(types::Type *exprType, types::Type *expectedType,
               types::FuncType *callee = nullptr, bool allowUnwrap = true,
               bool isEllipsis = false);
+  std::tuple<bool, types::TypePtr, std::function<Expr *(Expr *)>>
+  canWrapCallable(types::ClassType *exprClass, types::ClassType *expectedClass,
+                  types::Type *expectedType);
+  bool isSafeCovariantWidening(types::ClassType *src, types::ClassType *dst) const;
+  std::pair<types::TypePtr, std::function<Expr *(Expr *)>>
+  canWrapOptionalCovariance(types::ClassType *exprClass,
+                            types::ClassType *expectedClass, types::FuncType *callee);
+  std::pair<types::TypePtr, std::function<Expr *(Expr *)>>
+  canWrapTupleCovariance(types::ClassType *exprClass, types::ClassType *expectedClass,
+                         types::FuncType *callee);
   std::vector<Cache::Class::ClassField> getClassFields(types::ClassType *) const;
-  std::shared_ptr<TypeContext> getCtx() const { return ctx; }
+  types::TypePtr instantiateClassField(const Cache::Class::ClassField &,
+                                       types::ClassType *);
   Expr *generatePartialCall(const std::string &, types::FuncType *, Expr * = nullptr,
                             Expr * = nullptr);
-  std::string vTableSignature(types::FuncType *ft) const;
+  size_t getVirtualCallId(const CallExpr *expr) const;
 
   friend struct Cache;
   friend struct TypeContext;
+  friend class TranslateVisitor;
   friend class types::CallableTrait;
   friend class types::UnionType;
 
@@ -316,8 +362,8 @@ private: // Helpers
   std::shared_ptr<std::vector<std::pair<std::string, types::Type *>>>
   unpackTupleTypes(const Expr *);
   std::tuple<bool, bool, Stmt *, std::vector<ASTNode *>>
-  transformStaticLoopCall(Expr *, SuiteStmt **, Expr *,
-                          const std::function<ASTNode *(Stmt *)> &, bool = false);
+  transformStaticLoopCall(Expr *, Expr *, const std::function<ASTNode *(Stmt *)> &,
+                          bool = false);
 
 public:
   template <typename Tn, typename... Ts> Tn *N(Ts &&...args) {
@@ -372,7 +418,8 @@ public:
   static bool isDispatch(const std::string &s);
   static bool isDispatch(const FunctionStmt *ast);
   static bool isDispatch(types::Type *f);
-  bool isPolymorphic(types::FuncType *) const;
+  size_t registerVirtualCall(const std::shared_ptr<types::FuncType> &,
+                             types::ClassType *receiver);
   bool isHeterogenous(types::Type *);
   llvm::SmallVector<std::string_view, 8> addClassGenerics(types::ClassType *typ,
                                                           bool func = false,
@@ -423,7 +470,10 @@ public:
   Expr *transformSuper();
   Expr *transformPtr(CallExpr *);
   Expr *transformArray(CallExpr *);
-  Expr *transformIsInstance(CallExpr *);
+  Expr *expandClassInfoOr(const std::string &fnName, Expr *srcObj,
+                          const std::vector<Expr *> &targets);
+  Expr *transformIsInstance(CallExpr *, bool allowDynamic = true);
+  Expr *transformIsSubclass(CallExpr *);
   Expr *transformStaticLen(CallExpr *);
   Expr *transformHasAttr(CallExpr *, bool = false);
   Expr *transformGetAttr(CallExpr *);
@@ -448,10 +498,13 @@ public:
   Expr *transformStaticFormat(CallExpr *);
   Expr *transformStaticIntToStr(CallExpr *);
   Expr *transformStaticPlatform(CallExpr *);
-  Expr *transformStaticContains(CallExpr *);
   SuiteStmt *generateFunctionCallInternalAST(types::FuncType *);
+  Expr *makeUnionTagCheck(Expr *unionExpr, size_t tag);
+  Expr *makeUnionGetData(Expr *unionExpr, types::Type *memberType);
+  Expr *makeUnionTypeExpr(const std::map<std::string, types::Type *> &members);
+  std::vector<std::pair<std::string, types::Type *>>
+  unpackFixedDictArgs(types::Type *tupleType, types::Type *fixedDictType) const;
   SuiteStmt *generateUnionNewAST(const types::FuncType *);
-  SuiteStmt *generateUnionTagAST(types::FuncType *);
   SuiteStmt *generateUnionDispatchAST(types::FuncType *);
   SuiteStmt *generateUnionIteratorAST(types::FuncType *);
   SuiteStmt *generateUnionBinaryAST(types::FuncType *);
@@ -518,8 +571,6 @@ public:
   /// Returns the generic type of typeName.member, if it exists (nullptr otherwise).
   /// Special cases: __elemsize__ and __atomic__.
   Cache::Class::ClassField *findMember(types::ClassType *, const std::string &) const;
-  /// Return list of instantiated base classes for a given type.
-  std::vector<types::TypePtr> getBaseClasses(types::ClassType *type);
 
   using CallArgSlots = llvm::SmallVector<llvm::SmallVector<int, 1>, 8>;
   using ReorderDoneFn = std::function<int(int, int, const CallArgSlots &, bool)>;
@@ -538,7 +589,6 @@ public:
   bool acceptsCallShape(const types::FuncType *func,
                         const std::vector<CallArg> &args) const;
 
-  static bool isCanonicalName(const std::string &name);
   static types::FuncType *extractFunction(types::Type *t);
 
   void validatePythonExportOverloads(const std::vector<std::string> &overloads,
@@ -548,14 +598,66 @@ public:
   ir::PyFunction cythonizeFunction(const std::string &name);
   ir::Func *realizeIRFunc(types::FuncType *fn,
                           const std::vector<types::TypePtr> &generics = {});
-  // types::Type *getType(const std::string &);
 
-public:
-  template <class... TA>
-  void W(codon::error::Error e, const codon::SrcInfo &o = codon::SrcInfo(),
-         const TA &...args) {
-    codon::compilationWarning(codon::error::Emsg(e, args...), o.file, o.line, o.col);
-  }
+  struct NarrowingScope {
+    TypeContext *ctx;
+    TypeContext::NarrowingMap base;
+    TypeContext::StmtNarrowingEffect *outerEffect;
+    bool committed = false;
+
+    explicit NarrowingScope(TypeContext *ctx)
+        : ctx(ctx), base(ctx->state.narrowings),
+          outerEffect(ctx->state.activeStmtEffect) {
+      ctx->state.activeStmtEffect = nullptr;
+    }
+    ~NarrowingScope() {
+      if (!committed) {
+        ctx->state.narrowings = std::move(base);
+        ctx->state.activeStmtEffect = outerEffect;
+      }
+    }
+    void enter(const TypeContext::NarrowingMap &start,
+               const TypeContext::NarrowingMap *facts = nullptr) {
+      ctx->state.narrowings = start;
+      if (facts)
+        for (const auto &[p, f] : *facts)
+          ctx->state.narrowings[p] = f;
+    }
+    void enter(const TypeContext::NarrowingMap *facts = nullptr) { enter(base, facts); }
+    TypeContext::NarrowingMap leave() { return std::move(ctx->state.narrowings); }
+    void commit(TypeContext::NarrowingMap result, const Stmt *stmtForEffect = nullptr);
+  };
+
+  std::optional<TypeContext::NarrowingPath>
+  extractNarrowingPath(Expr *e, bool *immutableOut = nullptr) const;
+  TypeContext::ConditionFacts extractConditionFacts(Expr *e);
+  void setConditionFacts(const Expr *cond, Expr *subject, types::Type *onTrue,
+                         types::Type *onFalse = nullptr);
+  static void intersectNarrowings(TypeContext::NarrowingMap &acc,
+                                  const TypeContext::NarrowingMap &branch);
+  static TypeContext::NarrowingMap
+  mergeBranchNarrowings(const TypeContext::NarrowingMap &base,
+                        const TypeContext::NarrowingMap &branchA, bool exitsA,
+                        const TypeContext::NarrowingMap &branchB, bool exitsB);
+  static TypeContext::StmtNarrowingEffect
+  diffNarrowings(const TypeContext::NarrowingMap &before,
+                 const TypeContext::NarrowingMap &after, bool trackAdded = false);
+  static TypeContext::ConditionFacts
+  combineLogicalConditionFacts(bool isAnd, const TypeContext::ConditionFacts &lf,
+                               const TypeContext::ConditionFacts &rf,
+                               const TypeContext::NarrowingMap &afterRhs);
+  Expr *applyNarrowingRead(Expr *e, const TypeContext::NarrowingPath &path);
+  void applyNarrowingFacts(const TypeContext::NarrowingMap &facts);
+  void killNarrowingPath(const TypeContext::NarrowingPath &path);
+  void killNarrowingField(const std::string &field);
+  void downgradeNarrowingsOnCall();
+  void applyStmtEffect(const TypeContext::StmtNarrowingEffect &eff);
+  static Expr *peelNarrowingRead(Expr *e);
+  static bool isNarrowingExtractor(const std::string &fnName, bool includeRTTI = true);
+  static bool isNarrowingCheck(const std::string &fnName, bool includeRTTI = true);
+  static bool isPureNarrowingCall(const types::FuncType *fn);
+  static bool stmtAlwaysExits(const Stmt *s);
+  void killLoopMutations(const Stmt *loop);
 };
 
 } // namespace codon::ast

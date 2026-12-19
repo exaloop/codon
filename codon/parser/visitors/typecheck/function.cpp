@@ -1,6 +1,7 @@
 // Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -26,19 +27,29 @@ using namespace matcher;
 void TypecheckVisitor::visit(LambdaExpr *expr) {
   std::vector<Param> params;
   std::string name = getTemporaryVar("lambda");
+  auto *bindings = expr->getAttribute<BindingsAttribute>(Attr::Bindings);
+  if (bindings && ctx->inFunction() &&
+      std::ranges::any_of(bindings->captures, [&](const auto &capture) {
+        auto item = ctx->find(capture.first, getTime());
+        return capture.second != BindingsAttribute::Global && item && item->isFunc() &&
+               !item->isGlobal();
+      })) {
+    // Give lambdas the base prefix as nested fns
+    // so that find() avoids middle realizations
+    name = fmt::format("{}.{}", ctx->getBaseName(), name);
+  }
   params.reserve(expr->size());
   for (auto &s : *expr)
     params.emplace_back(s);
   Stmt *f = N<FunctionStmt>(name, nullptr, params,
                             N<SuiteStmt>(N<ReturnStmt>(expr->getExpr())));
 
-  /// TODO: just copy BindingsAttribute from expr instead?
   if (auto err = ScopingVisitor::apply(ctx->cache, N<SuiteStmt>(f)))
     throw exc::ParserException(std::move(err));
+  if (bindings)
+    f->setAttribute(Attr::Bindings, bindings->clone());
   f->setAttribute(Attr::ExprTime, getTime()); // to handle captures properly
   f = transform(f);
-  if (auto a = expr->getAttribute(Attr::Bindings))
-    f->setAttribute(Attr::Bindings, a->clone());
   prependStmts->push_back(f);
   resultExpr = transform(N<IdExpr>(name));
 }
@@ -50,7 +61,7 @@ void TypecheckVisitor::visit(YieldExpr *expr) {
     E(Error::FN_OUTSIDE_ERROR, expr, "yield");
 
   unify(ctx->getBase()->returnType.get(),
-        instantiateType(getStdLibType("Generator"), {expr->getType()}));
+        instantiateType(getStdLibType(StdlibTypes::Generator), {expr->getType()}));
   if (realize(expr->getType()))
     expr->setDone();
 }
@@ -101,8 +112,8 @@ void TypecheckVisitor::visit(AwaitExpr *expr) {
 /// See @c wrapExpr for more details.
 void TypecheckVisitor::visit(ReturnStmt *stmt) {
   if (stmt->hasAttribute(Attr::Internal)) {
-    stmt->expr =
-        transform(N<CallExpr>(N<IdExpr>(getMangledMethod("", "NoneType", "__new__"))));
+    stmt->expr = transform(
+        N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::NoneType, "__new__"))));
     stmt->setDone();
     return;
   }
@@ -158,13 +169,13 @@ void TypecheckVisitor::visit(ReturnStmt *stmt) {
       unify(ctx->getBase()->returnType.get(), stmt->getExpr()->getType());
     }
     if (!canRealize && stmt->getExpr()->getType()->canRealize())
-      ctx->changedNodes++;
+      ctx->state.changedNodes++;
   }
 
   // If we are not within conditional block, ignore later statements in this function.
   // Useful with static if statements.
-  if (!ctx->blockLevel)
-    ctx->returnEarly = true;
+  if (!ctx->state.blockLevel)
+    ctx->state.returnEarly = true;
 
   if (!ctx->getBase()->inferReturnType &&
       (!stmt->getExpr() || stmt->getExpr()->isDone()))
@@ -181,7 +192,8 @@ void TypecheckVisitor::visit(YieldStmt *stmt) {
       transform(stmt->getExpr() ? stmt->getExpr()
                                 : N<CallExpr>(N<IdExpr>(StdlibTypes::NoneType)));
   unify(ctx->getBase()->returnType.get(),
-        instantiateType(getStdLibType(!isAsync ? "Generator" : "AsyncGenerator"),
+        instantiateType(getStdLibType(!isAsync ? StdlibTypes::Generator
+                                               : StdlibTypes::AsyncGenerator),
                         {stmt->getExpr()->getType()}));
 
   if (stmt->getExpr()->isDone())
@@ -240,63 +252,28 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
                                   stmt->getSuite()->firstInBlock());
     return;
   }
-  auto origStmt = clean_clone(stmt);
-
   // Parse attributes
-  std::vector<std::string> attributes;
-  bool hasDecorators = false;
-  for (auto i = stmt->decorators.size(); i-- > 0;) {
-    if (!stmt->decorators[i])
-      continue;
-    auto [isAttr, attrName, attrRealizedName] = getDecorator(stmt->decorators[i]);
-    if (!attrName.empty()) {
-      if (attrName == getMangledFunc("std.internal.attributes", "test"))
-        stmt->setAttribute(Attr::Test);
-      else if (attrName == getMangledFunc("std.internal.attributes", "export"))
-        stmt->setAttribute(Attr::Export);
-      else if (attrName == getMangledFunc("std.internal.attributes", "inline"))
-        stmt->setAttribute(Attr::Inline);
-      else if (attrName == getMangledFunc("std.internal.attributes", "no_arg_reorder"))
-        stmt->setAttribute(Attr::NoArgReorder);
-      else if (attrName == getMangledFunc("", "overload"))
-        stmt->setAttribute(Attr::Overload);
-
-      if (!stmt->hasAttribute(Attr::FunctionAttributes))
-        stmt->setAttribute(Attr::FunctionAttributes,
-                           std::make_unique<ir::KeyValueAttribute>());
-
-      std::string key = attrRealizedName;
-      stmt->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)
-          ->attributes[attrName] = key;
-
-      const auto &attrFn = getFunction(attrName);
-      if (attrFn && attrFn->ast) {
-        if (attrFn->ast->hasAttribute(Attr::Export))
-          stmt->setAttribute(Attr::Export);
-        if (attrFn->ast->hasAttribute(Attr::Inline))
-          stmt->setAttribute(Attr::Inline);
-        if (attrFn->ast->hasAttribute(Attr::NoArgReorder))
-          stmt->setAttribute(Attr::NoArgReorder);
-        if (attrFn->ast->hasAttribute(Attr::ForceRealize))
-          stmt->setAttribute(Attr::ForceRealize);
-        if (attrFn->ast->hasAttribute(Attr::FunctionAttributes)) {
-          for (const auto &[k, v] :
-               attrFn->ast
-                   ->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)
-                   ->attributes)
-            stmt->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)
-                ->attributes[k] = v;
-        }
-      }
-      if (isAttr)
-        stmt->decorators[i] = nullptr; // remove it from further consideration
-    }
-    if (!isAttr) {
-      hasDecorators = true;
-    }
-  }
+  bool hasDecorators = parseFunctionDecorators(stmt);
 
   bool isClassMember = ctx->inClass();
+  const bool decoratedMethod = isClassMember && hasDecorators;
+  Cache::Class *deducedClass = nullptr;
+  if (isClassMember && stmt->getName() == "__init__") {
+    auto *cls = getClass(ctx->getBase()->name);
+    if (cls->ast->hasAttribute(Attr::ClassDeduce)) {
+      if (auto *root = in(cls->methods, "__init__");
+          root && !getOverloads(*root).empty())
+        E(Error::CUSTOM, stmt, "class '{}' with deduced fields must have a single __init__",
+          getUnmangledName(ctx->getBase()->name));
+      deducedClass = cls;
+    }
+  }
+  auto deducedCaptureType = [&](const std::string &name) -> Type * {
+    if (deducedClass && startswith(name, "$"))
+      if (auto capture = ctx->find(name.substr(1), getTime()))
+        return capture->getType();
+    return nullptr;
+  };
   if (stmt->hasAttribute(Attr::ForceRealize) && (!ctx->isGlobal() || isClassMember))
     E(Error::EXPECTED_TOPLEVEL, getSrcInfo(), "builtin function");
 
@@ -332,9 +309,14 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     rootName = ctx->generateCanonicalName(stmt->getName(), true, isClassMember);
   // Append overload number to the name
   auto canonicalName = rootName;
-  if (!in(ctx->cache->overloads, rootName))
-    ctx->cache->overloads.insert({rootName, {}});
-  canonicalName += fmt::format(":{}", getOverloads(rootName).size());
+  auto existingOverloads = ctx->cache->overloads.find(rootName);
+  canonicalName += fmt::format(":{}", existingOverloads == ctx->cache->overloads.end()
+                                          ? 0
+                                          : existingOverloads->second.size());
+  // Only the wrapper is a public overload. The original
+  // gets a private name so the decorator can call it directly.
+  if (decoratedMethod)
+    canonicalName += ".decorated";
   ctx->cache->reverseIdentifierLookup[canonicalName] = stmt->getName();
 
   if (isClassMember) {
@@ -346,52 +328,21 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
 
   // Handle captures. Add additional argument to the function for every capture.
   // Make sure to account for **kwargs if present
-  if (auto b = stmt->getAttribute<BindingsAttribute>(Attr::Bindings)) {
-    size_t insertSize = stmt->size();
-    if (!stmt->empty() && startswith(stmt->back().name, "**"))
-      insertSize--;
-    for (const auto &[c, t] : sorted_view(b->captures)) {
-      std::string cc = "$" + c;
-      if (auto v = ctx->find(c, getTime())) {
-        if (t != BindingsAttribute::CaptureType::Global && !v->isGlobal()) {
-          bool parentClassGeneric =
-              ctx->bases.back().isType() && ctx->bases.back().name == v->getBaseName();
-          if (v->isGeneric() && parentClassGeneric) {
-            stmt->setAttribute(Attr::Method);
-          }
-          if (!v->isGeneric() || (v->getStaticKind() && !parentClassGeneric)) {
-            if (!v->isFunc()) {
-              if (v->isType()) {
-                stmt->items.insert(stmt->items.begin() + insertSize++,
-                                   Param(cc, N<IdExpr>(StdlibTypes::Type)));
-              } else if (auto si = v->getStaticKind()) {
-                stmt->items.insert(
-                    stmt->items.begin() + insertSize++,
-                    Param(cc, N<IndexExpr>(N<IdExpr>("Literal"),
-                                           N<IdExpr>(Type::stringFromLiteral(si)))));
-              } else if (t == BindingsAttribute::CaptureType::Nonlocal) {
-                stmt->items.insert(stmt->items.begin() + insertSize++,
-                                   Param(cc, N<IdExpr>(StdlibTypes::Capsule)));
-              } else {
-                stmt->items.insert(stmt->items.begin() + insertSize++, Param(cc));
-              }
-            } else {
-              // Local function is captured. Just note its canonical name and add it to
-              // the context during realization.
-              b->localRenames[c] = v->getName();
-            }
-          }
-          continue;
-        }
-      }
-      if ((c == stmt->getName() && hasDecorators) /* decorated recursive fns */ ||
-          in(ctx->globalShadows, c)) {
-        // log("-> {} / {}", stmt->getName(), c);
-        stmt->items.insert(stmt->items.begin() + insertSize++, Param(cc));
-      }
-    }
+  resolveFunctionCaptures(stmt, rootName, hasDecorators);
+
+  // The decorated wrapper is a separate function and must resolve its own generics.
+  std::vector<Param> origParams;
+  Expr *origReturn = nullptr;
+  if (decoratedMethod) {
+    origParams = clone(stmt->items);
+    origReturn = clone(stmt->getReturn());
   }
 
+  bool canReuseNested =
+      ctx->inFunction() && !hasDecorators && !stmt->hasAttribute(Attr::Overload) &&
+      !stmt->hasAttribute(Attr::LLVM) && !startswith(stmt->getName(), "%_lambda") &&
+      stmt->getName().find('.') == std::string::npos &&
+      !stmt->getSrcInfo().file.empty();
   std::vector<Param> args;
   Stmt *suite = nullptr;
   Expr *ret = nullptr;
@@ -409,7 +360,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
       auto name = ctx->generateCanonicalName(varName);
 
       // Mark as method if the first argument is self
-      if (isClassMember && stmt->hasAttribute(Attr::HasSelf) && a.getName() == "self")
+      if (isClassMember && (stmt->hasAttribute(Attr::HasSelf) || deducedClass) &&
+          a.getName() == "self")
         stmt->setAttribute(Attr::Method);
 
       // Handle default values
@@ -436,39 +388,9 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
           // Special case: generic defaults are evaluated as-is!
           defaultValue = transform(defaultValue);
         } else {
-          auto defName = fmt::format(".default.{}.{}", canonicalName, a.getName());
-          auto nctx = std::make_shared<TypeContext>(ctx->cache);
-          *nctx = *ctx;
-          nctx->bases.pop_back();
-          if (isClassMember) // class variable; go to the global context!
-            nctx->bases.erase(nctx->bases.begin() + 1, nctx->bases.end());
-          auto tv = TypecheckVisitor(nctx);
-          if (cast<DictExpr>(defaultValue))
-            if (auto *annotation = cast<IdExpr>(a.getType()))
-              if (auto item = ctx->find(annotation->getValue()))
-                if (extractType(item->getType())->is(getMangledClass("", "FixedDict")))
-                  defaultValue->setExpectedType(getStdLibType("FixedDict"));
-          auto as = N<AssignStmt>(N<IdExpr>(defName), defaultValue,
-                                  a.isValue() ? nullptr : a.getType());
-          if (isClassMember) {
-            preamble->addStmt(
-                tv.transform(N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
-            registerGlobal(defName);
-            as->setUpdate();
-          } else if (isGlobal) {
-            registerGlobal(defName);
-          }
-          auto das = tv.transform(as);
-          prependStmts->push_back(das);
-          // Default unbounds must be allowed to pass through
-          // to support cases such as `a = []`
-          auto f = ctx->forceFind(defName);
-          for (auto &u : f->getType()->getUnbounds(false)) {
-            // log("pass-through: {} / {}", stmt->getName(), u->debugString(2));
-            u->getUnbound()->passThrough = true;
-            stmt->setAttribute(Attr::AllowPassThrough);
-          }
-          defaultValue = tv.transform(N<IdExpr>(defName));
+          canReuseNested = false;
+          defaultValue =
+              handleDefaultArgument(stmt, a, canonicalName, isClassMember, isGlobal);
         }
       }
       args.emplace_back(std::string(stars, '*') + name, a.getType(), defaultValue,
@@ -476,6 +398,17 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
 
       // Add generics to the context
       if (!a.isValue()) {
+        if (auto *promoted = deducedClass ? in(deducedClass->deducedInitGenerics, varName)
+                                          : nullptr) {
+          auto *generic = extractType(*promoted)->getLink();
+          auto val = generic->getStaticKind()
+                         ? ctx->addVar(varName, name, generic->shared_from_this())
+                         : ctx->addType(varName, name, instantiateTypeVar(generic));
+          val->generic = true;
+          auto g = generic->generalize(ctx->state.typecheckLevel);
+          explicits.emplace_back(name, g, generic->id, g->getStaticKind());
+          continue;
+        }
         // Generic and static types
         auto generic = instantiateUnbound();
         auto typId = generic->getLink()->id;
@@ -491,20 +424,22 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
           if (match(a.getType(),
                     M<InstantiateExpr>(M<IdExpr>(StdlibTypes::TypeTrait), M_))) {
             // Parse TraitVar
-            auto l = transformType(cast<InstantiateExpr>(a.getType())->front(), true)
-                         ->getType();
+            auto l = extractType(
+                transformType(cast<InstantiateExpr>(a.getType())->front(), true));
             if (l->getLink() && l->getLink()->trait)
               generic->getLink()->trait = l->getLink()->trait;
             else
               generic->getLink()->trait =
                   std::make_shared<types::TypeTrait>(l->shared_from_this());
           }
-          auto val = ctx->addType(varName, name, generic);
+          auto val = ctx->addType(varName, name, instantiateTypeVar(generic.get()));
           val->generic = true;
           if (defType)
             generic->defaultType = extractType(defType)->shared_from_this();
         }
-        auto g = generic->generalize(ctx->typecheckLevel);
+        if (auto *capture = deducedCaptureType(varName))
+          unify(generic.get(), extractType(capture));
+        auto g = generic->generalize(ctx->state.typecheckLevel);
         if (startswith(varName, "$"))
           varName = varName.substr(1);
         explicits.emplace_back(name, g, typId, g->getStaticKind());
@@ -527,7 +462,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     // Handle function arguments
     // Base type: `Function[[args,...], ret]`
     baseType = getFuncTypeBase(stmt->size() - explicits.size());
-    ctx->typecheckLevel++;
+    ctx->state.typecheckLevel++;
 
     // Parse arguments to the context. Needs to be done after adding generics
     // to support cases like `foo(a: T, T: type)`
@@ -541,17 +476,13 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     for (int ai = 0, aj = 0; ai < stmt->size(); ai++) {
       if (!(*stmt)[ai].isValue())
         continue;
-      auto [_, canName] = (*stmt)[ai].getNameWithStars();
-      // Mark __init__ generics as AllowPassThrough
-      if (parentClass && ai == 0 && stmt->hasAttribute(Attr::HasSelf) &&
-          getClass(parentClass->name)->ast->hasAttribute(Attr::ClassDeduce) &&
-          stmt->hasAttribute(Attr::ClassDeduce) && stmt->getName() == "__init__") {
-        for (auto &u : parentClass->getUnbounds(true)) {
-          stmt->setAttribute(Attr::AllowPassThrough);
-          u->getLink()->passThrough = true;
-        }
-      }
-      if (!(*stmt)[ai].getType()) {
+      auto [_, name] = (*stmt)[ai].getNameWithStars();
+      if (auto *promoted = deducedClass ? in(deducedClass->deducedInitGenerics, name)
+                                        : nullptr) {
+        unify(extractClassGeneric(argType, aj), extractType(*promoted));
+      } else if (auto *capture = deducedCaptureType(name)) {
+        unify(extractClassGeneric(argType, aj), getUnderlyingStaticType(capture));
+      } else if (!(*stmt)[ai].getType()) {
         generics.push_back(extractClassGeneric(argType, aj)->shared_from_this());
       } else if (startswith((*stmt)[ai].getName(), "*")) {
         // Special case: `*args: type` and `**kwargs: type`. Do not add this type to the
@@ -559,8 +490,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         // call typechecking
         generics.push_back(extractClassGeneric(argType, aj)->shared_from_this());
       } else {
-        unify(extractClassGeneric(argType, aj),
-              extractType(transformType((*stmt)[ai].getType(), true)));
+        unify(extractClassGeneric(argType, aj), extractType(args[ai].getType()));
       }
       aj++;
     }
@@ -576,7 +506,7 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     } else {
       generics.push_back(unify(retType, instantiateUnbound())->shared_from_this());
     }
-    ctx->typecheckLevel--;
+    ctx->state.typecheckLevel--;
 
     // Callable factory constraints can link a method generic to a class generic
     // (defaultdict.__new__). Generalizing the method must not mutate that outer slot.
@@ -598,25 +528,39 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
         suite = transformLLVMDefinition(stmt->getSuite()->firstInBlock());
       } else if (stmt->hasAttribute(Attr::C)) {
         // Do nothing
-      } else {
+      } else if (!canReuseNested) {
         suite = clone(stmt->getSuite());
       }
     }
   }
   stmt->setAttribute(Attr::Module, ctx->getModuleInfo().path);
 
+  std::string nestedReuseKey;
+  if (canReuseNested) {
+    nestedReuseKey =
+        uniqueFunctionSignature(stmt, rootName, args, explicits, baseType.get());
+    if ((canReuseNested = !nestedReuseKey.empty())) {
+      if (auto existingIt = ctx->cache->nestedFunctions.find(nestedReuseKey);
+          existingIt != ctx->cache->nestedFunctions.end()) {
+        const auto &existingCanonical = existingIt->second;
+        auto &existingFn = ctx->cache->functions.at(existingCanonical);
+        ctx->addFunc(stmt->name, existingFn.rootName, existingFn.type);
+        ctx->addFunc(existingCanonical, existingCanonical, existingFn.type);
+        resultStmt = existingFn.ast;
+        return;
+      }
+    }
+    if (!suite && !stmt->hasAttribute(Attr::Internal) && !stmt->hasAttribute(Attr::C))
+      suite = clone(stmt->getSuite());
+  }
+
   // Make function AST and cache it for later realization
   auto f = N<FunctionStmt>(canonicalName, ret, args, suite, std::vector<Expr *>{},
                            stmt->isAsync());
   f->cloneAttributesFrom(stmt);
   prepareCallLayout(f);
-  auto &fn = ctx->cache->functions[canonicalName] =
-      Cache::Function{ctx->getModulePath(),
-                      rootName,
-                      f,
-                      nullptr,
-                      origStmt,
-                      ctx->getModule().empty() && ctx->isGlobal()};
+  auto &fn = ctx->cache->functions[canonicalName] = Cache::Function{
+      rootName, f, nullptr, ctx->getModule().empty() && ctx->isGlobal()};
   f->setDone();
   auto aa = stmt->getAttribute<ir::StringValueAttribute>(Attr::ParentClass);
   auto parentClass = aa ? extractClassType(aa->value) : nullptr;
@@ -628,11 +572,11 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     funcTyp->funcParent = parentClass->shared_from_this();
   }
   funcTyp = std::static_pointer_cast<types::FuncType>(
-      funcTyp->generalize(ctx->typecheckLevel));
+      funcTyp->generalize(ctx->state.typecheckLevel));
   fn.type = funcTyp;
 
   auto &overloads = ctx->cache->overloads[rootName];
-  if (rootName == "Tuple.__new__") {
+  if (rootName == StdlibTypes::Tuple + ".__new__") {
     overloads.insert(std::ranges::upper_bound(
                          overloads, canonicalName,
                          [&](const auto &a, const auto &b) {
@@ -640,32 +584,19 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
                                   getFunction(b)->getType()->funcGenerics.size();
                          }),
                      canonicalName);
-  } else {
+  } else if (!decoratedMethod) {
     overloads.push_back(canonicalName);
   }
 
-  auto val = ctx->addFunc(stmt->name, rootName, funcTyp);
-  // val->time = getTime();
+  if (!decoratedMethod)
+    ctx->addFunc(stmt->name, rootName, funcTyp);
   ctx->addFunc(canonicalName, canonicalName, funcTyp);
-  if (stmt->hasAttribute(Attr::Overload) || isClassMember) {
+  if (!decoratedMethod && (stmt->hasAttribute(Attr::Overload) || isClassMember)) {
     ctx->remove(stmt->name); // first overload will handle it!
   }
 
-  // Special method handling
-  if (isClassMember) {
-    auto m = getClassMethod(parentClass, getUnmangledName(canonicalName));
-    bool found = false;
-    for (auto &i : getOverloads(m))
-      if (i == canonicalName) {
-        getFunction(i)->type = funcTyp;
-        found = true;
-        break;
-      }
-    seqassert(found, "cannot find matching class method for {}", canonicalName);
-  } else {
-    // Hack so that we can later use same helpers for class overloads
-    getClass(VAR_CLASS_TOPLEVEL)->methods[stmt->getName()] = rootName;
-  }
+  if (canReuseNested)
+    ctx->cache->nestedFunctions[nestedReuseKey] = canonicalName;
 
   // Ensure that functions with @C, @force_realize, and @export attributes can be
   // realized
@@ -675,6 +606,199 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
       E(Error::FN_REALIZE_BUILTIN, stmt);
   }
 
+  resultStmt = wrapDecoratedFunction(stmt, f, canonicalName, isClassMember,
+                                     std::move(origParams), origReturn);
+}
+
+bool TypecheckVisitor::parseFunctionDecorators(FunctionStmt *stmt) {
+  bool hasDecorators = false;
+  for (auto i = stmt->decorators.size(); i-- > 0;) {
+    if (!stmt->decorators[i])
+      continue;
+    auto [isAttr, attrName, attrRealizedName] = getDecorator(stmt->decorators[i]);
+    if (!attrName.empty()) {
+      if (attrName == getMangledFunc("std.internal.attributes", "test"))
+        stmt->setAttribute(Attr::Test);
+      else if (attrName == getMangledFunc("std.internal.attributes", "export"))
+        stmt->setAttribute(Attr::Export);
+      else if (attrName == getMangledFunc("", StdlibTypes::Overload))
+        stmt->setAttribute(Attr::Overload);
+
+      if (!stmt->hasAttribute(Attr::FunctionAttributes))
+        stmt->setAttribute(Attr::FunctionAttributes,
+                           std::make_unique<ir::KeyValueAttribute>());
+
+      std::string key = attrRealizedName;
+      stmt->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)
+          ->attributes[attrName] = key;
+
+      const auto &attrFn = getFunction(attrName);
+      if (attrFn && attrFn->ast) {
+        if (attrFn->ast->hasAttribute(Attr::Export))
+          stmt->setAttribute(Attr::Export);
+        if (attrFn->ast->hasAttribute(Attr::ForceRealize))
+          stmt->setAttribute(Attr::ForceRealize);
+        if (attrFn->ast->hasAttribute(Attr::FunctionAttributes)) {
+          for (const auto &[k, v] :
+               attrFn->ast
+                   ->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)
+                   ->attributes)
+            stmt->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)
+                ->attributes[k] = v;
+        }
+      }
+      if (isAttr)
+        stmt->decorators[i] = nullptr; // remove it from further consideration
+    }
+    if (!isAttr) {
+      hasDecorators = true;
+    }
+  }
+  return hasDecorators;
+}
+
+void TypecheckVisitor::resolveFunctionCaptures(FunctionStmt *stmt,
+                                               const std::string &rootName,
+                                               bool hasDecorators) {
+  auto b = stmt->getAttribute<BindingsAttribute>(Attr::Bindings);
+  if (!b)
+    return;
+  // A captured function stays a lexical alias.
+  // Forward the hidden arguments its calls will need, including those of any other
+  // functions it captures.
+  std::vector<std::string> pending;
+  for (const auto &[name, _] : sorted_view(b->captures))
+    pending.push_back(name);
+  while (!pending.empty()) {
+    auto name = std::move(pending.back());
+    pending.pop_back();
+    if (b->captures.at(name) == BindingsAttribute::Global)
+      continue;
+    auto item = ctx->find(name, getTime());
+    auto *fn = item && !item->isGlobal() ? item->getType()->getFunc() : nullptr;
+    if (!fn)
+      continue;
+    auto *bindings = fn->ast->getAttribute<BindingsAttribute>(Attr::Bindings);
+    for (const auto &param : *fn->ast) {
+      auto capture = getUnmangledName(param.getNameWithStars().second);
+      if (!startswith(capture, "$"))
+        continue;
+      capture.erase(0, 1);
+      if (auto *mode = in(b->captures, capture);
+          mode && *mode == BindingsAttribute::Global)
+        continue;
+      if (capture == stmt->getName() && ctx->inFunction() && !hasDecorators &&
+          item->getBaseName() == ctx->getBaseName() &&
+          std::ranges::none_of(*stmt, [&](const Param &p) {
+            return p.getNameWithStars().second == capture;
+          })) {
+        // The current function can supply its own name to a nested call
+        b->localRenames[capture] = rootName;
+        continue;
+      }
+      if (in(b->bindings, capture) && !in(b->captures, capture))
+        continue;
+      auto *mode = bindings ? in(bindings->captures, capture) : nullptr;
+      auto [pos, inserted] =
+          b->captures.try_emplace(capture, mode ? *mode : BindingsAttribute::Read);
+      if (inserted)
+        pending.push_back(capture);
+      else if (pos->second == BindingsAttribute::Read && mode &&
+               *mode == BindingsAttribute::Nonlocal)
+        pos->second = *mode;
+    }
+  }
+  size_t insertSize = stmt->size();
+  if (!stmt->empty() && startswith(stmt->back().name, "**"))
+    insertSize--;
+  for (const auto &[c, t] : sorted_view(b->captures)) {
+    if (in(b->localRenames, c))
+      continue;
+    std::string cc = "$" + c;
+    if (auto v = ctx->find(c, getTime())) {
+      if (t != BindingsAttribute::CaptureType::Global && !v->isGlobal()) {
+        bool parentClassGeneric =
+            ctx->state.bases.back().isType() && ctx->state.bases.back().name == v->getBaseName();
+        if (v->isGeneric() && parentClassGeneric) {
+          stmt->setAttribute(Attr::Method);
+        }
+        if (!v->isGeneric() || (v->getStaticKind() && !parentClassGeneric)) {
+          if (!v->isFunc()) {
+            if (v->isType()) {
+              stmt->items.insert(stmt->items.begin() + insertSize++,
+                                 Param(cc, N<IdExpr>(StdlibTypes::Type)));
+            } else if (auto si = v->getStaticKind()) {
+              stmt->items.insert(stmt->items.begin() + insertSize++,
+                                 Param(cc, N<IdExpr>(Type::stringFromLiteral(si))));
+            } else if (t == BindingsAttribute::CaptureType::Nonlocal) {
+              stmt->items.insert(stmt->items.begin() + insertSize++,
+                                 Param(cc, N<IdExpr>(StdlibTypes::Capsule)));
+            } else {
+              stmt->items.insert(stmt->items.begin() + insertSize++, Param(cc));
+            }
+          } else {
+            // Local function is captured. Just note its canonical name and add it to
+            // the context during realization.
+            b->localRenames[c] = v->getName();
+          }
+        }
+        continue;
+      }
+    }
+    if ((c == stmt->getName() && hasDecorators) /* decorated recursive fns */ ||
+        in(ctx->state.globalShadows, c)) {
+      // log("-> {} / {}", stmt->getName(), c);
+      stmt->items.insert(stmt->items.begin() + insertSize++, Param(cc));
+    }
+  }
+}
+
+Expr *TypecheckVisitor::handleDefaultArgument(FunctionStmt *stmt, const Param &a,
+                                              const std::string &canonicalName,
+                                              bool isClassMember, bool isGlobal) {
+  auto *defaultValue = a.getDefault();
+  auto defName = fmt::format(".default.{}.{}", canonicalName, a.getName());
+  if (cast<DictExpr>(defaultValue))
+    if (auto *annotation = cast<IdExpr>(a.getType()))
+      if (auto item = ctx->find(annotation->getValue()))
+        if (extractType(item->getType())->is(StdlibTypes::FixedDict))
+          defaultValue->setExpectedType(getStdLibType(StdlibTypes::FixedDict));
+  auto savedBases = std::move(ctx->state.bases);
+  ctx->state.bases.assign(savedBases.begin(), isClassMember ? savedBases.begin() + 1
+                                                            : savedBases.end() - 1);
+  ctx->addBlock();
+  auto restore = llvm::make_scope_exit([&] {
+    ctx->popBlock();
+    ctx->state.bases = std::move(savedBases);
+  });
+  auto tv = TypecheckVisitor(ctx);
+  auto as =
+      N<AssignStmt>(N<IdExpr>(defName), defaultValue, a.isValue() ? nullptr : a.getType());
+  if (isClassMember) {
+    preamble->addStmt(tv.transform(N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
+    registerGlobal(defName);
+    as->setUpdate();
+  } else if (isGlobal) {
+    registerGlobal(defName);
+  }
+  auto das = tv.transform(as);
+  prependStmts->push_back(das);
+  // Default unbounds must be allowed to pass through
+  // to support cases such as `a = []`
+  auto f = ctx->forceFind(defName);
+  for (auto &u : f->getType()->getUnbounds(false)) {
+    // log("pass-through: {} / {}", stmt->getName(), u->debugString(2));
+    u->getUnbound()->passThrough = true;
+    stmt->setAttribute(Attr::AllowPassThrough);
+  }
+  return tv.transform(N<IdExpr>(defName));
+}
+
+Stmt *TypecheckVisitor::wrapDecoratedFunction(FunctionStmt *stmt, FunctionStmt *f,
+                                              const std::string &canonicalName,
+                                              bool isClassMember,
+                                              std::vector<Param> origParams,
+                                              Expr *origReturn) {
   // Expression to be used if function binding is modified by captures or decorators
   Expr *finalExpr = nullptr;
   // Parse remaining decorators
@@ -690,43 +814,57 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
       }
     }
   }
-  if (finalExpr) {
-    auto a = N<AssignStmt>(N<IdExpr>(stmt->getName()), finalExpr);
-    if (isClassMember) { // class method decorator
-      auto nctx = std::make_shared<TypeContext>(ctx->cache);
-      *nctx = *ctx;
-      nctx->bases.pop_back();
-      nctx->bases.erase(nctx->bases.begin() + 1, nctx->bases.end()); // global context
-      auto tv = TypecheckVisitor(nctx);
+  if (!finalExpr)
+    return f;
 
-      auto defName = ctx->generateCanonicalName(stmt->getName());
-      preamble->addStmt(
-          tv.transform(N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
-      registerGlobal(defName);
-      a->setUpdate();
-
-      cast<IdExpr>(a->getLhs())->value = defName;
-      std::vector<CallArg> args;
-      for (auto arg : *stmt) {
-        if (startswith(arg.name, "**"))
-          args.push_back(N<KeywordStarExpr>(N<IdExpr>(arg.name)));
-        else if (startswith(arg.name, "*"))
-          args.push_back(N<StarExpr>(N<IdExpr>(arg.name)));
-        else
-          args.push_back(N<IdExpr>(arg.name));
-      }
-      Stmt *newFunc = N<FunctionStmt>(
-          stmt->getName(), clone(stmt->getReturn()), clone(stmt->items),
-          N<SuiteStmt>(N<ReturnStmt>(N<CallExpr>(N<IdExpr>(defName), args))),
-          std::vector<Expr *>{}, stmt->isAsync());
-      newFunc = transform(newFunc);
-      resultStmt = N<SuiteStmt>(f, N<SuiteStmt>(transform(a), newFunc));
-    } else {
-      resultStmt = N<SuiteStmt>(f, transform(a));
+  auto a = N<AssignStmt>(N<IdExpr>(stmt->getName()), finalExpr);
+  if (isClassMember) { // class method decorator
+    auto defName = ctx->generateCanonicalName(stmt->getName());
+    {
+      auto savedBases = std::move(ctx->state.bases);
+      ctx->state.bases.assign(savedBases.begin(), savedBases.begin() + 1); // global context
+      ctx->addBlock();
+      auto restore = llvm::make_scope_exit([&] {
+        ctx->popBlock();
+        ctx->state.bases = std::move(savedBases);
+      });
+      preamble->addStmt(TypecheckVisitor(ctx).transform(
+          N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
     }
-  } else {
-    resultStmt = f;
+    registerGlobal(defName);
+    a->setUpdate();
+
+    cast<IdExpr>(a->getLhs())->value = defName;
+    const bool hasSelf = !stmt->hasAttribute(Attr::StaticMethod) && !origParams.empty() &&
+                         origParams.front().getName() == "self" &&
+                         isId(origParams.front().getType(), "Self");
+    std::vector<CallArg> args;
+    for (const auto &arg : origParams) {
+      auto [stars, name] = arg.getNameWithStars();
+      // The decorated method must infer Self
+      if (hasSelf && arg.isGeneric() && name == "Self")
+        continue;
+      auto *value = N<IdExpr>(name);
+      if (stars == 2)
+        args.push_back(N<KeywordStarExpr>(value));
+      else if (stars == 1)
+        args.push_back(N<StarExpr>(value));
+      else if (arg.kind == Param::KeywordOnly)
+        args.emplace_back(name, value);
+      else
+        args.push_back(value);
+    }
+    Stmt *newFunc = N<FunctionStmt>(
+        stmt->getName(), origReturn, std::move(origParams),
+        N<SuiteStmt>(N<ReturnStmt>(N<CallExpr>(N<IdExpr>(defName), args))),
+        std::vector<Expr *>{}, stmt->isAsync());
+    for (auto attr : {Attr::HasSelf, Attr::Method, Attr::StaticMethod, Attr::Property})
+      if (stmt->hasAttribute(attr))
+        newFunc->setAttribute(attr);
+    newFunc = transform(newFunc);
+    return N<SuiteStmt>(f, N<SuiteStmt>(transform(a), newFunc));
   }
+  return N<SuiteStmt>(f, transform(a));
 }
 
 /// Transform Python code blocks.
@@ -752,10 +890,10 @@ Stmt *TypecheckVisitor::transformPythonDefinition(const std::string &name,
     pyargs.emplace_back(a.getName());
   code = fmt::format("def {}({}):\n{}\n", name, join(pyargs, ", "), code);
   return transform(N<SuiteStmt>(
-      N<ExprStmt>(
-          N<CallExpr>(N<DotExpr>(N<IdExpr>("pyobj"), "_exec"), N<StringExpr>(code))),
+      N<ExprStmt>(N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_exec"),
+                              N<StringExpr>(code))),
       N<ImportStmt>(N<IdExpr>("python"), N<DotExpr>(N<IdExpr>("__main__"), name),
-                    clone(args), ret ? clone(ret) : N<IdExpr>("pyobj"))));
+                    clone(args), ret ? clone(ret) : N<IdExpr>(StdlibTypes::PyObject))));
 }
 
 /// Transform LLVM functions.
@@ -857,12 +995,13 @@ std::tuple<bool, std::string, std::string> TypecheckVisitor::getDecorator(Expr *
             f = getFunction(o->front());
         }
       }
-      // Special case: Id to Call
-      if (f->ast->hasAttribute(Attr::Attribute) && cast<IdExpr>(dt))
-        dt = transform(N<CallExpr>(dt));
-      if (f)
+      if (f) {
+        // Special case: Id to Call
+        if (f->ast->hasAttribute(Attr::Attribute) && cast<IdExpr>(dt))
+          dt = transform(N<CallExpr>(dt));
         return {f->ast->hasAttribute(Attr::Attribute), fn,
                 dt->isDone() ? id->getValue() : ""};
+      }
     }
   }
   return {false, "", ""};
@@ -874,6 +1013,103 @@ std::shared_ptr<ClassType> TypecheckVisitor::getFuncTypeBase(size_t nargs) {
   unify(extractClassGeneric(baseType->getClass()),
         instantiateType(generateTuple(nargs, false)));
   return std::static_pointer_cast<types::ClassType>(baseType);
+}
+
+std::string TypecheckVisitor::uniqueFunctionSignature(
+    const FunctionStmt *stmt, const std::string &rootName,
+    const std::vector<Param> &args,
+    const std::vector<types::ClassType::Generic> &explicits,
+    types::ClassType *baseType) const {
+  // TODO: refactor/rewrite/rethink
+
+  bool valid = true;
+  std::unordered_map<int, int> linkIds;
+  std::function<void(Type *, std::string &)> normType = [&](Type *t, std::string &out) {
+    if (!t) {
+      out += "!";
+      return;
+    }
+    t = t->follow();
+    if (auto *l = t->getLink()) {
+      if (l->kind == LinkType::Unbound) {
+        valid = false;
+        return;
+      }
+      auto [it, inserted] = linkIds.emplace(l->id, static_cast<int>(linkIds.size()));
+      out += fmt::format("#{},{}", it->second, static_cast<int>(l->staticKind));
+      if (l->trait) {
+        out += ":";
+        normType(l->trait.get(), out);
+      }
+      if (l->defaultType) {
+        out += "=";
+        normType(l->defaultType.get(), out);
+      }
+    } else if (auto *s = t->getStatic()) {
+      out += s->realizedName();
+    } else if (auto *c = t->getClass()) {
+      out += c->name;
+      out += "[";
+      for (auto &g : c->generics) {
+        normType(g.type.get(), out);
+        out += ",";
+      }
+      if (auto *f = c->getFunc()) {
+        out += ";";
+        if (f->ast)
+          out += f->ast->getName();
+        out += ";";
+        for (auto &g : f->funcGenerics) {
+          normType(g.type.get(), out);
+          out += ",";
+        }
+        if (f->funcParent) {
+          out += "@";
+          normType(f->funcParent.get(), out);
+        }
+      }
+      out += "]";
+    }
+  };
+
+  const auto &si = stmt->getSrcInfo();
+  std::string key = fmt::format("{}|{}|{}:{}:{}:{}", ctx->getModule(),
+                                ctx->getBaseName(), si.file, si.line, si.col, si.len);
+  if (auto *fa = stmt->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)) {
+    key += "|FA:";
+    for (const auto &[k, v] : sorted_view(fa->attributes))
+      key += fmt::format("{}={};", k, v);
+  }
+  if (auto *b = stmt->getAttribute<BindingsAttribute>(Attr::Bindings);
+      b && !b->localRenames.empty()) {
+    key += "|LR:";
+    for (const auto &[k, v] : sorted_view(b->localRenames))
+      key += fmt::format("{}={};", k, v == rootName ? "<self>" : v);
+  }
+  key += "|P:";
+  for (size_t i = 0; i < args.size(); i++) {
+    key +=
+        fmt::format("{}:{}:{}:", (*stmt)[i].getName(), static_cast<int>(args[i].status),
+                    static_cast<int>(args[i].kind));
+    if (auto *dv = args[i].getDefault()) {
+      key += dv->toString();
+      if (dv->getType()) {
+        key += ":";
+        normType(dv->getType(), key);
+      }
+    }
+    key += ";";
+  }
+  key += "|G:";
+  for (const auto &g : explicits) {
+    key += fmt::format("{}:", static_cast<int>(g.staticKind));
+    normType(g.type.get(), key);
+    key += ";";
+  }
+  key += "|T:";
+  auto genBase = baseType->generalize(ctx->state.typecheckLevel);
+  normType(genBase.get(), key);
+  return valid ? key : "";
 }
 
 } // namespace codon::ast

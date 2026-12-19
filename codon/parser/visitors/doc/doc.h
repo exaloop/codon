@@ -12,7 +12,6 @@
 
 #include "codon/parser/ast.h"
 #include "codon/parser/cache.h"
-#include "codon/parser/ctx.h"
 #include "codon/parser/visitors/visitor.h"
 
 namespace codon::ast {
@@ -33,15 +32,43 @@ struct DocShared {
   DocShared() {}
 };
 
-struct DocContext : public Context<int> {
+struct DocContext {
+  using BindingStack = llvm::SmallVector<std::shared_ptr<int>, 2>;
+  using Map = std::unordered_map<std::string, BindingStack>;
+
+  Map map;
+  std::string filename;
   DocShared *shared;
   DocContext *parent = nullptr;
   std::string module;
   std::string owner;
   int moduleID = 0;
   std::vector<std::string> extraChildren;
-  explicit DocContext(DocShared *shared) : Context<int>(""), shared(shared) {}
-  std::shared_ptr<int> find(const std::string &s) const override;
+  explicit DocContext(DocShared *shared) : shared(shared) {}
+
+  void add(const std::string &name, const std::shared_ptr<int> &var) {
+    seqassertn(!name.empty(), "adding an empty identifier");
+    auto &bindings = map[name];
+    bindings.insert(bindings.begin(), var);
+  }
+  void remove(const std::string &name) {
+    auto i = map.find(name);
+    if (i == map.end())
+      return;
+    seqassertn(!i->second.empty(), "identifier {} not found in the map", name);
+    i->second.erase(i->second.begin());
+    if (i->second.empty())
+      map.erase(i);
+  }
+  std::shared_ptr<int> findLocal(const std::string &s) const {
+    auto it = map.find(s);
+    return it != map.end() ? it->second.front() : nullptr;
+  }
+  std::shared_ptr<int> find(const std::string &s) const;
+  std::string getFilename() const { return filename; }
+  void setFilename(std::string file) { filename = std::move(file); }
+  Map::iterator begin() { return map.begin(); }
+  Map::iterator end() { return map.end(); }
 };
 
 struct DocVisitor : public CallbackASTVisitor<llvm::json::Value, std::string> {

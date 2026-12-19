@@ -2,6 +2,7 @@
 
 #include "translate.h"
 
+#include <algorithm>
 #include <iterator>
 #include <memory>
 #include <sstream>
@@ -16,6 +17,7 @@
 #include "codon/parser/common.h"
 #include "codon/parser/visitors/translate/translate_ctx.h"
 #include "codon/parser/visitors/typecheck/typecheck.h"
+#include "codon/util/compile_profile.h"
 
 using codon::ir::cast;
 using codon::ir::transform::parallel::OMPSched;
@@ -27,7 +29,8 @@ TranslateVisitor::TranslateVisitor(std::shared_ptr<TranslateContext> ctx)
 
 ir::Func *TranslateVisitor::apply(Cache *cache, Stmt *stmts) {
   ir::BodiedFunc *main = nullptr;
-  auto none = cache->classes["NoneType"].realizations["NoneType"]->ir;
+  auto none =
+      cache->classes[StdlibTypes::NoneType].realizations[StdlibTypes::NoneType]->ir;
 
   if (cache->compiler->getOptions()->jit) {
     auto fnName = fmt::format("_jit_{}", cache->jitCell);
@@ -75,16 +78,16 @@ ir::Func *TranslateVisitor::apply(Cache *cache, Stmt *stmts) {
   }
   if (std::distance(block->begin(), block->end()) > before)
     ctx->mainUserStart = *std::next(block->begin(), before);
-  for (auto &f : cache->functions | std::views::values)
-    v.transform(f.ast);
+  v.transformPendingRealizations();
   return main;
 }
 
 void TranslateVisitor::translateStmts(Stmt *stmts) const {
   initializeGlobals();
-  TranslateVisitor(ctx->cache->codegenCtx).transform(stmts);
-  for (auto &f : ctx->cache->functions | std::views::values)
-    TranslateVisitor(ctx->cache->codegenCtx).transform(f.ast);
+  TranslateVisitor v(ctx->cache->codegenCtx);
+  if (stmts)
+    v.transform(stmts);
+  v.transformPendingRealizations();
 }
 
 void TranslateVisitor::initializeGlobals() const {
@@ -111,8 +114,14 @@ void TranslateVisitor::initializeGlobals() const {
 /************************************************************************************/
 
 ir::Value *TranslateVisitor::transform(Expr *expr) {
-  TranslateVisitor v(ctx);
-  v.setSrcInfo(expr->getSrcInfo());
+  auto oldSrc = getSrcInfo();
+  auto *oldResult = result;
+  setSrcInfo(expr->getSrcInfo());
+  result = nullptr;
+  auto restore = llvm::make_scope_exit([&] {
+    result = oldResult;
+    setSrcInfo(oldSrc);
+  });
 
   types::ClassType *p = nullptr;
   if (expr->hasAttribute(Attr::ExprList) || expr->hasAttribute(Attr::ExprSet) ||
@@ -123,8 +132,8 @@ ir::Value *TranslateVisitor::transform(Expr *expr) {
     p = expr->getType()->getPartial();
   }
 
-  expr->accept(v);
-  ir::Value *ir = v.result;
+  expr->accept(*this);
+  ir::Value *ir = result;
 
   if (expr->hasAttribute(Attr::ExprList) || expr->hasAttribute(Attr::ExprSet)) {
     std::vector<ir::LiteralElement> le;
@@ -197,8 +206,8 @@ void TranslateVisitor::defaultVisit(Expr *n) {
 void TranslateVisitor::visit(NoneExpr *expr) {
   auto f = expr->getType()->is(StdlibTypes::Optional)
                ? expr->getType()->realizedName() + ":" +
-                     getMangledMethod("", "Optional", "__new__")
-               : getMangledMethod("", "NoneType", "__new__");
+                     getMangledMethod("", StdlibTypes::Optional, "__new__")
+               : getMangledMethod("", StdlibTypes::NoneType, "__new__");
   auto val = ctx->find(f);
   seqassert(val, "cannot find '{}'", f);
   result = make<ir::CallInstr>(expr, make<ir::VarValue>(expr, val->getFunc()),
@@ -218,7 +227,7 @@ void TranslateVisitor::visit(FloatExpr *expr) {
 }
 
 void TranslateVisitor::visit(StringExpr *expr) {
-  if (expr->getType()->is("bytes"))
+  if (expr->getType()->is(StdlibTypes::Bytes))
     result = make<ir::BytesConst>(expr, expr->getValue(), getType(expr->getType()));
   else
     result = make<ir::StringConst>(expr, expr->getValue(), getType(expr->getType()));
@@ -236,7 +245,7 @@ void TranslateVisitor::visit(IdExpr *expr) {
     result = make<ir::VarValue>(expr, f);
   } else {
     // Just use NoneType which is {} (same as type)
-    auto ntval = ctx->find(getMangledMethod("", "NoneType", "__new__"));
+    auto ntval = ctx->find(getMangledMethod("", StdlibTypes::NoneType, "__new__"));
     seqassert(ntval, "cannot find '{}'", "NoneType.__new__");
     result = make<ir::CallInstr>(expr, make<ir::VarValue>(expr, ntval->getFunc()),
                                  std::vector<ir::Value *>{});
@@ -256,17 +265,13 @@ public:
   std::unordered_set<std::string> ids;
 
   bool transform(Expr *expr) override {
-    IdVisitor v;
     if (expr)
-      expr->accept(v);
-    ids.insert(v.ids.begin(), v.ids.end());
+      expr->accept(*this);
     return true;
   }
   bool transform(Stmt *stmt) override {
-    IdVisitor v;
     if (stmt)
-      stmt->accept(v);
-    ids.insert(v.ids.begin(), v.ids.end());
+      stmt->accept(*this);
     return true;
   }
   void visit(IdExpr *expr) override { ids.insert(expr->getValue()); }
@@ -283,7 +288,11 @@ void TranslateVisitor::visit(GeneratorExpr *expr) {
 
   IdVisitor v;
   expr->accept(v);
-  for (auto &i : v.ids) {
+  // Use the same capture order for the private signature and its call, regardless
+  // of the unordered set implementation.
+  std::vector<std::string> captured(v.ids.begin(), v.ids.end());
+  std::sort(captured.begin(), captured.end());
+  for (const auto &i : captured) {
     auto val = ctx->find(i);
     if (val && !val->getFunc() && !val->getType() && !val->getVar()->isGlobal()) {
       types.push_back(val->getVar()->getType());
@@ -291,8 +300,8 @@ void TranslateVisitor::visit(GeneratorExpr *expr) {
       items.emplace_back(make<ir::VarValue>(expr, val->getVar()));
     }
   }
-  auto irType = ctx->cache->module->unsafeGetFuncType(
-      name, ctx->forceFind(expr->getType()->realizedName())->getType(), types, false);
+  auto irType = ctx->cache->module->unsafeGetFuncType(name, getType(expr->getType()),
+                                                      types, false);
   fn->realize(irType, names);
 
   ctx->addBlock();
@@ -314,7 +323,7 @@ void TranslateVisitor::visit(GeneratorExpr *expr) {
 
 void TranslateVisitor::visit(CallExpr *expr) {
   auto ei = cast<IdExpr>(expr->getExpr());
-  if (ei && ei->getValue() == getMangledFunc("", "__ptr__")) {
+  if (ei && ei->getValue() == getMangledFunc("", StdlibTypes::PtrOf)) {
     auto head = expr->begin()->getExpr();
     ir::FlowInstr *pre = cast<ir::FlowInstr>(transform(head));
     while (auto sexp = cast<StmtExpr>(head))
@@ -340,7 +349,8 @@ void TranslateVisitor::visit(CallExpr *expr) {
       result = pv;
     }
     return;
-  } else if (ei && ei->getValue() == getMangledMethod("", "__array__", "__new__")) {
+  } else if (ei && ei->getValue() ==
+                       getMangledMethod("", StdlibTypes::InternalArray, "__new__")) {
     auto fnt = expr->getExpr()->getType()->getFunc();
     auto sz = fnt->funcGenerics[0].type->getIntStatic()->value;
     auto typ = fnt->funcParent->getClass()->generics[0].getType();
@@ -350,8 +360,8 @@ void TranslateVisitor::visit(CallExpr *expr) {
     result = make<ir::StackAllocInstr>(expr, ptrType, sz);
     return;
   } else if (ei &&
-             startswith(ei->getValue(),
-                        getMangledMethod("", "Generator", "_yield_in_no_suspend"))) {
+             startswith(ei->getValue(), getMangledMethod("", StdlibTypes::Generator,
+                                                         "_yield_in_no_suspend"))) {
     result = make<ir::YieldInInstr>(expr, getType(expr->getType()), false);
     return;
   }
@@ -366,7 +376,7 @@ void TranslateVisitor::visit(CallExpr *expr) {
     seqassert(!cast<EllipsisExpr>(a.value), "ellipsis not elided");
     if (i + 1 == expr->size() && isVariadic) {
       auto call = cast<CallExpr>(a.value);
-      seqassert(call, "expected *args tuple: '{}'", call->toString(0));
+      seqassert(call, "expected *args tuple: '{}'", a.value->toString(0));
       for (auto &arg : *call)
         items.emplace_back(transform(arg.value));
     } else {
@@ -375,20 +385,7 @@ void TranslateVisitor::visit(CallExpr *expr) {
     i++;
   }
 
-  size_t thunkId = 0;
-  auto *id = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
-  if (id && id->value != -1) {
-    thunkId = id->value;
-  } else if (auto ft = expr->getExpr()->getType()->getFunc(); ft && id) {
-    TypecheckVisitor tv(ctx->cache->typeCtx);
-    if (tv.isPolymorphic(ft)) {
-      auto sig = tv.vTableSignature(ft);
-      auto key = in(ctx->cache->thunkIds, sig);
-      seqassert(key, "not a valid thunk: {}", sig);
-      thunkId = *key;
-    }
-  }
-  if (thunkId) {
+  if (auto thunkId = TypecheckVisitor(ctx->cache->typeCtx).getVirtualCallId(expr)) {
     result = ir::util::virtualCall(callee, std::move(items), thunkId, ctx->getBase());
     result->setSrcInfo(expr->getSrcInfo());
   } else {
@@ -397,13 +394,13 @@ void TranslateVisitor::visit(CallExpr *expr) {
 }
 
 void TranslateVisitor::visit(DotExpr *expr) {
-  if (expr->getMember() == "__atomic__" || expr->getMember() == "__elemsize__" ||
-      expr->getMember() == "__contents_atomic__") {
-    auto ei = cast<IdExpr>(expr->getExpr());
-    seqassert(ei, "expected IdExpr, got {}", *(expr->getExpr()));
-    auto t = TypecheckVisitor(ctx->cache->typeCtx).extractType(ei->getType());
-    auto type = ctx->find(t->realizedName())->getType();
-    seqassert(type, "{} is not a type", ei->getValue());
+  if (expr->getExpr()->getType()->is(StdlibTypes::Type) &&
+      (expr->getMember() == "__atomic__" || expr->getMember() == "__elemsize__" ||
+       expr->getMember() == "__contents_atomic__")) {
+    auto t =
+        TypecheckVisitor(ctx->cache->typeCtx).extractType(expr->getExpr()->getType());
+    auto type = getType(t);
+    seqassert(type, "{} is not a type", *(expr->getExpr()));
     auto kind = expr->getMember() == "__atomic__"
                     ? ir::InternalFunc::Intrinsic::IS_ATOMIC
                     : (expr->getMember() == "__contents_atomic__"
@@ -442,7 +439,13 @@ void TranslateVisitor::visit(PipeExpr *expr) {
   // Pipeline without generators (just function call sugar)
   auto simplePipeline = !firstIsGen;
   for (auto i = 1; i < expr->size(); i++) {
-    auto call = cast<CallExpr>((*expr)[i].expr);
+    Expr *stageExpr = (*expr)[i].expr;
+    while (auto *se = cast<StmtExpr>(stageExpr)) {
+      for (auto *s : *se)
+        transform(s);
+      stageExpr = se->getExpr();
+    }
+    auto call = cast<CallExpr>(stageExpr);
     seqassert(call, "{} is not a call", *((*expr)[i].expr));
 
     auto fn = transform(call->getExpr());
@@ -472,6 +475,9 @@ void TranslateVisitor::visit(PipeExpr *expr) {
         stages[i].setParallel();
     // This is a statement in IR.
     ctx->getSeries()->push_back(make<ir::PipelineFlow>(expr, stages));
+    if (auto val = ctx->find(getMangledMethod("", StdlibTypes::NoneType, "__new__")))
+      result = make<ir::CallInstr>(expr, make<ir::VarValue>(expr, val->getFunc()),
+                                   std::vector<ir::Value *>{});
   }
 }
 
@@ -493,12 +499,19 @@ void TranslateVisitor::visit(StmtExpr *expr) {
 /************************************************************************************/
 
 ir::Value *TranslateVisitor::transform(Stmt *stmt) {
-  TranslateVisitor v(ctx);
-  v.setSrcInfo(stmt->getSrcInfo());
-  stmt->accept(v);
-  if (v.result)
-    ctx->getSeries()->push_back(v.result);
-  return v.result;
+  auto oldSrc = getSrcInfo();
+  auto *oldResult = result;
+  setSrcInfo(stmt->getSrcInfo());
+  result = nullptr;
+  auto restore = llvm::make_scope_exit([&] {
+    result = oldResult;
+    setSrcInfo(oldSrc);
+  });
+  stmt->accept(*this);
+  ir::Value *ir = result;
+  if (ir)
+    ctx->getSeries()->push_back(ir);
+  return ir;
 }
 
 void TranslateVisitor::defaultVisit(Stmt *n) {
@@ -520,7 +533,7 @@ void TranslateVisitor::visit(ExprStmt *stmt) {
   IdExpr *ei = nullptr;
   auto ce = cast<CallExpr>(stmt->getExpr());
   if (ce && ((ei = cast<IdExpr>(ce->getExpr()))) &&
-      ei->getValue() == getMangledMethod("", "Generator", "_yield_final")) {
+      ei->getValue() == getMangledMethod("", StdlibTypes::Generator, "_yield_final")) {
     result = make<ir::YieldInstr>(stmt, transform((*ce)[0].value), true);
     ctx->getBase()->setGenerator();
   } else {
@@ -569,6 +582,8 @@ void TranslateVisitor::visit(AssignStmt *stmt) {
     return; // type aliases/fn aliases etc
   }
 
+  const bool isTLS = stmt->isThreadLocal();
+  const bool isExtern = stmt->getLhs()->hasAttribute(Attr::ExprExternVar);
   if (isGlobal) {
     seqassert(ctx->find(var) && ctx->find(var)->getVar(), "cannot find global '{}'",
               var);
@@ -578,17 +593,18 @@ void TranslateVisitor::visit(AssignStmt *stmt) {
   } else {
     v = make<ir::Var>(
         stmt, getType((stmt->getRhs() ? stmt->getRhs() : stmt->getLhs())->getType()),
-        false, false, false, var);
-    ctx->getBase()->push_back(v);
+        isTLS || isExtern, isExtern, isTLS, isExtern ? ctx->cache->rev(var) : var);
+    if (!isTLS && !isExtern)
+      ctx->getBase()->push_back(v);
     ctx->add(TranslateItem::Var, var, v);
   }
   // Check if it is thread-local
-  if (stmt->isThreadLocal()) {
+  if (isTLS) {
     v->setThreadLocal();
     v->setGlobal();
   }
   // Check if it is a C variable
-  if (stmt->getLhs()->hasAttribute(Attr::ExprExternVar)) {
+  if (isExtern) {
     v->setExternal();
     v->setName(ctx->cache->rev(var));
     v->setGlobal();
@@ -650,10 +666,10 @@ void TranslateVisitor::visit(ForStmt *stmt) {
   if (!ctx->find(varName) || !stmt->getVar()->hasAttribute(Attr::ExprDominated)) {
     var = make<ir::Var>(stmt, getType(stmt->getVar()->getType()), false, false, false,
                         varName);
+    ctx->getBase()->push_back(var);
   } else {
     var = ctx->find(varName)->getVar();
   }
-  ctx->getBase()->push_back(var);
   auto bodySeries = make<ir::SeriesFlow>(stmt, "body");
 
   auto loop = make<ir::ForFlow>(stmt, transform(stmt->getIter()), bodySeries, var);
@@ -717,11 +733,11 @@ void TranslateVisitor::visit(TryStmt *stmt) {
     if (!c->getVar().empty()) {
       if (!ctx->find(c->getVar()) || !c->hasAttribute(Attr::ExprDominated)) {
         catchVar = make<ir::Var>(stmt, excType, false, false, false, c->getVar());
+        ctx->getBase()->push_back(catchVar);
       } else {
         catchVar = ctx->find(c->getVar())->getVar();
       }
       ctx->add(TranslateItem::Var, c->getVar(), catchVar);
-      ctx->getBase()->push_back(catchVar);
     }
     ctx->addSeries(catchBody);
     transform(c->getSuite());
@@ -737,8 +753,7 @@ void TranslateVisitor::visit(ThrowStmt *stmt) {
 }
 
 void TranslateVisitor::visit(FunctionStmt *stmt) {
-  // Process all realizations.
-  transformFunctionRealizations(stmt->getName(), stmt->hasAttribute(Attr::LLVM));
+  // Pending realizations are translated in transformPendingRealizations().
 }
 
 void TranslateVisitor::visit(ClassStmt *stmt) {
@@ -752,42 +767,69 @@ codon::ir::Type *TranslateVisitor::getType(types::Type *t) const {
   seqassert(t && t->getClass(), "not a class: {}", t ? t->debugString(2) : "-");
   std::string name = t->getClass()->ClassType::realizedName();
   auto i = ctx->find(name);
+  if (!i && t->getClass()->name == StdlibTypes::Function) {
+    auto *irType = TypecheckVisitor(ctx->cache->typeCtx).makeIRType(t->getClass());
+    ctx->add(TranslateItem::Type, name, irType);
+    return irType;
+  }
   seqassert(i, "type {} not realized: {}", t->debugString(2), name);
   seqassert(i->getType(), "type {} not IR-realized: {}", t->debugString(2), name);
   return i->getType();
 }
 
-void TranslateVisitor::transformFunctionRealizations(const std::string &name,
-                                                     bool isLLVM) {
-  for (auto &real : ctx->cache->functions[name].realizations) {
-    if (!in(ctx->cache->pendingRealizations, make_pair(name, real.first)))
+void TranslateVisitor::transformPendingRealizations() {
+  auto &pending = ctx->cache->pendingRealizations;
+  while (!pending.empty()) {
+    auto it = pending.begin();
+    auto [name, realName] = *it;
+    pending.erase(it);
+    auto fnIt = ctx->cache->functions.find(name);
+    if (fnIt == ctx->cache->functions.end())
       continue;
-    ctx->cache->pendingRealizations.erase(make_pair(name, real.first));
+    auto realIt = fnIt->second.realizations.find(realName);
+    if (realIt == fnIt->second.realizations.end())
+      continue;
 
-    LOG_TYPECHECK("[translate] generating fn {}", real.first);
-    real.second->ir->setSrcInfo(getSrcInfo());
-    const auto &ast = real.second->ast;
-    seqassert(ast, "AST not set for {}", real.first);
-    if (!isLLVM)
-      transformFunction(real.second->type.get(), ast, real.second->ir);
+    auto &real = realIt->second;
+    auto *fnAst = fnIt->second.ast;
+    auto oldSrc = getSrcInfo();
+    setSrcInfo(fnAst->getSrcInfo());
+    auto restore = llvm::make_scope_exit([&] { setSrcInfo(oldSrc); });
+
+    LOG_TYPECHECK("[translate] generating fn {}", realName);
+    real->ir->setSrcInfo(getSrcInfo());
+    const auto &ast = real->ast;
+    seqassert(ast, "AST not set for {}", realName);
+    bool prof = codon::CompileProfiler::get().enabled();
+    auto trStart = prof ? codon::CompileProfiler::Clock::now()
+                        : codon::CompileProfiler::Clock::time_point{};
+    if (!fnAst->hasAttribute(Attr::LLVM))
+      transformFunction(real->type.get(), ast, real->ir);
     else
-      transformLLVMFunction(real.second->type.get(), ast, real.second->ir);
+      transformLLVMFunction(real->type.get(), ast, real->ir);
+    if (prof) {
+      double ms = std::chrono::duration<double, std::milli>(
+                      codon::CompileProfiler::Clock::now() - trStart)
+                      .count();
+      codon::CompileProfiler::get().recordTranslateFunc(realName, name, ms);
+    }
   }
 }
 
-void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionStmt *ast,
-                                         ir::Func *func) {
+std::pair<std::vector<std::string>, std::vector<int>>
+TranslateVisitor::prepareFunctionIR(const types::FuncType *type, FunctionStmt *ast,
+                                    ir::Func *func, bool skipFuncArgs) const {
   std::vector<std::string> names;
   std::vector<int> indices;
   for (int i = 0, j = 0; i < ast->size(); i++)
     if ((*ast)[i].isValue()) {
-      if (!(*type)[j]->getFunc()) {
+      if (!skipFuncArgs || !(*type)[j]->getFunc()) {
         names.push_back(ctx->cache->rev((*ast)[i].name));
         indices.push_back(i);
       }
       j++;
     }
-  if (ast->hasAttribute(Attr::CVarArg)) {
+  if (skipFuncArgs && ast->hasAttribute(Attr::CVarArg)) {
     names.pop_back();
     indices.pop_back();
   }
@@ -800,6 +842,12 @@ void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionSt
   func->setAttribute(std::make_unique<ir::KeyValueAttribute>(attr));
   for (int i = 0; i < names.size(); i++)
     func->getArgVar(names[i])->setSrcInfo((*ast)[indices[i]].getSrcInfo());
+  return {std::move(names), std::move(indices)};
+}
+
+void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionStmt *ast,
+                                         ir::Func *func) {
+  auto [names, indices] = prepareFunctionIR(type, ast, func, /*skipFuncArgs=*/true);
   // func->setUnmangledName(ctx->cache->reverseIdentifierLookup[type->ast->name]);
   if (!ast->hasAttribute(Attr::C) && !ast->hasAttribute(Attr::Internal)) {
     ctx->addBlock();
@@ -820,24 +868,9 @@ void TranslateVisitor::transformFunction(const types::FuncType *type, FunctionSt
 
 void TranslateVisitor::transformLLVMFunction(types::FuncType *type, FunctionStmt *ast,
                                              ir::Func *func) const {
-  std::vector<std::string> names;
-  std::vector<int> indices;
-  for (int i = 0, j = 1; i < ast->size(); i++)
-    if ((*ast)[i].isValue()) {
-      names.push_back(ctx->cache->reverseIdentifierLookup[(*ast)[i].name]);
-      indices.push_back(i);
-      j++;
-    }
   auto f = cast<ir::LLVMFunc>(func);
   seqassert(f, "not a function");
-  std::unordered_map<std::string, std::string> attr;
-  if (ast->hasAttribute(Attr::FunctionAttributes))
-    attr =
-        ast->getAttribute<ir::KeyValueAttribute>(Attr::FunctionAttributes)->attributes;
-  attr[".module"] = ast->getAttribute<ir::StringValueAttribute>(Attr::Module)->value;
-  func->setAttribute(std::make_unique<ir::KeyValueAttribute>(attr));
-  for (int i = 0; i < names.size(); i++)
-    func->getArgVar(names[i])->setSrcInfo((*ast)[indices[i]].getSrcInfo());
+  prepareFunctionIR(type, ast, func, /*skipFuncArgs=*/false);
 
   seqassert(
       ast->getSuite()->firstInBlock() &&
