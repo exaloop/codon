@@ -1673,12 +1673,12 @@ class CallableTrait(Trait):
                     else -1
                 )
 
-            from ..passes.typecheck import utils
+            from ..passes.typecheck import overload
 
             assert self.cache is not None and self.cache.type_ctx is not None
             return (
                 1
-                if utils.match_callable(
+                if overload.match_callable(
                     self.cache.type_ctx,
                     what,
                     [

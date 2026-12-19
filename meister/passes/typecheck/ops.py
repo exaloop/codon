@@ -7,7 +7,8 @@ from ... import ast
 from ...ast.types import Stdlib
 from ...bridge import Codon
 from ...error import TypecheckError
-from . import classes, infer, utils
+from . import classes, infer, narrowing, utils
+from . import overload as tc_overload
 from .ctx import ConditionFacts
 
 if TYPE_CHECKING:
@@ -47,7 +48,7 @@ def typecheck_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr:
     result: ast.Expr
     cf = ConditionFacts()
     if node.op == "!":
-        cf = utils.extract_condition_facts(self.ctx, node.expr)
+        cf = narrowing.extract_condition_facts(self.ctx, node.expr)
         # `not expr` -> `expr.__bool__().__invert__()`
         result = ast.CallExpr(
             ast.DotExpr(
@@ -107,17 +108,17 @@ def typecheck_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr:
     is_logical = node.op in {"&&", "||"}
     combined_facts = ConditionFacts()
     if is_logical:
-        lf = utils.extract_condition_facts(self.ctx, node.lexpr)
+        lf = narrowing.extract_condition_facts(self.ctx, node.lexpr)
         is_and = node.op == "&&"
-        with utils.NarrowingScope(self.ctx) as scope:
+        with narrowing.NarrowingScope(self.ctx) as scope:
             scope.enter(lf.on_true if is_and else lf.on_false)
             node.rexpr = self.visit_expr(node.rexpr)
-            rf = utils.extract_condition_facts(self.ctx, node.rexpr)
+            rf = narrowing.extract_condition_facts(self.ctx, node.rexpr)
             after_rhs = scope.leave()
-            merged = utils._copy_narrowings(scope.base)
-            utils.intersect_narrowings(merged, after_rhs)
+            merged = narrowing._copy_narrowings(scope.base)
+            narrowing.intersect_narrowings(merged, after_rhs)
             scope.commit(merged)
-            combined_facts = utils.combine_logical_condition_facts(is_and, lf, rf, after_rhs)
+            combined_facts = narrowing.combine_logical_condition_facts(is_and, lf, rf, after_rhs)
     else:
         node.rexpr = self.visit_expr(node.rexpr)
     assert node.rexpr.type
@@ -958,7 +959,7 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
                 elif members[1] == ast.types.Stdlib.NoneType:
                     other = members[0]
                 if other and other.can_realize():
-                    utils.set_condition_facts(
+                    narrowing.set_condition_facts(
                         self.ctx,
                         transformed,
                         expr.lexpr,
@@ -1003,7 +1004,7 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
             )
         )
         if inner and inner.can_realize():
-            utils.set_condition_facts(
+            narrowing.set_condition_facts(
                 self.ctx,
                 transformed,
                 expr.lexpr,
@@ -1116,13 +1117,17 @@ def transform_binary_inplace_magic(
         pointer = utils.instantiate(
             self.ctx, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr), [left_type]
         )
-        method = utils.best_method(self.ctx, left_type, f"__atomic_{magic}__", [pointer, rhs_type])
+        method = tc_overload.best_method(
+            self.ctx, left_type, f"__atomic_{magic}__", [pointer, rhs_type]
+        )
         if method:
             expr.lexpr = ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[expr.lexpr])
 
     # In-place operations: check if `lhs.__iop__(lhs, rhs)` exists
     if not method and expr.in_place:
-        method = utils.best_method(self.ctx, left_type, f"__i{magic}__", [left_type, rhs_type])
+        method = tc_overload.best_method(
+            self.ctx, left_type, f"__i{magic}__", [left_type, rhs_type]
+        )
     if method:
         result = ast.CallExpr(ast.IdExpr(method.func_name), items=[expr.lexpr, expr.rexpr])
         return self.visit_expr(result)
@@ -1171,13 +1176,17 @@ def transform_binary_magic(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr 
         lt_cls = lt.cls
         rt_cls = rt.cls
         # Normal operations: check if `lhs.__magic__(lhs, rhs)` exists
-        if lt_cls and (method := utils.best_method(self.ctx, lt_cls, f"__{magic}__", [lt_cls, rt_cls])):
+        if lt_cls and (
+            method := tc_overload.best_method(self.ctx, lt_cls, f"__{magic}__", [lt_cls, rt_cls])
+        ):
             # Normal case: `__magic__(lhs, rhs)`
             return self.visit_expr(
                 ast.CallExpr(ast.IdExpr(method.func_name), items=[expr.lexpr, expr.rexpr])
             )
         elif rt_cls and (
-            method := utils.best_method(self.ctx, rt_cls, f"__{right_magic}__", [rt_cls, lt_cls])
+            method := tc_overload.best_method(
+                self.ctx, rt_cls, f"__{right_magic}__", [rt_cls, lt_cls]
+            )
         ):
             # Right-side magics: check if `rhs.__rmagic__(rhs, lhs)` exists
             l_var = utils.get_temporary_var(self.ctx, "l")

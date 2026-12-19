@@ -254,7 +254,7 @@ class FieldInitializationVisitor(ast.NodeVisitor):
         fn = node.expr.type.func if node.expr.type else None
         if not fn:
             return
-        from .special import get_virtual_call_id
+        from .vtable import get_virtual_call_id
 
         if thunk := get_virtual_call_id(self.ctx.cache, node):
             if not node.items or not self.is_instance(node.items[0].value):

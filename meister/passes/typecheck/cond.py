@@ -7,7 +7,7 @@ from ... import ast
 from ...ast.types import Stdlib
 from ...bridge import Codon
 from ...error import TypecheckError
-from . import infer, utils
+from . import coerce, infer, narrowing, utils
 
 if TYPE_CHECKING:
     from . import TypeVisitor
@@ -49,8 +49,8 @@ def typecheck_ifexpr(self: TypeVisitor, node: ast.IfExpr) -> ast.Expr:
             unbound._static_kind = ast.types.Type.Behaviour.Int
         return node
 
-    cf = utils.extract_condition_facts(self.ctx, node.cond)
-    with utils.NarrowingScope(self.ctx) as scope:
+    cf = narrowing.extract_condition_facts(self.ctx, node.cond)
+    with narrowing.NarrowingScope(self.ctx) as scope:
         scope.enter(cf.on_true)
         node.ifexpr = self.visit_expr(node.ifexpr)
         after_if = scope.leave()
@@ -59,9 +59,11 @@ def typecheck_ifexpr(self: TypeVisitor, node: ast.IfExpr) -> ast.Expr:
         node.elsexpr = self.visit_expr(node.elsexpr)
         after_else = scope.leave()
 
-        scope.commit(utils.merge_branch_narrowings(scope.base, after_if, False, after_else, False))
+        scope.commit(
+            narrowing.merge_branch_narrowings(scope.base, after_if, False, after_else, False)
+        )
 
-    _, node.cond = utils.wrap_expr(
+    _, node.cond = coerce.wrap_expr(
         self.ctx, node.cond, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
     )
     for branch in (node.ifexpr, node.elsexpr):
@@ -71,12 +73,18 @@ def typecheck_ifexpr(self: TypeVisitor, node: ast.IfExpr) -> ast.Expr:
     # Select the same nullable target as explicit returns, then coerce each branch once.
     assert node.ifexpr.type and node.elsexpr.type
     nullable = infer.join_nullable_types(self.ctx, node.ifexpr.type, node.elsexpr.type)
-    _, node.elsexpr = utils.wrap_expr(
-        self.ctx, node.elsexpr, nullable if nullable is not None else node.ifexpr.type, allow_unwrap=False
+    _, node.elsexpr = coerce.wrap_expr(
+        self.ctx,
+        node.elsexpr,
+        nullable if nullable is not None else node.ifexpr.type,
+        allow_unwrap=False,
     )
     assert node.elsexpr.type
-    _, node.ifexpr = utils.wrap_expr(
-        self.ctx, node.ifexpr, nullable if nullable is not None else node.elsexpr.type, allow_unwrap=False
+    _, node.ifexpr = coerce.wrap_expr(
+        self.ctx,
+        node.ifexpr,
+        nullable if nullable is not None else node.elsexpr.type,
+        allow_unwrap=False,
     )
 
     assert node.elsexpr.type and node.ifexpr.type
@@ -124,12 +132,12 @@ def typecheck_if(self: TypeVisitor, node: ast.IfStmt) -> ast.Stmt:
         # suite after evaluating the condition.
         return self.visit_stmt(selected if selected is not None else ast.SuiteStmt())
 
-    cf = utils.extract_condition_facts(self.ctx, node.cond)
-    _, node.cond = utils.wrap_expr(
+    cf = narrowing.extract_condition_facts(self.ctx, node.cond)
+    _, node.cond = coerce.wrap_expr(
         self.ctx, node.cond, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
     )
     with (
-        utils.NarrowingScope(self.ctx) as scope,
+        narrowing.NarrowingScope(self.ctx) as scope,
         self.ctx.substitute("block_level", self.ctx.block_level + 1),
     ):
         scope.enter(cf.on_true)
@@ -154,12 +162,12 @@ def typecheck_if(self: TypeVisitor, node: ast.IfStmt) -> ast.Stmt:
         after_else = scope.leave()
 
         scope.commit(
-            utils.merge_branch_narrowings(
+            narrowing.merge_branch_narrowings(
                 scope.base,
                 after_if,
-                utils.stmt_always_exits(node.if_suite),
+                narrowing.stmt_always_exits(node.if_suite),
                 after_else,
-                utils.stmt_always_exits(node.else_suite),
+                narrowing.stmt_always_exits(node.else_suite),
             ),
             node,
         )

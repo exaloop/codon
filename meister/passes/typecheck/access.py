@@ -7,7 +7,8 @@ from ... import ast, cache
 from ...ast.types import Stdlib
 from ...bridge import CODON
 from ...error import TypecheckError
-from . import function, infer, utils
+from . import function, infer, narrowing, utils
+from . import overload as tc_overload
 from .ctx import Item, NarrowingPath
 
 if TYPE_CHECKING:
@@ -64,7 +65,9 @@ def typecheck_id(self: TypeVisitor, node: ast.IdExpr) -> ast.Expr:
             )
         )
         if self.ctx.narrowings and not self.ctx.suppress_narrowing and not node.has(ast.Attr.ExprNoNarrow):
-            if narrowed := utils.apply_narrowing_read(self, result, NarrowingPath(value.canonical)):
+            if narrowed := narrowing.apply_narrowing_read(
+                self, result, NarrowingPath(value.canonical)
+            ):
                 return narrowed
         return result
 
@@ -103,7 +106,7 @@ def typecheck_id(self: TypeVisitor, node: ast.IdExpr) -> ast.Expr:
         and not self.ctx.suppress_narrowing
         and not node.has(ast.Attr.ExprNoNarrow)
     ):
-        if narrowed := utils.apply_narrowing_read(
+        if narrowed := narrowing.apply_narrowing_read(
             self, result_expr, NarrowingPath(value.canonical)
         ):
             return narrowed
@@ -189,7 +192,7 @@ def typecheck_dot(self: TypeVisitor, node: ast.DotExpr) -> ast.Expr:
     # If the receiver was compiler-narrowed and the attribute belongs directly to the
     # pre-narrowed type rather than directly to the narrowed type, resolve on the original
     # expression before __getattr__ intercepts it.
-    if orig := utils.peel_narrowing_read(node.expr):
+    if orig := narrowing.peel_narrowing_read(node.expr):
         cur_cls = utils.extract_type(self.ctx, node.expr).cls
         orig_cls = utils.extract_type(self.ctx, orig).cls
 
@@ -225,9 +228,9 @@ def typecheck_dot(self: TypeVisitor, node: ast.DotExpr) -> ast.Expr:
     if node.expr.done and infer.realize_expr_type(self.ctx, node.type):
         node.done = True
         if self.ctx.narrowings and not self.ctx.suppress_narrowing and not node.has(ast.Attr.ExprNoNarrow):
-            path, _ = utils.extract_narrowing_path(self.ctx, node)
+            path, _ = narrowing.extract_narrowing_path(self.ctx, node)
             if path is not None:
-                if narrowed := utils.apply_narrowing_read(self, node, path):
+                if narrowed := narrowing.apply_narrowing_read(self, node, path):
                     return narrowed
     return node
 
@@ -719,7 +722,7 @@ def get_class_member(
     # Case: __getattr__ support. Ensure that only Literal[str] arguments are accepted.
     unbound = utils.instantiate_unbound(self.ctx)
     unbound._static_kind = ast.types.Type.Behaviour.String
-    method = utils.best_method(self.ctx, class_type, "__getattr__", [class_type, unbound])
+    method = tc_overload.best_method(self.ctx, class_type, "__getattr__", [class_type, unbound])
     if (
         method
         and sum(

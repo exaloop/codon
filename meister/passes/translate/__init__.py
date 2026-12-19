@@ -6,7 +6,7 @@ from ...ast.types import Stdlib
 from ... import ast, cache, ir
 from dataclasses import dataclass
 from ...bridge import Set
-from ..typecheck import special, utils
+from ..typecheck import vtable, utils
 from .ctx import TranslateContext, TranslateItem
 
 
@@ -332,7 +332,7 @@ class TranslateVisitor:
                 items.extend(self.transform(item.value) for item in arg.value.items)
             else:
                 items.append(self.transform(arg.value))
-        if thunk := special.get_virtual_call_id(self.ctx.cache, expr):
+        if thunk := vtable.get_virtual_call_id(self.ctx.cache, expr):
             self.result = virtual_call(callee, items, thunk, self.ctx.base)
             self.result.info = expr.info
         else:

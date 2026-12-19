@@ -11,6 +11,7 @@ from ...error import TypecheckError
 
 from .ctx import TypeContext  # isort: skip
 from . import utils  # isort: skip
+from . import vtable  # isort: skip
 
 from . import (
     access,
@@ -389,7 +390,7 @@ def typecheck_program(
             raise TypecheckError(trace=utils.find_typecheck_errors(type_ctx, suite))
         result = ast.SuiteStmt(preamble, inferred)
         if not cache.options.pyext:
-            special.prepare_vtables(type_ctx)
+            vtable.prepare_vtables(type_ctx)
     return result
 
 

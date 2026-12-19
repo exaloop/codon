@@ -9,7 +9,8 @@ from ...ast.types import Stdlib
 from ...bridge import Codon
 from ...error import TypecheckError
 from ..scope import Bindings
-from . import infer, ops, utils
+from . import coerce, infer, narrowing, ops, utils
+from . import overload as tc_overload
 from .ctx import Item, NarrowingFact, NarrowingPath
 
 if TYPE_CHECKING:
@@ -94,7 +95,7 @@ def typecheck_del(self: TypeVisitor, node: ast.DelStmt) -> ast.Stmt:
             val = self.ctx.find_at(name)
             if not val:
                 raise TypecheckError(node.expr, f"name '{name}' is not defined")
-            utils.kill_narrowing_path(self.ctx, NarrowingPath(val.canonical))
+            narrowing.kill_narrowing_path(self.ctx, NarrowingPath(val.canonical))
             # TODO: check if variable can be deleted (e.g., can you delete a variable in
             # outside scope?!)
             self.ctx.remove(name)
@@ -379,7 +380,7 @@ def transform_assignment(
                 unbound._static_kind = assignment.rhs.type.static_kind
             assignment.set(ast.Attr.MaybeLiteral)
         # Check if we can wrap the expression (e.g., `a: float = 3` -> `a = float(3)`)
-        can_wrap, wrapped_rhs = utils.wrap_expr(self.ctx, assignment.rhs, lhs.type)
+        can_wrap, wrapped_rhs = coerce.wrap_expr(self.ctx, assignment.rhs, lhs.type)
         assignment.rhs = wrapped_rhs
         if can_wrap and wrapped_rhs.type:
             utils.unify(self.ctx, lhs.type, wrapped_rhs.type)
@@ -432,18 +433,18 @@ def transform_update(self: TypeVisitor, stmt: ast.AssignStmt) -> ast.Stmt:
 
     stmt.lhs.set(ast.Attr.ExprNoNarrow)
     stmt.lhs = self.visit_expr(stmt.lhs)
-    lhs_path, lhs_imm = utils.extract_narrowing_path(self.ctx, stmt.lhs)
+    lhs_path, lhs_imm = narrowing.extract_narrowing_path(self.ctx, stmt.lhs)
 
     # Check inplace updates
     in_place, replacement = transform_inplace_update(self, stmt)
     if in_place:
         if lhs_path is not None:
-            utils.kill_narrowing_path(self.ctx, lhs_path)
+            narrowing.kill_narrowing_path(self.ctx, lhs_path)
         return replacement or stmt
 
     stmt.rhs = self.visit_expr(stmt.rhs) if stmt.rhs else None
     if lhs_path is not None and stmt.rhs is not None:
-        utils.kill_narrowing_path(self.ctx, lhs_path)
+        narrowing.kill_narrowing_path(self.ctx, lhs_path)
         if stmt.type_expr is None:
             lhs_cls = utils.extract_type(self.ctx, stmt.lhs).cls
             rhs_typ = stmt.rhs.type
@@ -500,7 +501,7 @@ def transform_update(self: TypeVisitor, stmt: ast.AssignStmt) -> ast.Stmt:
             stmt.done = True
         return stmt
     # Case: wrap expressions if needed (e.g. floats or optionals)
-    can_wrap, stmt.rhs = utils.wrap_expr(self.ctx, stmt.rhs, stmt.lhs.type)
+    can_wrap, stmt.rhs = coerce.wrap_expr(self.ctx, stmt.rhs, stmt.lhs.type)
     if can_wrap:
         assert stmt.rhs.type and stmt.lhs.type
         utils.unify(self.ctx, stmt.rhs.type, stmt.lhs.type)
@@ -572,7 +573,7 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
         static_name = utils.instantiate_unbound(self.ctx)
         static_name._static_kind = ast.types.Type.Behaviour.String
         value_type = utils.instantiate_unbound(self.ctx)
-        setattr_method = utils.best_method(
+        setattr_method = tc_overload.best_method(
             self.ctx, lhs_type, "__setattr__", [lhs_type, static_name, value_type]
         )
         if setattr_method and any(
@@ -594,11 +595,11 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
         raise TypecheckError(node, "cannot modify tuple attributes")
 
     node.rhs = self.visit_expr(node.rhs)
-    lhs_path, _ = utils.extract_narrowing_path(self.ctx, node.lhs)
+    lhs_path, _ = narrowing.extract_narrowing_path(self.ctx, node.lhs)
     if lhs_path is not None:
         lhs_path.fields.append(node.member)
-        utils.kill_narrowing_path(self.ctx, lhs_path)
-    utils.kill_narrowing_field(self.ctx, node.member)
+        narrowing.kill_narrowing_path(self.ctx, lhs_path)
+    narrowing.kill_narrowing_field(self.ctx, node.member)
     node.type_expr = (
         self.visit_expr(node.type_expr, enforce_type=True) if node.type_expr else None
     )
@@ -617,7 +618,7 @@ def typecheck_assignmember(self: TypeVisitor, node: ast.AssignMemberStmt) -> ast
             member_type = self.visit_expr(member.type_expr.clone(clean=True))
         utils.unify(self.ctx, field_type, utils.extract_type(self.ctx, member_type))
 
-    can_wrap, node.rhs = utils.wrap_expr(self.ctx, node.rhs, field_type)
+    can_wrap, node.rhs = coerce.wrap_expr(self.ctx, node.rhs, field_type)
     if not can_wrap:
         return node
     assert node.rhs.type
@@ -708,7 +709,7 @@ def transform_inplace_update(
                 )
                 other.value = self.visit_expr(other.value)
                 rhs_type = utils.extract_type(self.ctx, other.value).cls
-                if method := utils.best_method(
+                if method := tc_overload.best_method(
                     self.ctx, lhs_type, f"__atomic_{fn_name}__", [pointer, rhs_type]
                 ):
                     transformed_mm = ast.ExprStmt(
@@ -735,7 +736,7 @@ def transform_inplace_update(
                 stmt.lhs.info,
             )
             # `type(a).__atomic_xchg__(__ptr__(a), b)`
-            if method := utils.best_method(
+            if method := tc_overload.best_method(
                 self.ctx, lhs_type, "__atomic_xchg__", [pointer, rhs_type]
             ):
                 transformed_at = ast.ExprStmt(

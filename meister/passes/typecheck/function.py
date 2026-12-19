@@ -8,7 +8,7 @@ from ... import ast, cache
 from ...ast.types import Stdlib
 from ...error import TypecheckError
 from ..scope import Bindings
-from . import classes, infer, utils
+from . import classes, coerce, infer, utils
 from .ctx import TypeContext
 
 if TYPE_CHECKING:
@@ -176,7 +176,7 @@ def typecheck_return(self: TypeVisitor, node: ast.ReturnStmt) -> ast.Stmt:
 
         # Wrap expression to match the return type
         if not self.ctx.base.infer_return_type and not base_ret.unbound:
-            can_wrap, node.expr = utils.wrap_expr(self.ctx, node.expr, base_ret)
+            can_wrap, node.expr = coerce.wrap_expr(self.ctx, node.expr, base_ret)
             if not can_wrap:
                 return node
 

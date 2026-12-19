@@ -14,7 +14,7 @@ from ..error import ParserError, TypecheckError
 from ..parser.pegen import CodonSyntaxError
 from ..parser.tokenize import TokenError
 from ..passes.translate import TranslateVisitor
-from ..passes.typecheck import infer, special, typecheck_program, utils
+from ..passes.typecheck import infer, vtable, typecheck_program, utils
 from . import llvm
 from .jit import Engine
 from .jit_debug import JIT_ERROR_CALLBACK, format_frame, symbolize_frames, symbolizer_path
@@ -194,7 +194,7 @@ class Session:
                 checked = infer.infer_types(ctx, node, True)
                 if checked is None:
                     raise TypecheckError(trace=utils.find_typecheck_errors(ctx, node))
-                special.prepare_vtables(ctx)
+                vtable.prepare_vtables(ctx)
             fn = TranslateVisitor.apply(cache, ast.SuiteStmt(preamble, checked))
         cache.jit_cell += 1
         name = self.emit(fn)

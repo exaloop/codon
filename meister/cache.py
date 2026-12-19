@@ -593,7 +593,7 @@ class Cache:
         Find the class method in a given class type that best matches the given arguments.
         Returns an _uninstantiated_ type.
         """
-        from .passes.typecheck.utils import best_method
+        from .passes.typecheck.overload import best_method
 
         assert self.type_ctx
         return best_method(self.type_ctx, typ, member, args)
@@ -653,7 +653,7 @@ class Cache:
                     undo.undo()
                     return None
         if realized := realize(self.type_ctx, fn_type):
-            from .passes.typecheck.special import prepare_vtables
+            from .passes.typecheck.vtable import prepare_vtables
 
             check_init = False
             if realized.ast and self.rev(realized.ast.name) == "__init__":
@@ -794,7 +794,7 @@ class Cache:
         from .error import TypecheckError
         from .ir import SeriesFlow
         from .passes.translate import TranslateVisitor
-        from .passes.typecheck import infer, special, utils
+        from .passes.typecheck import infer, utils, vtable
 
         node = self.parse(file="<internal>", code=code)
         ctx = self.imports[MAIN_IMPORT].ctx
@@ -807,7 +807,7 @@ class Cache:
         if node is None:
             raise TypecheckError(trace=utils.find_typecheck_errors(ctx, original))
         node = ast.SuiteStmt(preamble, node)
-        special.prepare_vtables(ctx)
+        vtable.prepare_vtables(ctx)
         # New imports emit initialization, so translate into a fresh block.
         block = self.module.nr(SeriesFlow, "parsed")
         old_series, old_bases = self.codegen_ctx.series, self.codegen_ctx.bases
@@ -831,7 +831,7 @@ class Cache:
         """C++: cache.cpp:305. Generate Python bindings for Cython-like access."""
         if not self.options.pyext:
             return
-        from .passes.typecheck import cython, special
+        from .passes.typecheck import cython, vtable
 
         if self.py_module is None:
             self.py_module = ast.ir.PyModule()
@@ -846,7 +846,7 @@ class Cache:
             item = cython.cythonize_function(self.type_ctx, name)
             if item.name:
                 self.py_module.functions.append(item)
-        special.prepare_vtables(self.type_ctx)
+        vtable.prepare_vtables(self.type_ctx)
         # Copy pending realizations as translation can modify the set.
         for name, _ in self.pending_realizations.copy():
             self.translate(self.functions[name].ast.clone())

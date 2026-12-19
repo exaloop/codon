@@ -6,7 +6,19 @@ from typing import TYPE_CHECKING, cast
 from ... import ast, cache
 from ...ast.types import Stdlib
 from ...error import TypecheckError
-from . import classes, collections, infer, ops, special, utils
+from . import (
+    classes,
+    coerce,
+    collections,
+    infer,
+    narrowing,
+    ops,
+    special,
+    static,
+    utils,
+    vtable,
+)
+from . import overload as tc_overload
 
 if TYPE_CHECKING:
     from . import TypeVisitor
@@ -75,7 +87,7 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
     validate_call(node)
 
     # Check if this call is partial call
-    partial = utils.PartialCallData()
+    partial = tc_overload.PartialCallData()
     if node.items:
         last = node.items[-1].value
         partial.is_partial = isinstance(last, ast.EllipsisExpr) and last.is_partial()
@@ -136,8 +148,8 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
                     ast.types.mangle(func=Stdlib.PtrOf),
                 )
             )
-            or utils.is_narrowing_extractor(fn_name, include_rtti=False)
-            or utils.is_narrowing_check(fn_name, include_rtti=False)
+            or narrowing.is_narrowing_extractor(fn_name, include_rtti=False)
+            or narrowing.is_narrowing_check(fn_name, include_rtti=False)
         )
         if is_no_narrow_target:
             node.items[0].value.set(ast.Attr.ExprNoNarrow)
@@ -180,7 +192,7 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
                     assert function and function.type
                     methods.append(function.type)
             methods.reverse()
-            matching = utils.matching_methods(
+            matching = tc_overload.matching_methods(
                 self.ctx,
                 callee_fn.func_parent.cls if callee_fn.func_parent else None,
                 methods,
@@ -303,8 +315,8 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
         assert node.type
         # Case: normal function call
         node.type |= callee_fn.ret_type
-        if self.ctx.narrowings and not utils.is_pure_narrowing_call(callee_fn):
-            utils.downgrade_narrowings_on_call(self.ctx)
+        if self.ctx.narrowings and not narrowing.is_pure_narrowing_call(callee_fn):
+            narrowing.downgrade_narrowings_on_call(self.ctx)
         if done:
             if dispatch is not None and dispatch != -1:
                 self.ctx.cache.super_call_signatures[dispatch] = callee_fn
@@ -318,7 +330,7 @@ def typecheck_call(self: TypeVisitor, node: ast.CallExpr) -> ast.Expr:
                 if realization:
                     realization.check_initialization = True
             if receiver and callee_fn.can_realize():
-                if identifier := special.register_virtual_call(self.ctx, callee_fn, receiver):
+                if identifier := vtable.register_virtual_call(self.ctx, callee_fn, receiver):
                     node.set(ast.Attr.ExprVirtual, identifier)
             node.done = True
         return node
@@ -345,7 +357,7 @@ def validate_call(expr: ast.CallExpr):
     expr.set(ast.Attr.Validated)
 
 
-def transform_call_args(self: TypeVisitor, expr: ast.CallExpr, part: utils.PartialCallData):
+def transform_call_args(self: TypeVisitor, expr: ast.CallExpr, part: tc_overload.PartialCallData):
     """
     Transform call arguments. Expand *args and **kwargs to the list of @c CallArg
     objects.
@@ -503,7 +515,7 @@ def transform_optional_call(
 
 
 def get_callee_fn(
-    self: TypeVisitor, expr: ast.CallExpr, part: utils.PartialCallData
+    self: TypeVisitor, expr: ast.CallExpr, part: tc_overload.PartialCallData
 ) -> tuple[ast.types.Function | None, ast.Expr | None]:
     """
     Extract the @c FuncType that represents the function to be called by the callee.
@@ -648,7 +660,7 @@ def get_callee_fn(
         assert expr.expr.type and expr.expr.type.func, f"not a function: {expr.expr.type}"
         expr.expr.type |= instantiated
         # Bind captured values using the same AST/value index mapping as call probes.
-        captured = utils.get_partial_arg_types(instantiated, partial)
+        captured = tc_overload.get_partial_arg_types(instantiated, partial)
         value_idx = 0
         for param_idx, flag in enumerate(mask):
             if instantiated.ast.items[param_idx].is_value():
@@ -669,7 +681,7 @@ def call_reorder_arguments(
     self: TypeVisitor,
     callee_fn: ast.types.Function,
     expr: ast.CallExpr,
-    part: utils.PartialCallData,
+    part: tc_overload.PartialCallData,
 ) -> ast.Expr | None:
     """
     Reorder the call arguments to match the signature order. Ensure that every @c
@@ -732,7 +744,7 @@ def call_reorder_arguments(
         args = expr.items
     else:
         # Handle reordered arguments
-        _, (star_pos, kwstar_pos, slots, partial) = utils.reorder_named_args(
+        _, (star_pos, kwstar_pos, slots, partial) = tc_overload.reorder_named_args(
             self.ctx, callee_fn, expr.items, part.known
         )
         with utils.with_class_generics(self.ctx, callee_fn, func=True):
@@ -916,7 +928,7 @@ def call_reorder_arguments(
                         # Case 4b: Values / non-Id defaults (None, etc.)
                         args.append(
                             ast.CallExpr.Arg(
-                                utils.get_call_default(self.ctx, param), name=real_name
+                                tc_overload.get_call_default(self.ctx, param), name=real_name
                             )
                         )
                     else:
@@ -1014,7 +1026,7 @@ def call_reorder_arguments(
         star_expr: ast.Expr
         if literal_tuple:
             # Expand a saved partial pack before a tuple constructor erases static types.
-            expansion = utils.PartialCallData()
+            expansion = tc_overload.PartialCallData()
             pack = ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Tuple), star_args)
             if not transform_call_args(self, pack, expansion):
                 return expr
@@ -1112,7 +1124,7 @@ def typecheck_call_args(
     self: TypeVisitor,
     callee_fn: ast.types.Function,
     args: list[ast.CallExpr.Arg],
-    partial: utils.PartialCallData,
+    partial: tc_overload.PartialCallData,
 ) -> bool:
     """
     Unify the call arguments' types with the function declaration signatures.
@@ -1160,7 +1172,7 @@ def typecheck_call_args(
                         assert isinstance(inner_call, ast.CallExpr)
                         call_expr = inner_call
                     for call_arg in call_expr:
-                        can_wrap, call_arg.value = utils.wrap_expr(
+                        can_wrap, call_arg.value = coerce.wrap_expr(
                             self.ctx, call_arg.value, expected_type, callee_fn
                         )
                         if can_wrap:
@@ -1197,7 +1209,7 @@ def typecheck_call_args(
             else:
                 original = callee_fn[signature_idx]
                 assert arg.value.type
-                expected_type = utils.get_call_arg_type(
+                expected_type = tc_overload.get_call_arg_type(
                     self.ctx,
                     callee_fn,
                     param_idx,
@@ -1212,7 +1224,9 @@ def typecheck_call_args(
                     fn_data = utils.get_function(self.ctx, callee_fn.func_name)
                     assert fn_data and fn_data.type
                     callee_fn.generics[1].type = utils.instantiate(self.ctx, fn_data.type.ret_type)
-                can_wrap, arg.value = utils.wrap_expr(self.ctx, arg.value, expected_type, callee_fn)
+                can_wrap, arg.value = coerce.wrap_expr(
+                    self.ctx, arg.value, expected_type, callee_fn
+                )
                 if can_wrap:
                     assert arg.value.type
                     utils.unify(self.ctx, arg.value.type, expected_type)
@@ -1303,7 +1317,7 @@ def transform_special_call(self: TypeVisitor, expr: ast.CallExpr) -> tuple[bool,
     if name == ast.types.mangle(func=Stdlib.IsSubclass):
         return True, special.transform_is_subclass(self, expr)
     if name == ast.types.mangle("std.internal.static", func="len"):
-        return True, special.transform_static_len(self, expr)
+        return True, static.transform_static_len(self, expr)
     if name == ast.types.mangle(func=Stdlib.HasAttr):
         return True, special.transform_has_attr(self, expr)
     if name == ast.types.mangle(func=Stdlib.HasAttrDynamic):
@@ -1317,43 +1331,43 @@ def transform_special_call(self: TypeVisitor, expr: ast.CallExpr) -> tuple[bool,
     if name == ast.types.mangle(func=Stdlib.CompileError):
         return True, special.transform_compile_error(expr)
     if name == ast.types.mangle("std.internal.static", func="print"):
-        return False, special.transform_static_print_fn(self, expr)
+        return False, static.transform_static_print_fn(self, expr)
     if name == ast.types.mangle("std.collections", func="namedtuple"):
         return True, special.transform_named_tuple(self, expr)
     if name == ast.types.mangle("std.internal.static", func="has_rtti"):
-        return True, special.transform_has_rtti_fn(self, expr)
+        return True, static.transform_has_rtti_fn(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="realized"):
-        return True, special.transform_realized_fn(self, expr)
+        return True, static.transform_realized_fn(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="can_call"):
-        return True, special.transform_static_fn_can_call(self, expr)
+        return True, static.transform_static_fn_can_call(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="has_type"):
-        return True, special.transform_static_fn_arg_has_type(self, expr)
+        return True, static.transform_static_fn_arg_has_type(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="get_type"):
-        return True, special.transform_static_fn_arg_get_type(self, expr)
+        return True, static.transform_static_fn_arg_get_type(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="args"):
-        return True, special.transform_static_fn_args(self, expr)
+        return True, static.transform_static_fn_args(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="arg_kind"):
-        return True, special.transform_static_fn_arg_kind(self, expr)
+        return True, static.transform_static_fn_arg_kind(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="has_default"):
-        return True, special.transform_static_fn_has_default(self, expr)
+        return True, static.transform_static_fn_has_default(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="get_default"):
-        return True, special.transform_static_fn_get_default(self, expr)
+        return True, static.transform_static_fn_get_default(self, expr)
     if name == ast.types.mangle("std.internal.static", cls="function", func="wrap_args"):
-        return True, special.transform_static_fn_wrap_call_args(self, expr)
+        return True, static.transform_static_fn_wrap_call_args(self, expr)
     if name == ast.types.mangle("std.internal.static", func="vars"):
-        return True, special.transform_static_vars(self, expr)
+        return True, static.transform_static_vars(self, expr)
     if name == ast.types.mangle("std.internal.static", func="children"):
-        return True, special.transform_static_children(self, expr)
+        return True, static.transform_static_children(self, expr)
     if name == ast.types.mangle("std.internal.static", func="tuple_type"):
-        return True, special.transform_static_tuple_type(self, expr)
+        return True, static.transform_static_tuple_type(self, expr)
     if name == ast.types.mangle("std.internal.static", func="format"):
-        return True, special.transform_static_format(self, expr)
+        return True, static.transform_static_format(self, expr)
     if name == ast.types.mangle("std.internal.static", func="int_to_string"):
-        return True, special.transform_static_int_to_str(self, expr)
+        return True, static.transform_static_int_to_str(self, expr)
     if name == ast.types.mangle("std.internal.static", func="platform"):
-        return True, special.transform_static_platform(self, expr)
+        return True, static.transform_static_platform(self, expr)
     if name == ast.types.mangle("std.internal.static", func="contains"):
-        return True, special.transform_static_contains(self, expr)
+        return True, static.transform_static_contains(self, expr)
     return False, None
 
 

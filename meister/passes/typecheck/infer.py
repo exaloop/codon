@@ -6,7 +6,7 @@ from ...ast.types import Stdlib
 from ...bridge import CODON
 from ...error import TypecheckError
 from .. import scope
-from . import TypeContext, classes, utils
+from . import TypeContext, classes, codegen, utils
 from .ctx import Base, Item
 
 
@@ -522,7 +522,7 @@ def _realize_func_body(
     if not is_trivial_no_ast:
         # Clone the generic AST that is to be realized
         fn_ast = typ.ast.clone(clean=True)
-        if special_suite := special.generate_special_ast(ctx, typ):
+        if special_suite := codegen.generate_special_ast(ctx, typ):
             fn_ast.suite = special_suite
         utils.add_class_generics(ctx, typ, True)
         base = ctx.base

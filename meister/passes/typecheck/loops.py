@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from ... import ast, cache
 from ...error import TypecheckError
-from . import assign, special, utils
+from . import assign, coerce, narrowing, static, utils
 from .ctx import Base, NarrowingPath
 
 if TYPE_CHECKING:
@@ -135,23 +135,23 @@ def typecheck_while(self: TypeVisitor, node: ast.WhileStmt) -> ast.Stmt:
     base = self.ctx.base
     base.loops.append(Base.LoopData(break_var=break_var))
     try:
-        utils.kill_loop_mutations(self.ctx, node)
+        narrowing.kill_loop_mutations(self.ctx, node)
         node.cond.expected_type = utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
         node.cond = self.visit_expr(node.cond)
-        cf = utils.extract_condition_facts(self.ctx, node.cond)
-        _, node.cond = utils.wrap_expr(
+        cf = narrowing.extract_condition_facts(self.ctx, node.cond)
+        _, node.cond = coerce.wrap_expr(
             self.ctx, node.cond, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
         )
         with (
-            utils.NarrowingScope(self.ctx) as scope,
+            narrowing.NarrowingScope(self.ctx) as scope,
             self.ctx.substitute("static_loops", self.ctx.static_loops + [node.goto_var or ""]),
             self.ctx.substitute("block_level", self.ctx.block_level + 1),
         ):
             scope.enter(cf.on_true)
             node.suite = ast.SuiteStmt.wrap(self.visit_stmt(node.suite)) if node.suite else None
             after_loop = scope.leave()
-            merged = utils._copy_narrowings(scope.base)
-            utils.intersect_narrowings(merged, after_loop)
+            merged = narrowing._copy_narrowings(scope.base)
+            narrowing.intersect_narrowings(merged, after_loop)
             scope.commit(merged)
     finally:
         base.loops.pop()
@@ -265,7 +265,7 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
         var.set(ast.Attr.ExprNoNarrow)
         node.var = self.visit_expr(var)
         if isinstance(node.var, ast.IdExpr):
-            utils.kill_narrowing_path(self.ctx, NarrowingPath(node.var.value))
+            narrowing.kill_narrowing_path(self.ctx, NarrowingPath(node.var.value))
 
         # Case: iterating a non-generator. Wrap with `__iter__`
         if not is_generator:
@@ -273,16 +273,16 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
             raise TypecheckError(node.iter, "expected iterable expression")
         assert node.var.type
         node.var.type |= iter_type[0]
-        utils.kill_loop_mutations(self.ctx, node)
+        narrowing.kill_loop_mutations(self.ctx, node)
         with (
-            utils.NarrowingScope(self.ctx) as scope,
+            narrowing.NarrowingScope(self.ctx) as scope,
             self.ctx.substitute("static_loops", self.ctx.static_loops + [""]),
             self.ctx.substitute("block_level", self.ctx.block_level + 1),
         ):
             node.suite = ast.SuiteStmt.wrap(self.visit_stmt(node.suite)) if node.suite else None
             after_loop = scope.leave()
-            merged = utils._copy_narrowings(scope.base)
-            utils.intersect_narrowings(merged, after_loop)
+            merged = narrowing._copy_narrowings(scope.base)
+            narrowing.intersect_narrowings(merged, after_loop)
             scope.commit(merged)
         if base.loop and base.loop.flat:
             node.flat = True
@@ -433,35 +433,35 @@ def transform_static_loop_call(
     if function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="tuple")
     ):
-        block = special.populate_static_tuple_loop(self, iterator, vars)
+        block = static.populate_static_tuple_loop(self, iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="range", overload=1)
     ):
-        block = special.populate_simple_static_range_loop(iterator, vars)
+        block = static.populate_simple_static_range_loop(iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="range")
     ):
-        block = special.populate_static_range_loop(iterator, vars)
+        block = static.populate_static_range_loop(iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", cls="function", func="overloads")
     ):
-        block = special.populate_static_fn_overloads_loop(self, iterator, vars)
+        block = static.populate_static_fn_overloads_loop(self, iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="enumerate")
     ):
-        block = special.populate_static_enumerate_loop(self, iterator, vars)
+        block = static.populate_static_enumerate_loop(self, iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="vars")
     ):
-        block = special.populate_static_vars_loop(self, iterator, vars)
+        block = static.populate_static_vars_loop(self, iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="methods")
     ):
-        block = special.populate_static_methods_loop(self, iterator, vars)
+        block = static.populate_static_methods_loop(self, iterator, vars)
     elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="vars_types")
     ):
-        block = special.populate_static_var_types_loop(self, iterator, vars)
+        block = static.populate_static_var_types_loop(self, iterator, vars)
     elif iterator.type and iterator.type == ast.types.Stdlib.Tuple:
         # Maybe heterogenous?
         if not iterator.type.can_realize():
@@ -474,7 +474,7 @@ def transform_static_loop_call(
         ):
             return False, False, None, empty_blk
         assert iterator
-        preamble, block = special.populate_static_heterogenous_tuple_loop(self, iterator, vars)
+        preamble, block = static.populate_static_heterogenous_tuple_loop(self, iterator, vars)
     else:
         return False, False, None, empty_blk
     return True, False, preamble, block

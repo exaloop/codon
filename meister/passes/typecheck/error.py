@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, cast
 from ... import ast, cache
 from ...ast.types import Stdlib
 from ...error import TypecheckError
-from . import utils
+from . import narrowing, utils
 from .ctx import Item
 
 if TYPE_CHECKING:
@@ -61,16 +61,16 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
     raise```
     """
 
-    with utils.NarrowingScope(self.ctx) as scope:
+    with narrowing.NarrowingScope(self.ctx) as scope:
         with self.ctx.substitute("block_level", self.ctx.block_level + 1):
             node.suite = ast.SuiteStmt.wrap(self.visit_stmt(node.suite)) if node.suite else None
         after_try = scope.leave()
 
         # Make everything potentially stale (any mutation/call in try may have
         # occurred before the exception was raised).
-        except_base = utils._copy_narrowings(scope.base)
-        utils.intersect_narrowings(except_base, after_try)
-        joined_post = utils._copy_narrowings(except_base)
+        except_base = narrowing._copy_narrowings(scope.base)
+        narrowing.intersect_narrowings(except_base, after_try)
+        joined_post = narrowing._copy_narrowings(except_base)
 
         catches: list[ast.TryStmt.Except] = []
         python_catch_body = ast.SuiteStmt()
@@ -177,8 +177,8 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
                         ast.SuiteStmt.wrap(self.visit_stmt(catch.suite)) if catch.suite else None
                     )
                 after_catch = scope.leave()
-                if not utils.stmt_always_exits(catch.suite):
-                    utils.intersect_narrowings(joined_post, after_catch)
+                if not narrowing.stmt_always_exits(catch.suite):
+                    narrowing.intersect_narrowings(joined_post, after_catch)
                 done = done and (catch.exc is None or catch.exc.done)
                 done = done and bool(catch.suite and catch.suite.done)
                 catches.append(catch)
@@ -201,8 +201,8 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
                     ast.SuiteStmt.wrap(self.visit_stmt(catch.suite)) if catch.suite else None
                 )
             after_catch = scope.leave()
-            if not utils.stmt_always_exits(catch.suite):
-                utils.intersect_narrowings(joined_post, after_catch)
+            if not narrowing.stmt_always_exits(catch.suite):
+                narrowing.intersect_narrowings(joined_post, after_catch)
             done = done and bool(catch.exc and catch.exc.done and catch.suite and catch.suite.done)
             catches.append(catch)
 
@@ -213,8 +213,8 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
                 node.else_suite = ast.SuiteStmt.wrap(self.visit_stmt(node.else_suite))
             done = done and bool(node.else_suite and node.else_suite.done)
             after_else = scope.leave()
-            if not utils.stmt_always_exits(node.else_suite):
-                utils.intersect_narrowings(joined_post, after_else)
+            if not narrowing.stmt_always_exits(node.else_suite):
+                narrowing.intersect_narrowings(joined_post, after_else)
 
         scope.commit(joined_post)
 

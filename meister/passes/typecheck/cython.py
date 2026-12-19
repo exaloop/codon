@@ -5,6 +5,7 @@ from ... import ast, ir
 from ...ast.ir import PyFunction, PyGetSet, PyType
 from ...ir.util import irtools
 from . import infer, utils
+from . import overload as tc_overload
 
 MODULE = "std.internal.python"
 WRAPPER = "_PyWrap"
@@ -212,7 +213,7 @@ def cythonize_iterator(ctx, name):
             underlying = iterator_type.require_cls.generics[0].type.cls
             if underlying is None:
                 continue
-            method = utils.best_method(ctx, underlying, "__iter__", [underlying])
+            method = tc_overload.best_method(ctx, underlying, "__iter__", [underlying])
             if method is None:
                 continue
             realized_iter = infer.realize(ctx, utils.instantiate(ctx, method, underlying))

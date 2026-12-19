@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from ... import ast, cache
 from ...error import TypecheckError
 from .. import scope
-from . import utils
+from . import narrowing, utils
 from .ctx import StmtNarrowingEffect
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ def typecheck_suite(self: TypeVisitor, node: ast.SuiteStmt) -> ast.Stmt:
             break
         if statement.done:
             if eff := self.ctx.stmt_effects.get(id(statement)):
-                utils.apply_stmt_effect(self.ctx, eff)
+                narrowing.apply_stmt_effect(self.ctx, eff)
             output.append(statement)
             continue
         eff = StmtNarrowingEffect()
