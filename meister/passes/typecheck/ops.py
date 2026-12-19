@@ -5,9 +5,10 @@ from typing import TYPE_CHECKING, cast
 
 from ... import ast
 from ...ast.types import Stdlib
-from ...bridge import Codon, Dict, List, Tuple
+from ...bridge import Codon
 from ...error import TypecheckError
 from . import classes, infer, utils
+from .ctx import ConditionFacts
 
 if TYPE_CHECKING:
     from . import TypeVisitor
@@ -23,7 +24,7 @@ def typecheck_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr:
     assert node.expr.type
     if isinstance(node.expr, ast.IntExpr) and node.op == "-":
         # Special case: make - INT(val) same as INT(-val) to simplify IR and everything
-        return self.visit_expr(ast.IntExpr(-cast(ast.IntExpr, node.expr).get_value()))
+        return self.visit_expr(ast.IntExpr(-node.expr.get_value()))
 
     static_type: ast.types.Type | None = None
     static_ops = {
@@ -34,7 +35,6 @@ def typecheck_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr:
     # Handle static expressions
     op_kind = node.expr.type.static_kind
     if op_kind is not ast.types.Type.Behaviour.Runtime:
-        # TODO: use static_ops.get(op_kind, set())
         if op_kind in static_ops and node.op in static_ops[op_kind]:
             if expr := evaluate_static_unary(self, node):
                 assert expr.type
@@ -45,7 +45,9 @@ def typecheck_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr:
         return node
 
     result: ast.Expr
+    cf = ConditionFacts()
     if node.op == "!":
+        cf = utils.extract_condition_facts(self.ctx, node.expr)
         # `not expr` -> `expr.__bool__().__invert__()`
         result = ast.CallExpr(
             ast.DotExpr(
@@ -58,8 +60,10 @@ def typecheck_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr:
         result = ast.CallExpr(ast.DotExpr(node.expr, member=f"__{magics[node.op]}__"))
 
     result = self.visit_expr(result)
+    if node.op == "!" and not cf.empty():
+        self.ctx.cond_facts[id(result)] = ConditionFacts(cf.on_false, cf.on_true)
     if static_type:
-        result.type = Codon.unwrap(static_type)
+        result.type = static_type
     return result
 
 
@@ -76,33 +80,46 @@ def typecheck_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr:
         node.lexpr.expected_type = utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
         node.rexpr.expected_type = utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
 
+    # Do not narrow x is None to prevent crashes later
+    if node.op in {"is", "is not"} and isinstance(node.rexpr, ast.NoneExpr):
+        node.lexpr.set(ast.Attr.ExprNoNarrow)
+    elif node.op in {"is", "is not"} and isinstance(node.lexpr, ast.NoneExpr):
+        node.rexpr.set(ast.Attr.ExprNoNarrow)
+
     node.lexpr = self.visit_expr(node.lexpr)
     assert node.type and node.lexpr.type
 
     # Static short-circuit
-    left_kind = node.lexpr.type.static_kind
     if not node.lexpr.type.is_runtime and node.op in {"&&", "||"}:
-        truth = False
-        if (b := node.lexpr.type.bool) is not None:
-            truth = b
-        elif (s := node.lexpr.type.str) is not None:
-            truth = bool(s)
-        elif (i := node.lexpr.type.int) is not None:
-            truth = bool(i)
-        else:
+        truth = utils.eval_static_true(node.lexpr.type)
+        if truth is None:
             assert node.type.unbound
             node.type.unbound._static_kind = ast.types.Type.Behaviour.Bool
             return node
-
-        ignore_right = (node.op == "&&" and not truth) or (node.op == "||" and truth)
+        ignore_right = (not truth) if node.op == "&&" else truth
         short_result: ast.Expr
         if ignore_right:
-            short_result = cast(ast.Expr, ast.BoolExpr(truth)) if expects_bool else node.lexpr
+            short_result = ast.BoolExpr(truth) if expects_bool else node.lexpr
         else:
-            short_result = ast.StmtExpr([cast(ast.Stmt, ast.ExprStmt(node.lexpr))], expr=node.rexpr)
+            short_result = ast.StmtExpr([ast.ExprStmt(node.lexpr)], expr=node.rexpr)
         return self.visit_expr(short_result)
 
-    node.rexpr = self.visit_expr(node.rexpr)
+    is_logical = node.op in {"&&", "||"}
+    combined_facts = ConditionFacts()
+    if is_logical:
+        lf = utils.extract_condition_facts(self.ctx, node.lexpr)
+        is_and = node.op == "&&"
+        with utils.NarrowingScope(self.ctx) as scope:
+            scope.enter(lf.on_true if is_and else lf.on_false)
+            node.rexpr = self.visit_expr(node.rexpr)
+            rf = utils.extract_condition_facts(self.ctx, node.rexpr)
+            after_rhs = scope.leave()
+            merged = utils._copy_narrowings(scope.base)
+            utils.intersect_narrowings(merged, after_rhs)
+            scope.commit(merged)
+            combined_facts = utils.combine_logical_condition_facts(is_and, lf, rf, after_rhs)
+    else:
+        node.rexpr = self.visit_expr(node.rexpr)
     assert node.rexpr.type
 
     static_type: ast.types.Type | None = None
@@ -182,11 +199,14 @@ def typecheck_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr:
         )
 
     if result is None:
+        if is_logical and not combined_facts.empty():
+            self.ctx.cond_facts[id(node)] = combined_facts
         return node
-    result_expr = Codon.unwrap(result)
     if static_type:
-        result_expr.type = Codon.unwrap(static_type)
-    return result_expr
+        result.type = static_type
+    if is_logical and not combined_facts.empty():
+        self.ctx.cond_facts[id(result)] = combined_facts
+    return result
 
 
 def typecheck_chainbinary(self: TypeVisitor, node: ast.ChainBinaryExpr) -> ast.Expr:
@@ -202,7 +222,7 @@ def typecheck_chainbinary(self: TypeVisitor, node: ast.ChainBinaryExpr) -> ast.E
     expected_type: ast.types.Type | None = None
     if is_bool:
         expected_type = utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
-    items: List[ast.BinaryExpr] = []
+    items: list[ast.BinaryExpr] = []
     prev = ""
     for idx in range(1, len(node.exprs)):
         left: ast.Expr
@@ -218,7 +238,7 @@ def typecheck_chainbinary(self: TypeVisitor, node: ast.ChainBinaryExpr) -> ast.E
             assignment = ast.AssignStmt(ast.IdExpr(prev), rhs=node.exprs[idx][1].clone())
             # Chain temporaries must retain a static operand's literal type.
             assignment.set(ast.Attr.MaybeLiteral)
-            right = ast.StmtExpr([cast(ast.Stmt, assignment)], expr=ast.IdExpr(prev))
+            right = ast.StmtExpr([assignment], expr=ast.IdExpr(prev))
         items.append(
             ast.BinaryExpr(
                 left,
@@ -238,7 +258,7 @@ def typecheck_chainbinary(self: TypeVisitor, node: ast.ChainBinaryExpr) -> ast.E
     return self.visit_expr(final)
 
 
-def find_ellipsis(self: TypeVisitor, expr: ast.Expr) -> List[Tuple[int, ast.CallExpr]]:
+def find_ellipsis(self: TypeVisitor, expr: ast.Expr) -> list[tuple[int, ast.CallExpr]]:
     """
     Helper function that locates the pipe ellipsis within a collection of (possibly
     nested) CallExprs.
@@ -250,15 +270,14 @@ def find_ellipsis(self: TypeVisitor, expr: ast.Expr) -> List[Tuple[int, ast.Call
 
     if not isinstance(expr, ast.CallExpr):
         return []
-    call_expr = cast(ast.CallExpr, expr)
-    for arg_idx, arg in enumerate(call_expr.items):
+    for arg_idx, arg in enumerate(expr.items):
         arg_expr = arg.value
         if isinstance(arg_expr, ast.EllipsisExpr):
-            if cast(ast.EllipsisExpr, arg_expr).is_pipe():
-                return [(arg_idx, call_expr)]
+            if arg_expr.is_pipe():
+                return [(arg_idx, expr)]
         elif isinstance(arg_expr, ast.CallExpr):
             if layers := find_ellipsis(self, arg_expr):
-                layers.append((arg_idx, call_expr))
+                layers.append((arg_idx, expr))
                 return layers
     return []
 
@@ -275,39 +294,31 @@ def typecheck_pipe(self: TypeVisitor, node: ast.PipeExpr) -> ast.Expr:
 
     has_generator = False
 
-    # List of output types
-    # (e.g., for `a|>b|>c` it is `[type(a), type(a|>b), type(a|>b|>c)]`).
-    # Note: the generator types are completely preserved (i.e., not extracted)
-    node.in_types.clear()
-
     # Process the pipeline head
     node.items[0].expr = head = self.visit_expr(node.items[0].expr)
     input_type: ast.types.Type | None = head.type  # input type to the next stage
     assert input_type
 
-    input_u = Codon.unwrap(input_type)
-    node.in_types.append(input_u)
-    if input_u == Stdlib.Generator:
+    if input_type == Stdlib.Generator:
         has_generator = True
-        input_type = input_u.require_cls[0]
+        input_type = input_type.require_cls[0]
     done = head.done
     pipe_idx = 1
     while pipe_idx < len(node.items):
         pipe_expr = node.items[pipe_idx].expr
-        enclosing_stmtexpr: List[
+        enclosing_stmtexpr: list[
             ast.StmtExpr
         ] = []  # enclosing list so that we can replace pipe_expr
         core: ast.Expr = pipe_expr
         while isinstance(core, ast.StmtExpr):
             # handle StmtExpr (e.g., in partial calls)
-            stmt_core = cast(ast.StmtExpr, core)
-            enclosing_stmtexpr.append(stmt_core)
-            core = stmt_core.expr
+            enclosing_stmtexpr.append(core)
+            core = core.expr
 
         core_call: ast.CallExpr
         if isinstance(core, ast.CallExpr):
             # Case: a call. Find the position of the pipe ellipsis within it
-            core_call = cast(ast.CallExpr, core)
+            core_call = core
             ellipsis_pos = -1
             for arg_idx, arg in enumerate(core_call.items):
                 if isinstance(arg.value, ast.EllipsisExpr):
@@ -329,16 +340,16 @@ def typecheck_pipe(self: TypeVisitor, node: ast.PipeExpr) -> ast.Expr:
             ellipsis_pos = 0
 
         # Set the ellipsis type
-        ellipsis = cast(ast.EllipsisExpr, core_call.items[ellipsis_pos].value)
+        ellipsis = core_call.items[ellipsis_pos].value
+        assert isinstance(ellipsis, ast.EllipsisExpr)
         ellipsis.mode = ast.EllipsisExpr.Kind.Pipe
 
         # Don't unify unbound inType yet (it might become a generator that needs to be extracted)
         if not ellipsis.type:
             ellipsis.type = utils.instantiate_unbound(self.ctx)
         assert input_type
-        input_u = Codon.unwrap(input_type)
-        if not input_u.unbound:
-            ellipsis.type |= input_u
+        if not input_type.unbound:
+            ellipsis.type |= input_type
 
         # Transform the call. Because a transformation might wrap the ellipsis in layers,
         # make sure to extract these layers and move them to the pipeline.
@@ -368,26 +379,24 @@ def typecheck_pipe(self: TypeVisitor, node: ast.PipeExpr) -> ast.Expr:
         if core.type:
             item_type = node.items[pipe_idx].expr.type
             assert item_type
-            item_type |= Codon.unwrap(core.type)
+            item_type |= core.type
         node.items[pipe_idx].expr = core
         input_type = core.type
         if infer.realize(self.ctx, input_type) is None:
             done = False
         assert input_type
-        input_u = Codon.unwrap(input_type)
-        node.in_types.append(input_u)
 
         # Do not extract the generator in the last stage of a pipeline
-        if pipe_idx + 1 < len(node.items) and input_u == Stdlib.Generator:
+        if pipe_idx + 1 < len(node.items) and input_type == Stdlib.Generator:
             has_generator = True
-            input_type = input_u.require_cls[0]
+            input_type = input_type.require_cls[0]
         pipe_idx += 1
 
     assert node.type and input_type
     node.type |= (
-        cast(ast.types.Type, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.NoneType))
+        utils.get_stdlib_type(self.ctx, ast.types.Stdlib.NoneType)
         if has_generator
-        else Codon.unwrap(input_type)
+        else input_type
     )
     if done:
         node.done = True
@@ -418,8 +427,8 @@ def typecheck_index(self: TypeVisitor, node: ast.IndexExpr) -> ast.Expr:
             return node
         case ast.IndexExpr(expr=ast.IdExpr(value="Literal" | "Static")):
             raise TypecheckError(node, "expected 'int', 'bool' or 'str'")
-        case ast.IndexExpr(expr=ast.IdExpr(value="tuple")):
-            cast(ast.IdExpr, node.expr).value = ast.types.Stdlib.Tuple
+        case ast.IndexExpr(expr=tuple_id) if isinstance(tuple_id, ast.IdExpr) and tuple_id.value == "tuple":
+            tuple_id.value = ast.types.Stdlib.Tuple
 
     node.expr = self.visit_expr(node.expr)
 
@@ -427,37 +436,34 @@ def typecheck_index(self: TypeVisitor, node: ast.IndexExpr) -> ast.Expr:
     # IndexExpr[TupleExpr[i1, ..., iN]] for N > 1
     # The native tuple cast excludes lists and sets, which inherit TupleExpr here.
     is_tuple = Codon.is_exact_type(node.index, ast.TupleExpr)
-    items: List[ast.Expr] = (
-        list(cast(ast.TupleExpr, node.index).items) if is_tuple else [node.index]
+    items: list[ast.Expr] = (
+        list(node.index.items)
+        if is_tuple and isinstance(node.index, ast.TupleExpr)
+        else [node.index]
     )
     orig_index = node.index.clone()
     for idx, item in enumerate(items):
         if utils.is_type_expr(node.expr) and isinstance(item, ast.ListExpr):
-            item = ast.InstantiateExpr(
-                ast.IdExpr(ast.types.Stdlib.Tuple), items=list(cast(ast.ListExpr, item).items)
-            )
+            item = ast.InstantiateExpr(ast.IdExpr(ast.types.Stdlib.Tuple), items=list(item.items))
         items[idx] = self.visit_expr(item)
     if utils.is_type_expr(node.expr):
         cls = utils.extract_type(self.ctx, node.expr).cls
         if cls is None:
             return node
-        methods = utils.find_method(self.ctx, Codon.unwrap(cls), "__getitem__")
+        methods = utils.find_method(self.ctx, cls, "__getitem__")
         # enum_test / class_static_protocols: static __getitem__ is ordinary class
         # subscription; instance __getitem__ methods still allow generic T[...].
         if any(method.ast.has(ast.Attr.StaticMethod) for method in methods):
             return self.visit_expr(
                 ast.CallExpr(ast.DotExpr(node.expr, "__getitem__"), [node.index])
             )
-        # Special case: `A[[A, B], C]` -> `A[Tuple[A, B], C]` (e.g., in `Function[...]`)
+        # Special case: `A[[A, B], C]` -> `A[tuple[A, B], C]` (e.g., in `Function[...]`)
         return self.visit_expr(ast.InstantiateExpr(node.expr, items=items))
 
-    node.index = (
-        items[0] if not is_tuple and len(items) == 1 else cast(ast.Expr, ast.TupleExpr(items))
-    )
-    expr_type_opt = node.expr.cls
-    if expr_type_opt is None:
+    node.index = items[0] if not is_tuple and len(items) == 1 else ast.TupleExpr(items)
+    expr_type = node.expr.cls
+    if expr_type is None:
         return node  # Wait until the type becomes known
-    expr_type = Codon.unwrap(expr_type_opt)
 
     if (
         expr_type == ast.types.Stdlib.FixedDict
@@ -468,7 +474,6 @@ def typecheck_index(self: TypeVisitor, node: ast.IndexExpr) -> ast.Expr:
             return node
         fields = utils.get_record_fields(self.ctx, expr_type)
         field: utils.RecordField | None = None
-        # TODO: again, use next()
         for f in fields:
             if f.name == name:
                 field = f
@@ -482,7 +487,7 @@ def typecheck_index(self: TypeVisitor, node: ast.IndexExpr) -> ast.Expr:
                     ast.AssignStmt(ast.IdExpr(temporary), rhs=node.expr),
                     ast.ExprStmt(node.index),
                 ),
-                utils.get_record_field(ast.IdExpr(temporary), Codon.unwrap(field)),
+                utils.get_record_field(ast.IdExpr(temporary), field),
             )
         )
 
@@ -492,7 +497,7 @@ def typecheck_index(self: TypeVisitor, node: ast.IndexExpr) -> ast.Expr:
         self, expr_type, node.expr, orig_index
     )
     if is_static_tuple:
-        return Codon.unwrap(tuple_expression) if tuple_expression is not None else node
+        return tuple_expression if tuple_expression is not None else node
 
     # Case: normal __getitem__
     getitem_call = ast.CallExpr(ast.DotExpr(node.expr, member="__getitem__"), items=[node.index])
@@ -515,7 +520,7 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
         # Collapse Optional[Optional[...]] to Optional[] (handle NoneType as well).
         if member == ast.types.Stdlib.Optional or member == ast.types.Stdlib.NoneType:
             assert node.type and node.items[0].type
-            node.type |= Codon.unwrap(node.items[0].type)
+            node.type |= node.items[0].type
             return node.items[0]
     typ_raw: ast.types.Type
     if root_type == ast.types.Stdlib.Tuple:
@@ -525,17 +530,14 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
                 tail = ast.InstantiateExpr(
                     ast.IdExpr(ast.types.Stdlib.Tuple), items=list(node.items[1:])
                 )
-                ntuple = ast.InstantiateExpr(
-                    ast.IdExpr(Stdlib.NTuple), items=[first, cast(ast.Expr, tail)]
-                )
+                ntuple = ast.InstantiateExpr(ast.IdExpr(Stdlib.NTuple), items=[first, tail])
                 return self.visit_expr(ntuple)
         typ_raw = utils.instantiate(self.ctx, classes.generate_tuple(self.ctx, types_count))
     else:
         typ_raw = utils.instantiate(self.ctx, root_type, info=node.expr.info)
 
-    typ_opt = typ_raw.cls
-    assert typ_opt, f"unknown type: {node.expr}"
-    typ = Codon.unwrap(typ_opt)
+    typ = typ_raw.cls
+    assert typ, f"unknown type: {node.expr}"
     if not typ.union and types_count != len(typ):
         raise TypecheckError(
             node,
@@ -549,7 +551,7 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
         case (ast.IdExpr(value=ast.types.Stdlib.CallableTrait), _):
             # Case: CallableTrait[...] trait instantiation
             # CallableTrait error checking.
-            trait_types: List[ast.types.Type] = []
+            trait_types: list[ast.types.Type] = []
             for idx, param in enumerate(node.items):
                 node.items[idx] = self.visit_expr(param, enforce_type=True)
                 param_type = utils.extract_type(self.ctx, node.items[idx])
@@ -572,7 +574,7 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
             )
         case (_, True):  # union
             optional = False
-            union_types: List[ast.types.Type] = []
+            union_types: list[ast.types.Type] = []
             solo_type_expr: ast.Expr | None = None
             for idx, param in enumerate(node.items):
                 node.items[idx] = self.visit_expr(param, enforce_type=True)
@@ -580,7 +582,7 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
                 optional = optional or param_type == ast.types.Stdlib.Optional
                 optional = optional or param_type == ast.types.Stdlib.NoneType
                 if union := param_type.union:
-                    for generic in Codon.unwrap(union)[0].require_cls:
+                    for generic in union[0].require_cls:
                         union_types.append(generic)
                         optional = optional or generic == ast.types.Stdlib.Optional
                 elif param_type != ast.types.Stdlib.NoneType:
@@ -596,27 +598,24 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
                 if solo_type_expr is not None:
                     solo_type_expr = self.visit_expr(
                         ast.InstantiateExpr(
-                            ast.IdExpr(ast.types.Stdlib.Optional),
-                            items=[Codon.unwrap(solo_type_expr)],
+                            ast.IdExpr(ast.types.Stdlib.Optional), items=[solo_type_expr]
                         )
                     )
 
-            union_dict: Dict[str, ast.types.Type] = {}
+            union_dict: dict[str, ast.types.Type] = {}
             for union_type in union_types:
                 union_dict.setdefault(union_type.realized_name(), union_type)
             if not union_dict:
                 # All nones: None | None ...
                 res_expr = self.visit_expr(ast.IdExpr(ast.types.Stdlib.NoneType))
                 assert res_expr.type
-                node.type |= Codon.unwrap(res_expr.type)
+                node.type |= res_expr.type
                 result = res_expr
             elif len(union_dict) == 1:
                 # Union[T] = T. Note that we do not check for the same types here...
-                assert solo_type_expr is not None, f"type not detected: {node}"
-                res_expr = Codon.unwrap(solo_type_expr)
-                assert res_expr.type
-                node.type |= Codon.unwrap(res_expr.type)
-                result = res_expr
+                assert solo_type_expr is not None and solo_type_expr.type, f"type not detected: {node}"
+                node.type |= solo_type_expr.type
+                result = solo_type_expr
             else:
                 tuple_type = utils.instantiate(
                     self.ctx,
@@ -627,10 +626,9 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
                 union_tuple |= tuple_type
                 node.type |= utils.instantiate_type_var(self.ctx, typ)
             if (realized := infer.realize_expr_type(self.ctx, node.type)) and result is None:
-                realized_u = Codon.unwrap(realized)
                 result = ast.IdExpr(
-                    utils.extract_type(self.ctx, realized_u).realized_name(),
-                    type=realized_u,
+                    utils.extract_type(self.ctx, realized).realized_name(),
+                    type=realized,
                     done=True,
                 )
         case _:
@@ -657,25 +655,22 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
             # If the type is realizable, use the realized name instead of instantiation
             # (e.g. use Id("Ptr[u8]") instead of Instantiate(Ptr, {u8}))
             if (realized := infer.realize_expr_type(self.ctx, node.type)) and result is None:
-                realized_u = Codon.unwrap(realized)
                 result = ast.IdExpr(
-                    utils.extract_type(self.ctx, realized_u).realized_name(),
-                    type=realized_u,
+                    utils.extract_type(self.ctx, realized).realized_name(),
+                    type=realized,
                     done=True,
                 )
 
     # Handle side effects
     if not self.ctx.simple_types:
-        prepends: List[ast.Stmt] = []
+        prepends: list[ast.Stmt] = []
         for idx, param in enumerate(node.items):
             if utils.has_side_effect(param):
                 name = utils.get_temporary_var(self.ctx, "call")
                 assignment = ast.AssignStmt(
                     ast.IdExpr(name),
                     rhs=param,
-                    type_expr=(
-                        None if not param.type else utils.get_param_type(Codon.unwrap(param.type))
-                    ),
+                    type_expr=None if not param.type else utils.get_param_type(param.type),
                 )
                 front = self.visit_stmt(assignment)
                 node.items[idx] = self.visit_expr(ast.IdExpr(name), enforce_type=True)
@@ -683,8 +678,8 @@ def typecheck_instantiate(self: TypeVisitor, node: ast.InstantiateExpr) -> ast.E
         if prepends:
             if result is None:
                 return self.visit_expr(ast.StmtExpr(prepends, expr=node, type=node.type))
-            result = self.visit_expr(ast.StmtExpr(prepends, expr=Codon.unwrap(result)))
-    return node if result is None else Codon.unwrap(result)
+            result = self.visit_expr(ast.StmtExpr(prepends, expr=result))
+    return node if result is None else result
 
 
 def typecheck_slice(self: TypeVisitor, node: ast.SliceExpr) -> ast.Expr:
@@ -697,9 +692,9 @@ def typecheck_slice(self: TypeVisitor, node: ast.SliceExpr) -> ast.Expr:
     def none_call() -> ast.Expr:
         return ast.CallExpr(ast.IdExpr(ast.types.mangle(cls=Stdlib.Optional, func="__new__")))
 
-    start: ast.Expr = none_call() if node.start is None else Codon.unwrap(node.start)
-    stop: ast.Expr = none_call() if node.stop is None else Codon.unwrap(node.stop)
-    step: ast.Expr = none_call() if node.step is None else Codon.unwrap(node.step)
+    start: ast.Expr = none_call() if node.start is None else node.start
+    stop: ast.Expr = none_call() if node.stop is None else node.stop
+    step: ast.Expr = none_call() if node.step is None else node.step
     call = ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Slice), items=[start, stop, step])
     return self.visit_expr(call)
 
@@ -718,10 +713,10 @@ def evaluate_static_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr | 
         # Case: static strings
         if node.op == "!":
             if op_type.can_realize():
-                return self.visit_expr(ast.IntExpr(int(op_type.require_str == "")))
+                return self.visit_expr(ast.BoolExpr(op_type.require_str == ""))
             if unbound := node.type.unbound:
                 # Cannot be evaluated yet: just set the type
-                unbound._static_kind = ast.types.Type.Behaviour.Int
+                unbound._static_kind = ast.types.Type.Behaviour.Bool
         return None
     elif op_type.static_kind is ast.types.Type.Behaviour.Bool:
         # Case: static bools
@@ -741,12 +736,8 @@ def evaluate_static_unary(self: TypeVisitor, node: ast.UnaryExpr) -> ast.Expr | 
             elif node.op == "~":
                 value = ~value
             elif node.op == "!":
-                value = int(not bool(value))
-            return self.visit_expr(
-                cast(ast.Expr, ast.BoolExpr(bool(value)))
-                if node.op == "!"
-                else cast(ast.Expr, ast.IntExpr(value))
-            )
+                return self.visit_expr(ast.BoolExpr(not bool(value)))
+            return self.visit_expr(ast.IntExpr(value))
         if unbound := node.type.unbound:
             # Cannot be evaluated yet: just set the type
             unbound._static_kind = (
@@ -790,7 +781,7 @@ def evaluate_static_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr 
             # `"a" + "b"` -> `"ab"`
             lv, rv = left_type.str, right_type.str
             if lv is not None and rv is not None:
-                return self.visit_expr(ast.StringExpr(Codon.unwrap(lv) + Codon.unwrap(rv)))
+                return self.visit_expr(ast.StringExpr(lv + rv))
             if unbound := node.type.unbound:
                 # Cannot be evaluated yet: just set the type
                 unbound._static_kind = ast.types.Type.Behaviour.String
@@ -798,7 +789,7 @@ def evaluate_static_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr 
             # `"a" == "b"` -> `False` (also handles `!=`)
             lv, rv = left_type.str, right_type.str
             if lv is not None and rv is not None:
-                eq = Codon.unwrap(lv) == Codon.unwrap(rv)
+                eq = lv == rv
                 transformed = self.visit_expr(ast.BoolExpr(eq if node.op == "==" else not eq))
                 return transformed
             if unbound := node.type.unbound:
@@ -809,16 +800,8 @@ def evaluate_static_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr 
     if left_type.literal and right_type.literal:
         # Case: static integers
 
-        value = (
-            int(Codon.unwrap(left_type.bool))
-            if left_type.bool is not None
-            else left_type.require_int
-        )
-        right = (
-            int(Codon.unwrap(right_type.bool))
-            if right_type.bool is not None
-            else right_type.require_int
-        )
+        value = int(left_type.bool) if left_type.bool is not None else left_type.require_int
+        right = int(right_type.bool) if right_type.bool is not None else right_type.require_int
         if node.op == "<":
             value = int(value < right)
         elif node.op == "<=":
@@ -831,10 +814,6 @@ def evaluate_static_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr 
             value = int(value == right)
         elif node.op == "!=":
             value = int(value != right)
-        elif node.op == "&&":
-            value = right if value else value
-        elif node.op == "||":
-            value = value if value else right
         elif node.op == "+":
             value += right
         elif node.op == "-":
@@ -858,20 +837,18 @@ def evaluate_static_binary(self: TypeVisitor, node: ast.BinaryExpr) -> ast.Expr 
         else:
             assert False, f"unknown static operator {node.op}"
         comparisons = {"==", "!=", "<", "<=", ">", ">="}
-        both_bools = left_type.bool is not None and right_type.bool is not None
         literal: ast.Expr = (
             cast(ast.Expr, ast.BoolExpr(bool(value)))
-            if node.op in comparisons or (node.op in {"&&", "||"} and both_bools)
-            else cast(ast.Expr, ast.IntExpr(value))
+            if node.op in comparisons
+            else ast.IntExpr(value)
         )
         return self.visit_expr(literal)
 
     if unbound := node.type.unbound:
         comparisons = {"==", "!=", "<", "<=", ">", ">="}
-        both_bools = left_type.bool is not None and right_type.bool is not None
         unbound._static_kind = (
             ast.types.Type.Behaviour.Bool
-            if node.op in comparisons or (node.op in {"&&", "||"} and both_bools)
+            if node.op in comparisons
             else ast.types.Type.Behaviour.Int
         )
     return None
@@ -954,14 +931,12 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
     has_side_right = utils.has_side_effect(expr.rexpr)
 
     def wrap_side(value: ast.Expr) -> ast.Expr:
-        statements: List[ast.Stmt] = []
+        statements: list[ast.Stmt] = []
         if has_side_left:
             statements.append(ast.ExprStmt(expr.lexpr))
         if has_side_right:
             statements.append(ast.ExprStmt(expr.rexpr))
-        wrapped: ast.Expr = (
-            cast(ast.Expr, ast.StmtExpr(statements, expr=value)) if statements else value
-        )
+        wrapped: ast.Expr = ast.StmtExpr(statements, expr=value) if statements else value
         # C++ revisits the wrapped expression after lowering the comparison.
         return self.visit_expr(self.visit_expr(wrapped))
 
@@ -969,12 +944,28 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
     if isinstance(expr.rexpr, ast.NoneExpr):
         left_cls = utils.extract_class_type(self.ctx, expr.lexpr)
         if left_cls.union and not utils.is_type_expr(expr.lexpr):
-            return self.visit_expr(
+            transformed = self.visit_expr(
                 ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(ast.types.Stdlib.Union), "_isinstance"),
-                    [expr.lexpr, cast(ast.Expr, ast.IdExpr(ast.types.Stdlib.NoneType))],
+                    [expr.lexpr, ast.IdExpr(ast.types.Stdlib.NoneType)],
                 )
             )
+            members = left_cls.union.get_realization_types()
+            if len(members) == 2:
+                other: ast.types.Type | None = None
+                if members[0] == ast.types.Stdlib.NoneType:
+                    other = members[1]
+                elif members[1] == ast.types.Stdlib.NoneType:
+                    other = members[0]
+                if other and other.can_realize():
+                    utils.set_condition_facts(
+                        self.ctx,
+                        transformed,
+                        expr.lexpr,
+                        utils.get_stdlib_type(self.ctx, ast.types.Stdlib.NoneType),
+                        other,
+                    )
+            return transformed
         if left_cls == ast.types.Stdlib.NoneType:
             return wrap_side(ast.BoolExpr(True))
         if left_cls != ast.types.Stdlib.Optional:
@@ -983,27 +974,43 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
 
         # Special case: Optional[Optional[... Optional[NoneType]]...] == NoneType
         final_type: ast.types.Class | None = left_cls
-        while final_type and Codon.unwrap(final_type)[0] == ast.types.Stdlib.Optional:
-            final_type = Codon.unwrap(final_type)[0].cls
+        while final_type and final_type[0] == ast.types.Stdlib.Optional:
+            final_type = final_type[0].cls
         assert final_type
-        final_type = Codon.unwrap(final_type)[0].cls
+        final_type = final_type[0].cls
         if not final_type:
             expr.type |= utils.instantiate_unbound(
                 self.ctx, static_kind=ast.types.Type.Behaviour.Bool
             )
             return None
-        if Codon.unwrap(final_type) == ast.types.Stdlib.NoneType:
+        if final_type == ast.types.Stdlib.NoneType:
             return wrap_side(ast.BoolExpr(True))
 
         # lhs is optional: `return lhs.__has__().__invert__()`
         link = expr.type.unbound
         if link and not expr.type.is_runtime:
             link._static_kind = ast.types.Type.Behaviour.Runtime
-        return self.visit_expr(
+        inner = left_cls[0].cls
+        transformed = self.visit_expr(
             ast.CallExpr(
-                ast.DotExpr(ast.CallExpr(ast.DotExpr(expr.lexpr, "__has__")), "__invert__")
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Bool, func="__invert__")),
+                [
+                    ast.CallExpr(
+                        ast.IdExpr(ast.types.mangle(cls=Stdlib.Optional, func="__has__")),
+                        [expr.lexpr],
+                    )
+                ],
             )
         )
+        if inner and inner.can_realize():
+            utils.set_condition_facts(
+                self.ctx,
+                transformed,
+                expr.lexpr,
+                utils.get_stdlib_type(self.ctx, ast.types.Stdlib.NoneType),
+                inner,
+            )
+        return transformed
 
     # Check the type equality (operand types and __raw__ pointers must match).
     if utils.is_type_expr(expr.lexpr) and utils.is_type_expr(expr.rexpr):
@@ -1011,8 +1018,7 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
         rt_cls = utils.extract_type(self.ctx, expr.rexpr).cls
         if lt_cls is None or rt_cls is None:
             return None
-        lt_u, rt_u = Codon.unwrap(lt_cls), Codon.unwrap(rt_cls)
-        return wrap_side(ast.BoolExpr(lt_u.name == rt_u.name and lt_u.unify(rt_u, None) >= 0))
+        return wrap_side(ast.BoolExpr(lt_cls.name == rt_cls.name and lt_cls.unify(rt_cls, None) >= 0))
 
     lt_real = infer.realize(self.ctx, expr.lexpr.type)
     rt_real = infer.realize(self.ctx, expr.rexpr.type)
@@ -1021,7 +1027,7 @@ def transform_binary_is(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr | N
         expr.type |= utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
         return None
 
-    left_type, right_type = Codon.unwrap(lt_real).require_cls, Codon.unwrap(rt_real).require_cls
+    left_type, right_type = lt_real.require_cls, rt_real.require_cls
 
     def storage_name(typ: ast.types.Class) -> str:
         return (
@@ -1102,32 +1108,21 @@ def transform_binary_inplace_magic(
     magic, _ = get_magic(expr.op)
     left_type = expr.lexpr.cls
     assert left_type is not None, "lhs type not known"
-    left_u = Codon.unwrap(left_type)
     rhs_type: ast.types.Type | None = expr.rexpr.type
 
     method: ast.types.Function | None = None
     # Atomic operations: check if `lhs.__atomic_op__(Ptr[lhs], rhs)` exists
     if is_atomic:
         pointer = utils.instantiate(
-            self.ctx, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr), [left_u]
+            self.ctx, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr), [left_type]
         )
-        method = utils.best_method(
-            self.ctx,
-            left_u,
-            f"__atomic_{magic}__",
-            [cast(ast.types.Type | None, pointer), rhs_type],
-        )
+        method = utils.best_method(self.ctx, left_type, f"__atomic_{magic}__", [pointer, rhs_type])
         if method:
             expr.lexpr = ast.CallExpr(ast.IdExpr(Stdlib.PtrOf), items=[expr.lexpr])
 
     # In-place operations: check if `lhs.__iop__(lhs, rhs)` exists
     if not method and expr.in_place:
-        method = utils.best_method(
-            self.ctx,
-            left_u,
-            f"__i{magic}__",
-            [cast(ast.types.Type | None, left_u), rhs_type],
-        )
+        method = utils.best_method(self.ctx, left_type, f"__i{magic}__", [left_type, rhs_type])
     if method:
         result = ast.CallExpr(ast.IdExpr(method.func_name), items=[expr.lexpr, expr.rexpr])
         return self.visit_expr(result)
@@ -1163,8 +1158,8 @@ def transform_binary_magic(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr 
         return self.visit_expr(
             ast.StmtExpr(
                 [
-                    cast(ast.Stmt, ast.AssignStmt(ast.IdExpr(l_var), rhs=expr.lexpr)),
-                    cast(ast.Stmt, ast.AssignStmt(ast.IdExpr(r_var), rhs=expr.rexpr)),
+                    ast.AssignStmt(ast.IdExpr(l_var), rhs=expr.lexpr),
+                    ast.AssignStmt(ast.IdExpr(r_var), rhs=expr.rexpr),
                 ],
                 expr=ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(r_var), member=f"__{right_magic}__"),
@@ -1176,19 +1171,13 @@ def transform_binary_magic(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr 
         lt_cls = lt.cls
         rt_cls = rt.cls
         # Normal operations: check if `lhs.__magic__(lhs, rhs)` exists
-        if lt_cls and (
-            method := utils.best_method(
-                self.ctx, Codon.unwrap(lt_cls), f"__{magic}__", [lt_cls, rt_cls]
-            )
-        ):
+        if lt_cls and (method := utils.best_method(self.ctx, lt_cls, f"__{magic}__", [lt_cls, rt_cls])):
             # Normal case: `__magic__(lhs, rhs)`
             return self.visit_expr(
                 ast.CallExpr(ast.IdExpr(method.func_name), items=[expr.lexpr, expr.rexpr])
             )
         elif rt_cls and (
-            method := utils.best_method(
-                self.ctx, Codon.unwrap(rt_cls), f"__{right_magic}__", [rt_cls, lt_cls]
-            )
+            method := utils.best_method(self.ctx, rt_cls, f"__{right_magic}__", [rt_cls, lt_cls])
         ):
             # Right-side magics: check if `rhs.__rmagic__(rhs, lhs)` exists
             l_var = utils.get_temporary_var(self.ctx, "l")
@@ -1196,8 +1185,8 @@ def transform_binary_magic(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr 
             return self.visit_expr(
                 ast.StmtExpr(
                     [
-                        cast(ast.Stmt, ast.AssignStmt(ast.IdExpr(l_var), rhs=expr.lexpr)),
-                        cast(ast.Stmt, ast.AssignStmt(ast.IdExpr(r_var), rhs=expr.rexpr)),
+                        ast.AssignStmt(ast.IdExpr(l_var), rhs=expr.lexpr),
+                        ast.AssignStmt(ast.IdExpr(r_var), rhs=expr.rexpr),
                     ],
                     expr=ast.CallExpr(
                         ast.IdExpr(method.func_name), [ast.IdExpr(r_var), ast.IdExpr(l_var)]
@@ -1209,7 +1198,7 @@ def transform_binary_magic(self: TypeVisitor, expr: ast.BinaryExpr) -> ast.Expr 
         # otherwise lose valid arithmetic. Try declared/reflected methods first to
         # preserve Optional's own operations, including None-aware equality.
         # TODO: refactor visit() not to error on bad call so that it can be reused.
-        elif lt_cls == ast.types.Stdlib.Optional:
+        elif lt_cls is not None and lt_cls == Stdlib.Optional:
             unwrapped = ast.BinaryExpr(
                 self.visit_expr(
                     ast.CallExpr(ast.IdExpr(ast.types.Stdlib.OptionalUnwrap), [expr.lexpr])
@@ -1230,7 +1219,7 @@ def transform_static_tuple_index(
     tuple_type: ast.types.Class,
     expr: ast.Expr,
     index: ast.Expr,
-) -> Tuple[bool, ast.Expr | None]:
+) -> tuple[bool, ast.Expr | None]:
     """
     Given a tuple type and the expression `expr[index]`, check if an `index` is static
     (integer or slice). If so, statically extract the specified tuple item or a
@@ -1238,40 +1227,31 @@ def transform_static_tuple_index(
     Works only on normal tuples and partial functions.
     """
 
-    # TODO: remove
-    def ok(val: ast.Expr | None) -> Tuple[bool, ast.Expr | None]:
-        return True, val
-
-    def nope() -> Tuple[bool, ast.Expr | None]:
-        return False, None
-
     assert expr.type
     is_static_str = expr.type.static_kind is ast.types.Type.Behaviour.String
     if is_static_str and not expr.type.can_realize():
-        return ok(None)
+        return True, None
     if not is_static_str:
         if not tuple_type.is_tuple:
-            return nope()
+            return False, None
         if tuple_type != ast.types.Stdlib.Tuple:
             if tuple_type == ast.types.Stdlib.Optional:
                 if new_tuple := tuple_type[0].cls:
                     unwrapped = self.visit_expr(
                         ast.CallExpr(ast.IdExpr(ast.types.Stdlib.OptionalUnwrap), items=[expr])
                     )
-                    return transform_static_tuple_index(
-                        self, Codon.unwrap(new_tuple), unwrapped, index
-                    )
-                return ok(None)
-            return nope()
+                    return transform_static_tuple_index(self, new_tuple, unwrapped, index)
+                return True, None
+            return False, None
 
-    def get_integer(value: ast.Expr | None, default: int) -> Tuple[bool, int]:
+    def get_integer(value: ast.Expr | None, default: int) -> tuple[bool, int]:
         """Extract the static integer value from expression"""
         if value is None:
             return True, default
-        result = self.visit_expr(Codon.unwrap(value).clone())
+        result = self.visit_expr(value.clone())
         assert result.type
         if (i := result.type.int) is not None:
-            return True, Codon.unwrap(i)
+            return True, i
         return False, default
 
     str_value = expr.type.require_str if is_static_str else ""
@@ -1285,17 +1265,16 @@ def transform_static_tuple_index(
         start = translate_index(self, int_val, stop)
     elif isinstance(index, ast.SliceExpr):
         # Case: `tuple[int:int:int]`
-        idx_slice = cast(ast.SliceExpr, index)
-        start_ok, start = get_integer(idx_slice.start, start)
-        stop_ok, stop = get_integer(idx_slice.stop, stop)
-        step_ok, step = get_integer(idx_slice.step, step)
+        start_ok, start = get_integer(index.start, start)
+        stop_ok, stop = get_integer(index.stop, stop)
+        step_ok, step = get_integer(index.step, step)
         if not start_ok or not stop_ok or not step_ok:
-            return nope()
+            return False, None
 
         # Adjust slice indices (Python slicing rules)
-        if idx_slice.step and idx_slice.start is None:
+        if index.step and index.start is None:
             start = 0 if step > 0 else size - 1
-        if idx_slice.step and idx_slice.stop is None:
+        if index.step and index.stop is None:
             stop = size if step > 0 else -(size + 1)
         start_ref = [start]
         stop_ref = [stop]
@@ -1303,7 +1282,7 @@ def transform_static_tuple_index(
         start, stop = start_ref[0], stop_ref[0]
         multiple = True
     else:
-        return nope()
+        return False, None
 
     # Static string slicing
     if is_static_str:
@@ -1312,33 +1291,33 @@ def transform_static_tuple_index(
             if not multiple
             else "".join(str_value[i] for i in range(start, stop, step))
         )
-        return ok(self.visit_expr(ast.StringExpr(value)))
+        return True, self.visit_expr(ast.StringExpr(value))
     if not multiple:
         literal = tuple_type[start].literal if tuple_type.literal_tuple else None
         if literal:
-            val_expr: ast.Expr = Codon.unwrap(literal).get_static_expr()
+            val_expr: ast.Expr = literal.get_static_expr()
             if utils.has_side_effect(expr):
                 val_expr = ast.StmtExpr(ast.ExprStmt(expr), val_expr)
-            return ok(self.visit_expr(val_expr))
-        return ok(self.visit_expr(ast.DotExpr(expr, member=class_fields[start].name)))
+            return True, self.visit_expr(val_expr)
+        return True, self.visit_expr(ast.DotExpr(expr, member=class_fields[start].name))
 
     # Tuple slicing: generate a sub-tuple
     name = ast.IdExpr(utils.get_temporary_var(self.ctx, "tup"))
     assignment = ast.AssignStmt(name, rhs=expr)
-    tuple_items: List[ast.Expr] = []
+    tuple_items: list[ast.Expr] = []
     for idx in range(start, stop, step):
         if idx < 0 or idx >= size:
             raise TypecheckError(
                 self.ctx.node_stack[-1],
                 f"tuple index out of range (expected 0..{size - 1}, got instead {idx})",
             )
-        tuple_items.append(ast.DotExpr(cast(ast.Expr, name.clone()), member=class_fields[idx].name))
+        tuple_items.append(ast.DotExpr(name.clone(), member=class_fields[idx].name))
     classes.generate_tuple(self.ctx, len(tuple_items))
     result = ast.StmtExpr(
-        [cast(ast.Stmt, assignment)],
+        [assignment],
         expr=ast.CallExpr(ast.IdExpr(ast.types.Stdlib.Tuple), items=tuple_items),
     )
-    return ok(self.visit_expr(result))
+    return True, self.visit_expr(result)
 
 
 def translate_index(self: TypeVisitor, idx: int, length: int, clamp: bool = False):
@@ -1361,7 +1340,7 @@ def translate_index(self: TypeVisitor, idx: int, length: int, clamp: bool = Fals
 
 
 def slice_adjust_indices(
-    self: TypeVisitor, length: int, start: List[int], stop: List[int], step: int
+    self: TypeVisitor, length: int, start: list[int], stop: list[int], step: int
 ) -> int:
     """
     Follow Python slice indexing rules for static tuple indices.

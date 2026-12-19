@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from ...bridge import Dict, Enum, List
+
+from ...bridge import Enum
 
 
 @dataclass(init=False, eq=False)
@@ -45,12 +46,12 @@ class TranslateContext:
     """C++: codon/parser/visitors/translate/translate_ctx.h:43, translate_ctx.cpp:16. IR translation variable table."""
 
     cache: object
-    map: Dict[str, List[TranslateItem]]
-    stack: List[List[str]]
+    map: dict[str, list[TranslateItem]]
+    stack: list[list[str]]
     # Function bases, IR series (blocks), and sequence items for attributes.
-    bases: List[object]
-    series: List[object]
-    seq_items: List[List[object]]
+    bases: list[object]
+    series: list[object]
+    seq_items: list[list[object]]
     # Main/current JIT cell, and first user statement after its runtime preamble.
     main_func: object | None
     main_user_start: object | None

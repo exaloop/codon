@@ -1,7 +1,6 @@
 import sys
 import time
 from pathlib import Path
-from typing import cast
 
 from .bridge import CODON
 
@@ -23,13 +22,13 @@ def main_codon(argv):
             node = parser.parse(file=file)
             assert isinstance(node, ast.Stmt)
             cache = cache.Cache(root)
-            cache.scope(cast(ast.Stmt, node))
+            cache.scope(node)
 
             from .passes import typecheck
 
             typecheck.typecheck_program(
                 cache,
-                cast(ast.Stmt, node),
+                node,
                 early_defines=cache.options.get_early_defines(),
                 file=file,
             )

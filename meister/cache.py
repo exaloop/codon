@@ -399,6 +399,8 @@ class Cache:
     generated_tuple_names: list[list[str]]
     py_module: object | None = None
     _timings: dict[str, float]
+    deferred_realizations: dict[str, set[types.Type]]
+    nested_functions: dict[str, str]
 
     def __init__(
         self,
@@ -464,6 +466,8 @@ class Cache:
         self.type_ctx = type_ctx or TypeContext(self, ".root")
         self.codegen_ctx = codegen_ctx
         self.pending_realizations = set() if pending_realizations is None else pending_realizations
+        self.deferred_realizations = {}
+        self.nested_functions = {}
         self.custom_block_stmts = {} if custom_block_stmts is None else custom_block_stmts
         self.custom_expr_stmts = {} if custom_expr_stmts is None else custom_expr_stmts
         self.options = (

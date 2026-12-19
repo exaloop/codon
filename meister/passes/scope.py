@@ -2,10 +2,9 @@ import copy
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import cast
 
 from .. import ast
-from ..bridge import CODON, Any, Codon
+from ..bridge import CODON, Any, Literal
 from ..cache import Cache
 from ..error import ScopeError
 
@@ -65,6 +64,48 @@ class Bindings(ast.Node.Attribute):
 
 
 @dataclass(init=False)
+class LoopMutations(ast.Node.Attribute):
+    vars: set[str]
+    fields: set[str]
+    has_calls: bool
+
+    def __init__(
+        self,
+        vars: set[str] | None = None,
+        fields: set[str] | None = None,
+        has_calls: bool = False,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.vars = set() if vars is None else vars
+        self.fields = set() if fields is None else fields
+        self.has_calls = has_calls
+
+    def empty(self) -> bool:
+        return not self.vars and not self.fields and not self.has_calls
+
+    def merge(self, other: LoopMutations):
+        self.vars.update(other.vars)
+        self.fields.update(other.fields)
+        self.has_calls = self.has_calls or other.has_calls
+
+    def dump_fields(self) -> list[tuple[str, str]]:
+        return [
+            ("vars", repr(sorted(self.vars))),
+            ("fields", repr(sorted(self.fields))),
+            ("has_calls", repr(self.has_calls)),
+        ]
+
+    def clone_attr(self) -> Any:
+        cloned = LoopMutations(
+            vars=self.vars.copy(),
+            fields=self.fields.copy(),
+            has_calls=self.has_calls,
+        )
+        return Any(cloned) if CODON else cloned
+
+
+@dataclass(init=False)
 class ScopeContext:
     @dataclass
     class Block:
@@ -119,6 +160,7 @@ class ScopeContext:
     temp_scope: bool = False
     # Time to track positions of assignments and references to them.
     time: int = 0
+    loop_mutations: list[LoopMutations]
 
     def __init__(
         self,
@@ -149,6 +191,7 @@ class ScopeContext:
         self.renames = [{}] if renames is None else renames
         self.temp_scope = temp_scope
         self.time = time
+        self.loop_mutations = []
 
     def get_scope(self) -> list[int]:
         return [block.id for block in self.scope]
@@ -191,13 +234,25 @@ class ScopingVisitor(ast.NodeVisitor):
         )
         self.ctx.scope.pop()
 
+    @contextmanager
+    def loop_mutation_scope(self, loop: ast.Stmt | None):
+        self.ctx.loop_mutations.append(LoopMutations())
+        try:
+            yield
+        finally:
+            muts = self.ctx.loop_mutations.pop()
+            if not muts.empty():
+                if self.ctx.loop_mutations:
+                    self.ctx.loop_mutations[-1].merge(muts)
+                if loop is not None:
+                    loop.set(ast.Attr.LoopMutations, muts)
+
     def visit(self, node):
         if node:
-            n = Codon.unwrap(node)
-            if isinstance(n, ast.Stmt):
+            if isinstance(node, ast.Stmt):
                 self.ctx.time += 1
-                n.set(ast.Attr.ExprTime, self.ctx.time)
-            return n.accept(self)
+                node.set(ast.Attr.ExprTime, self.ctx.time)
+            return node.accept(self)
 
     def visit_IdExpr(self, node: ast.IdExpr):
         if self.ctx.assignment and self.ctx.temp_scope:
@@ -218,6 +273,8 @@ class ScopingVisitor(ast.NodeVisitor):
         # Disable assignment in all cases (to handle a.x, y = b)
         with self.ctx.substitute("assignment", None):
             self.generic_visit(node)
+        if assignment and self.ctx.loop_mutations:
+            self.ctx.loop_mutations[-1].fields.add(node.member)
         # Only deduce assignments.
         if assignment and self.ctx.class_deduce[0]:
             match node.expr:
@@ -225,9 +282,21 @@ class ScopingVisitor(ast.NodeVisitor):
                     self.ctx.class_deduce[1].add(node.member)
 
     def visit_IndexExpr(self, node: ast.IndexExpr):
+        if self.ctx.assignment is not None and self.ctx.loop_mutations:
+            self.ctx.loop_mutations[-1].has_calls = True
         # Disable assignment in all cases (to handle a[x], y = b)
         with self.ctx.substitute("assignment", None):
             self.generic_visit(node)
+
+    def visit_CallExpr(self, node: ast.CallExpr):
+        if self.ctx.loop_mutations:
+            self.ctx.loop_mutations[-1].has_calls = True
+        self.generic_visit(node)
+
+    def visit_PipeExpr(self, node: ast.PipeExpr):
+        if self.ctx.loop_mutations:
+            self.ctx.loop_mutations[-1].has_calls = True
+        self.generic_visit(node)
 
     def visit_GeneratorExpr(self, node: ast.GeneratorExpr):
         with self.ctx.substitute("temp_scope", True):
@@ -268,7 +337,10 @@ class ScopingVisitor(ast.NodeVisitor):
         )
         visitor = ScopingVisitor(ctx=inner)
         for arg in node.items:
-            visitor.bind_name(arg.name.lstrip("*"), arg, source=node)
+            param_name = arg.name.lstrip("*")
+            for rm in inner.renames:
+                rm.pop(param_name, None)
+            visitor.bind_name(param_name, arg, source=node)
             if arg.default:
                 self.visit(arg.default)
         inner.scope.pop()
@@ -344,20 +416,36 @@ class ScopingVisitor(ast.NodeVisitor):
             case _:
                 self.visit(pattern)
 
+    def visit_AssignMemberStmt(self, node: ast.AssignMemberStmt):
+        if self.ctx.loop_mutations:
+            self.ctx.loop_mutations[-1].fields.add(node.member)
+        self.generic_visit(node)
+
+    def visit_DelStmt(self, node: ast.DelStmt):
+        if self.ctx.loop_mutations:
+            if isinstance(node.expr, ast.IdExpr):
+                self.ctx.loop_mutations[-1].vars.add(node.expr.value)
+            else:
+                self.ctx.loop_mutations[-1].has_calls = True
+        self.generic_visit(node)
+
     def visit_WhileStmt(self, node: ast.WhileStmt):
-        seen: set[str] = set()
-        with self.conditional(node.suite):
-            self.ctx.scope[-1].seen_names = set()
-            self.visit(node.cond)
-            seen.update(Codon.unwrap(self.ctx.scope[-1].seen_names))
-        for var in seen:
-            self.dominate(var)
-        with self.conditional(node.suite):
-            self.ctx.scope[-1].seen_names = set()
-            self.visit(node.suite)
-            seen.update(Codon.unwrap(self.ctx.scope[-1].seen_names))
-        for var in seen:
-            self.dominate(var)
+        with self.loop_mutation_scope(node):
+            seen: set[str] = set()
+            with self.conditional(node.suite):
+                self.ctx.scope[-1].seen_names = set()
+                self.visit(node.cond)
+                if self.ctx.scope[-1].seen_names is not None:
+                    seen.update(self.ctx.scope[-1].seen_names)
+            for var in seen:
+                self.dominate(var)
+            with self.conditional(node.suite):
+                self.ctx.scope[-1].seen_names = set()
+                self.visit(node.suite)
+                if self.ctx.scope[-1].seen_names is not None:
+                    seen.update(self.ctx.scope[-1].seen_names)
+            for var in seen:
+                self.dominate(var)
         with self.conditional(node.else_suite):
             self.visit(node.else_suite)
 
@@ -366,15 +454,16 @@ class ScopingVisitor(ast.NodeVisitor):
         self.visit(node.decorator)
         for arg in node.omp_args:
             self.visit(arg.value)
-        seen, seen_def = set(), set()
-        with self.conditional(node.suite):
-            seen_def = self.ctx.scope[-1].seen_names = set()
-            with self.ctx.substitute("assignment", node):
-                self.visit(node.var)
-            seen = self.ctx.scope[-1].seen_names = set()
-            self.visit(node.suite)
-        for var in seen - seen_def:
-            self.dominate(var)
+        with self.loop_mutation_scope(node):
+            seen, seen_def = set(), set()
+            with self.conditional(node.suite):
+                seen_def = self.ctx.scope[-1].seen_names = set()
+                with self.ctx.substitute("assignment", node):
+                    self.visit(node.var)
+                seen = self.ctx.scope[-1].seen_names = set()
+                self.visit(node.suite)
+            for var in seen - seen_def:
+                self.dominate(var)
         with self.conditional(node.else_suite):
             self.visit(node.else_suite)
 
@@ -400,13 +489,20 @@ class ScopingVisitor(ast.NodeVisitor):
             case ast.ImportStmt(what=ast.IdExpr(value="*")) if self.ctx.fn_scope:
                 raise ScopeError(node, "import * only allowed at module level")
             # dylib C imports
-            case ast.ImportStmt(from_expr=ast.IdExpr(value="C"), what=ast.DotExpr(expr=what)):
+            case ast.ImportStmt(from_expr=ast.IdExpr(value="C"), what=ast.DotExpr(expr=what, member=member)):
                 self.visit(what)
+                self.bind_name(node.as_ or member, node)
             case ast.ImportStmt(as_="", what=ast.IdExpr(value="*")):
                 pass
             case ast.ImportStmt(as_=""):
-                with self.ctx.substitute("assignment", node):
-                    self.visit(node.what or node.from_expr)
+                target = node.what or node.from_expr
+                while isinstance(target, ast.DotExpr):
+                    target = target.expr
+                if isinstance(target, ast.IdExpr):
+                    self.bind_name(target.value, node)
+                else:
+                    with self.ctx.substitute("assignment", node):
+                        self.visit(target)
             case _:
                 self.bind_name(node.as_, node)
         for arg in node.args:
@@ -433,6 +529,11 @@ class ScopingVisitor(ast.NodeVisitor):
         self.visit(node.finally_suite)
 
     def visit_YieldStmt(self, node: ast.YieldStmt):
+        if self.ctx.fn_scope:
+            self.ctx.fn_scope.set(ast.Attr.IsGenerator)
+        self.visit(node.expr)
+
+    def visit_YieldFromStmt(self, node: ast.YieldFromStmt):
         if self.ctx.fn_scope:
             self.ctx.fn_scope.set(ast.Attr.IsGenerator)
         self.visit(node.expr)
@@ -481,15 +582,15 @@ class ScopingVisitor(ast.NodeVisitor):
                 # Append default generic Self
                 node.items[0].type = ast.IdExpr("Self")
             if node.items[0].type is not None:
-                first = Codon.unwrap(node.items[0].type)
+                first = node.items[0].type
                 if (
                     isinstance(first, ast.IdExpr)
-                    and cast(ast.IdExpr, first).value == "Self"
+                    and first.value == "Self"
                     and not any(p.name == "Self" for p in node.items)
                 ):
                     node.add_param(ast.Param("Self", ast.IdExpr(ast.types.Stdlib.Type)))
         if not any(
-            isinstance(d, ast.IdExpr) and cast(ast.IdExpr, d).value == "overload"
+            isinstance(d, ast.IdExpr) and d.value == "overload"
             for d in node.decorators
         ):
             self.bind_name(node.name, node)
@@ -502,9 +603,14 @@ class ScopingVisitor(ast.NodeVisitor):
         if self.ctx.in_class and node.items:
             inner.class_deduce = (node.items[0].name, set())
         visitor = ScopingVisitor(ctx=inner)
+        for rm in inner.renames:
+            rm.pop(node.name, None)
         visitor.bind_name(node.name, node)
         for arg in node.items:
-            visitor.bind_name(arg.name.lstrip("*"), node, source=arg)
+            param_name = arg.name.lstrip("*")
+            for rm in inner.renames:
+                rm.pop(param_name, None)
+            visitor.bind_name(param_name, node, source=arg)
             if arg.default:
                 self.visit(arg.default)
         inner.scope.pop()
@@ -525,7 +631,7 @@ class ScopingVisitor(ast.NodeVisitor):
             capture = inner.child_captures.get(name)
             if capture is None:
                 capture = inner.captures.get(name)
-            elif Codon.unwrap(capture) is Bindings.Scope.Nonlocal:
+            if capture is Bindings.Scope.Nonlocal:
                 attr.bindings[name].is_nonlocal = True
                 self.ctx.child_captures[name] = Bindings.Scope.Nonlocal
         node.set(ast.Attr.Bindings, attr)
@@ -540,6 +646,10 @@ class ScopingVisitor(ast.NodeVisitor):
         if self.ctx.in_class:
             return
         source = source or node
+        if self.ctx.loop_mutations and not (
+            isinstance(source, ast.AssignStmt) and source.rhs is None
+        ):
+            self.ctx.loop_mutations[-1].vars.add(name)
         capture = self.ctx.captures.get(name)
         if capture is Bindings.Scope.Read:
             if self.ctx.fn_scope:

@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 
 from . import ast
-from .bridge import Codon
 
 
 @dataclass(init=False)
@@ -22,7 +21,6 @@ class ErrorMessage:
         self.info = ast.Node.SrcInfo()
         self.error_code = error_code
         if info is not None:
-            info = Codon.unwrap(info)
             if isinstance(info, ast.Node):
                 self.info = info.info
             elif isinstance(info, ast.Node.SrcInfo):

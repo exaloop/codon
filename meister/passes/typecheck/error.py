@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, cast
 
 from ... import ast, cache
 from ...ast.types import Stdlib
-from ...bridge import Codon, List
 from ...error import TypecheckError
 from . import utils
 from .ctx import Item
@@ -26,7 +25,7 @@ def typecheck_assert(self: TypeVisitor, node: ast.AssertStmt) -> ast.Stmt:
 
     message: ast.Expr = ast.StringExpr("")
     if node.message:
-        message = ast.CallExpr(ast.IdExpr(Stdlib.String), items=[Codon.unwrap(node.message)])
+        message = ast.CallExpr(ast.IdExpr(Stdlib.String), items=[node.message])
     base = self.ctx.base
     is_test = bool(self.ctx.in_function and base and base.func and base.func.has(ast.Attr.Test))
     call = ast.CallExpr(
@@ -34,17 +33,11 @@ def typecheck_assert(self: TypeVisitor, node: ast.AssertStmt) -> ast.Stmt:
             ast.IdExpr(Stdlib.Internal),
             member="seq_assert_test" if is_test else "seq_assert",
         ),
-        items=[
-            cast(ast.Expr, ast.StringExpr(node.info.file)),
-            cast(ast.Expr, ast.IntExpr(node.info.line)),
-            message,
-        ],
+        items=[ast.StringExpr(node.info.file), ast.IntExpr(node.info.line), message],
     )
     statement = ast.IfStmt(
         ast.UnaryExpr("!", expr=node.expr),
-        if_suite=cast(ast.Stmt, ast.ExprStmt(call))
-        if is_test
-        else cast(ast.Stmt, ast.ThrowStmt(call)),
+        if_suite=cast(ast.Stmt, ast.ExprStmt(call)) if is_test else ast.ThrowStmt(call),
     )
     return self.visit_stmt(statement)
 
@@ -68,135 +61,166 @@ def typecheck_try(self: TypeVisitor, node: ast.TryStmt) -> ast.Stmt:
     raise```
     """
 
-    with self.ctx.substitute("block_level", self.ctx.block_level + 1):
-        node.suite = (
-            ast.SuiteStmt.wrap(self.visit_stmt(Codon.unwrap(node.suite))) if node.suite else None
-        )
+    with utils.NarrowingScope(self.ctx) as scope:
+        with self.ctx.substitute("block_level", self.ctx.block_level + 1):
+            node.suite = ast.SuiteStmt.wrap(self.visit_stmt(node.suite)) if node.suite else None
+        after_try = scope.leave()
 
-    catches: List[ast.TryStmt.Except] = []
-    python_catch_body = ast.SuiteStmt()
-    python_catch = ast.WhileStmt(ast.BoolExpr(True), suite=python_catch_body)
-    done = bool(node.suite and node.suite.done)
-    for catch in node.items:
-        value: Item | None = None
-        if catch.var:
-            if not catch.has(ast.Attr.ExprDominated) and not catch.has(ast.Attr.ExprDominatedUsed):
-                value = self.ctx.add_item(
-                    utils.get_unmangled_name(self.ctx, catch.var),
-                    self.ctx.generate_canonical_name(catch.var),
-                    utils.instantiate_unbound(self.ctx),
-                    self.ctx.time,
-                )
-            elif catch.has(ast.Attr.ExprDominatedUsed):
-                value = self.ctx[catch.var]
-                catch.attributes.pop(ast.Attr.ExprDominatedUsed, None)
-                catch.set(ast.Attr.ExprDominated)
-                catch.suite = ast.SuiteStmt(
-                    ast.AssignStmt(
-                        ast.IdExpr(
-                            utils.get_unmangled_name(self.ctx, catch.var) + cache.VAR_USED_SUFFIX
-                        ),
-                        rhs=ast.BoolExpr(True),
-                        update=ast.AssignStmt.Mode.Update,
-                    ),
-                    catch.suite,
-                )
-            else:
-                value = self.ctx[catch.var]
-            catch.var = value.canonical
-        if catch.exc:
-            catch.exc = self.visit_expr(catch.exc)
-        exception_class = (
-            None if catch.exc is None else utils.extract_class_type(self.ctx, catch.exc)
-        )
-        if exception_class and exception_class == Stdlib.PyObject:
-            if not node.has(ast.Attr.TryPyVar):
-                # Transform python.Error exceptions
-                node.set(ast.Attr.TryPyVar, utils.get_temporary_var(self.ctx, "pyexc"))
-            py_var = node.get(ast.Attr.TryPyVar, str, "") or ""
+        # Make everything potentially stale (any mutation/call in try may have
+        # occurred before the exception was raised).
+        except_base = utils._copy_narrowings(scope.base)
+        utils.intersect_narrowings(except_base, after_try)
+        joined_post = utils._copy_narrowings(except_base)
+
+        catches: list[ast.TryStmt.Except] = []
+        python_catch_body = ast.SuiteStmt()
+        python_catch = ast.WhileStmt(ast.BoolExpr(True), suite=python_catch_body)
+        done = bool(node.suite and node.suite.done)
+        for catch in node.items:
+            value: Item | None = None
             if catch.var:
-                catch.suite = ast.SuiteStmt(
-                    ast.AssignStmt(
-                        ast.IdExpr(catch.var), rhs=ast.DotExpr(ast.IdExpr(py_var), member="pytype")
-                    ),
-                    catch.suite,
-                )
-            catch.suite = ast.SuiteStmt(
-                ast.IfStmt(
-                    ast.CallExpr(
-                        ast.IdExpr(Stdlib.IsInstance),
-                        items=[
-                            cast(ast.Expr, ast.DotExpr(ast.IdExpr(py_var), member="pytype")),
-                            Codon.unwrap(catch.exc),
-                        ],
-                    ),
-                    if_suite=ast.SuiteStmt(catch.suite, ast.BreakStmt()),
-                )
-            )
-            python_catch_body.add(catch.suite)
-        elif exception_class and exception_class == ast.types.Stdlib.PyError:
-            if not node.has(ast.Attr.TryPyVar):
-                # Transform PyExc exceptions
-                node.set(ast.Attr.TryPyVar, utils.get_temporary_var(self.ctx, "pyexc"))
-            py_var = node.get(ast.Attr.TryPyVar, str, "") or ""
-            if catch.var:
-                catch.suite = ast.SuiteStmt(
-                    ast.AssignStmt(ast.IdExpr(catch.var), rhs=ast.IdExpr(py_var)),
-                    catch.suite,
-                )
-            catch.suite = ast.SuiteStmt(catch.suite, ast.BreakStmt())
-            python_catch_body.add(catch.suite)
-        else:
-            if catch.exc:
-                # Handle all other exceptions
-                catch.exc = self.visit_expr(catch.exc, enforce_type=True)
-                exception_type = utils.extract_class_type(self.ctx, catch.exc)
-                if not any(
-                    parent == ast.types.Stdlib.BaseException
-                    for parent in utils.get_mro(self.ctx, exception_type)
+                if (
+                    not catch.has(ast.Attr.ExprDominated)
+                    and not catch.has(ast.Attr.ExprDominatedUsed)
+                    and not catch.has(ast.Attr.AutoGenerated)
                 ):
-                    raise TypecheckError(catch.exc, f"invalid exception type {exception_type}")
-                if value:
-                    value.type |= utils.extract_type(self.ctx, exception_type)
+                    value = self.ctx.add_item(
+                        utils.get_unmangled_name(self.ctx, catch.var),
+                        self.ctx.generate_canonical_name(catch.var),
+                        utils.instantiate_unbound(self.ctx),
+                        self.ctx.time,
+                    )
+                elif catch.has(ast.Attr.ExprDominatedUsed):
+                    value = self.ctx[catch.var]
+                    catch.attributes.pop(ast.Attr.ExprDominatedUsed, None)
+                    catch.set(ast.Attr.ExprDominated)
+                    catch.suite = ast.SuiteStmt(
+                        ast.AssignStmt(
+                            ast.IdExpr(
+                                utils.get_unmangled_name(self.ctx, catch.var)
+                                + cache.VAR_USED_SUFFIX
+                            ),
+                            rhs=ast.BoolExpr(True),
+                            update=ast.AssignStmt.Mode.Update,
+                        ),
+                        catch.suite,
+                    )
+                else:
+                    value = self.ctx[catch.var]
+                catch.var = value.canonical
+            if catch.exc:
+                catch.exc = self.visit_expr(catch.exc)
+            exception_class = (
+                None if catch.exc is None else utils.extract_type(self.ctx, catch.exc).cls
+            )
+            if exception_class and exception_class == Stdlib.PyObject:
+                assert catch.exc is not None
+                if not node.has(ast.Attr.TryPyVar):
+                    # Transform python.Error exceptions
+                    node.set(ast.Attr.TryPyVar, utils.get_temporary_var(self.ctx, "pyexc"))
+                py_var = node.get(ast.Attr.TryPyVar, str, "") or ""
+                if catch.var:
+                    catch.suite = ast.SuiteStmt(
+                        ast.AssignStmt(
+                            ast.IdExpr(catch.var),
+                            rhs=ast.DotExpr(ast.IdExpr(py_var), member="pytype"),
+                        ),
+                        catch.suite,
+                    )
+                catch.suite = ast.SuiteStmt(
+                    ast.IfStmt(
+                        ast.CallExpr(
+                            ast.IdExpr(Stdlib.IsInstance),
+                            items=[ast.DotExpr(ast.IdExpr(py_var), member="pytype"), catch.exc],
+                        ),
+                        if_suite=ast.SuiteStmt(catch.suite, ast.BreakStmt()),
+                    )
+                )
+                python_catch_body.add(catch.suite)
+            elif (
+                exception_class
+                and exception_class == ast.types.Stdlib.PyError
+                and not catch.has(ast.Attr.AutoGenerated)
+            ):
+                if not node.has(ast.Attr.TryPyVar):
+                    # Transform PyExc exceptions
+                    node.set(ast.Attr.TryPyVar, utils.get_temporary_var(self.ctx, "pyexc"))
+                py_var = node.get(ast.Attr.TryPyVar, str, "") or ""
+                if catch.var:
+                    catch.suite = ast.SuiteStmt(
+                        ast.AssignStmt(ast.IdExpr(catch.var), rhs=ast.IdExpr(py_var)),
+                        catch.suite,
+                    )
+                catch.suite = ast.SuiteStmt(catch.suite, ast.BreakStmt())
+                python_catch_body.add(catch.suite)
+            else:
+                if catch.exc:
+                    # Handle all other exceptions
+                    catch.exc = self.visit_expr(catch.exc, enforce_type=True)
+                    exception_type = utils.extract_type(self.ctx, catch.exc).cls
+                    if exception_type:
+                        cls_data = utils.get_class(self.ctx, exception_type)
+                        if not cls_data or not any(
+                            parent == ast.types.Stdlib.BaseException for parent in cls_data.mro
+                        ):
+                            raise TypecheckError(
+                                catch.exc, f"invalid exception type {exception_type}"
+                            )
+                        if value:
+                            value.type |= utils.extract_type(self.ctx, exception_type)
+                    else:
+                        done = False
 
+                scope.enter(from_map=except_base)
+                with self.ctx.substitute("block_level", self.ctx.block_level + 1):
+                    catch.suite = (
+                        ast.SuiteStmt.wrap(self.visit_stmt(catch.suite)) if catch.suite else None
+                    )
+                after_catch = scope.leave()
+                if not utils.stmt_always_exits(catch.suite):
+                    utils.intersect_narrowings(joined_post, after_catch)
+                done = done and (catch.exc is None or catch.exc.done)
+                done = done and bool(catch.suite and catch.suite.done)
+                catches.append(catch)
+
+        if python_catch_body.items:
+            # Process PyError catches
+            py_var = node.get(ast.Attr.TryPyVar, str, "") or ""
+            python_catch_body.add(ast.ThrowStmt())
+            python_exception = self.visit_expr(
+                ast.IdExpr(ast.types.Stdlib.PyError), enforce_type=True
+            )
+            catch = ast.TryStmt.Except(python_exception, var=py_var, suite=python_catch)
+            catch.set(ast.Attr.AutoGenerated)
+            self.ctx.add_item(
+                py_var, py_var, utils.extract_type(self.ctx, python_exception), self.ctx.time
+            )
+            scope.enter(from_map=except_base)
             with self.ctx.substitute("block_level", self.ctx.block_level + 1):
                 catch.suite = (
-                    ast.SuiteStmt.wrap(self.visit_stmt(Codon.unwrap(catch.suite)))
-                    if catch.suite
-                    else None
+                    ast.SuiteStmt.wrap(self.visit_stmt(catch.suite)) if catch.suite else None
                 )
-            done = done and (catch.exc is None or catch.exc.done)
-            done = done and bool(catch.suite and catch.suite.done)
+            after_catch = scope.leave()
+            if not utils.stmt_always_exits(catch.suite):
+                utils.intersect_narrowings(joined_post, after_catch)
+            done = done and bool(catch.exc and catch.exc.done and catch.suite and catch.suite.done)
             catches.append(catch)
 
-    if python_catch_body.items:
-        # Process PyError catches
-        py_var = node.get(ast.Attr.TryPyVar, str, "") or ""
-        python_catch_body.add(ast.ThrowStmt())
-        python_exception = self.visit_expr(ast.IdExpr(ast.types.Stdlib.PyError), enforce_type=True)
-        catch = ast.TryStmt.Except(python_exception, var=py_var, suite=python_catch)
-        self.ctx.add_item(
-            py_var, py_var, utils.extract_type(self.ctx, python_exception), self.ctx.time
-        )
-        with self.ctx.substitute("block_level", self.ctx.block_level + 1):
-            catch.suite = (
-                ast.SuiteStmt.wrap(self.visit_stmt(Codon.unwrap(catch.suite)))
-                if catch.suite
-                else None
-            )
-        done = done and bool(catch.exc and catch.exc.done and catch.suite and catch.suite.done)
-        catches.append(catch)
+        node.items = catches
+        if node.else_suite:
+            scope.enter(from_map=after_try)
+            with self.ctx.substitute("block_level", self.ctx.block_level + 1):
+                node.else_suite = ast.SuiteStmt.wrap(self.visit_stmt(node.else_suite))
+            done = done and bool(node.else_suite and node.else_suite.done)
+            after_else = scope.leave()
+            if not utils.stmt_always_exits(node.else_suite):
+                utils.intersect_narrowings(joined_post, after_else)
 
-    node.items = catches
-    if node.else_suite:
-        with self.ctx.substitute("block_level", self.ctx.block_level + 1):
-            node.else_suite = ast.SuiteStmt.wrap(self.visit_stmt(Codon.unwrap(node.else_suite)))
-        done = done and bool(node.else_suite and node.else_suite.done)
+        scope.commit(joined_post)
+
     if node.finally_suite:
         with self.ctx.substitute("block_level", self.ctx.block_level + 1):
-            node.finally_suite = ast.SuiteStmt.wrap(
-                self.visit_stmt(Codon.unwrap(node.finally_suite))
-            )
+            node.finally_suite = ast.SuiteStmt.wrap(self.visit_stmt(node.finally_suite))
         done = done and bool(node.finally_suite and node.finally_suite.done)
     if done:
         node.done = True
@@ -214,26 +238,26 @@ def typecheck_throw(self: TypeVisitor, node: ast.ThrowStmt) -> ast.Stmt:
     if not node.expr:
         node.done = True
         return node
-    node.expr = self.visit_expr(Codon.unwrap(node.expr))
+    node.expr = self.visit_expr(node.expr)
     setter = ast.types.mangle("std.internal.types.error", cls="BaseException", func="_set_header")
     head = utils.get_head_expr(node.expr)
     initialized = (
         isinstance(head, ast.CallExpr)
-        and isinstance(cast(ast.CallExpr, head).expr, ast.IdExpr)
-        and cast(ast.IdExpr, cast(ast.CallExpr, head).expr).value == setter
+        and isinstance(head.expr, ast.IdExpr)
+        and head.expr.value == setter
     )
     # Cause staging can wrap the header in a StmtExpr. Recognize it on later passes
     # so neither exception construction nor header initialization is repeated.
     # Internal explicit rethrows also retain the original exception's metadata.
     if not node.has(ast.Attr.Internal) and not initialized:
-        exception = Codon.unwrap(node.expr)
+        exception = node.expr
         cause_raw: ast.Expr = (
-            Codon.unwrap(node.from_expr)
+            node.from_expr
             if node.from_expr is not None
             else ast.CallExpr(ast.IdExpr(ast.types.Stdlib.NoneType))
         )
         cause = self.visit_expr(cause_raw)
-        setup: List[ast.Stmt] = []
+        setup: list[ast.Stmt] = []
         # `raise Error from cause()` evaluates cause() before constructing Error().
         # Save raw operands in source order before normalizing classes to instances;
         # in particular, a failing cause expression must not run Error's constructor.
@@ -249,20 +273,20 @@ def typecheck_throw(self: TypeVisitor, node: ast.ThrowStmt) -> ast.Stmt:
             exception = self.visit_expr(ast.CallExpr(exception))
         if utils.is_type_expr(cause):
             cause = self.visit_expr(ast.CallExpr(cause))
-        header = ast.CallExpr(
+        header: ast.Expr = ast.CallExpr(
             ast.IdExpr(setter),
             [
                 exception,
-                cast(ast.Expr, ast.StringExpr(self.ctx.base_name)),
-                cast(ast.Expr, ast.StringExpr(node.info.file)),
-                cast(ast.Expr, ast.IntExpr(node.info.line)),
-                cast(ast.Expr, ast.IntExpr(node.info.col)),
+                ast.StringExpr(self.ctx.base_name),
+                ast.StringExpr(node.info.file),
+                ast.IntExpr(node.info.line),
+                ast.IntExpr(node.info.col),
                 cause,
             ],
         )
-        node.expr = self.visit_expr(
-            cast(ast.Expr, ast.StmtExpr(setup, header)) if setup else cast(ast.Expr, header)
-        )
+        if setup:
+            header = ast.StmtExpr(setup, header)
+        node.expr = self.visit_expr(header)
     if node.expr.done:
         node.done = True
     return node
@@ -318,7 +342,7 @@ def typecheck_with(self, node):
     """
     assert node.items, "stmt.items is empty"
     is_async = node.async_
-    content: List[ast.Stmt] = []
+    content: list[ast.Stmt] = []
     helper = lambda name: ast.IdExpr(
         ast.types.mangle("std.internal.types.error", cls="BaseException", func=name)
     )
@@ -341,11 +365,13 @@ def typecheck_with(self, node):
         def call_exit(exc_type: ast.Expr, exc_value: ast.Expr) -> ast.Expr:
             call = ast.CallExpr(
                 helper("_context_aexit" if is_async else "_context_exit"),
-                [cast(ast.Expr, ast.IdExpr(exit_var)), exc_type, exc_value],
+                [ast.IdExpr(exit_var), exc_type, exc_value],
             )
-            return cast(ast.Expr, ast.AwaitExpr(call)) if is_async else cast(ast.Expr, call)
+            if is_async:
+                return ast.AwaitExpr(call)
+            return call
 
-        body: ast.Stmt = ast.SuiteStmt(content) if content else cast(ast.Stmt, node.suite.clone())
+        body: ast.Stmt = ast.SuiteStmt(content) if content else node.suite.clone()
         entry: ast.Stmt = ast.ExprStmt(enter)
         if target:
             entered = utils.get_temporary_var(self.ctx, "entered")
@@ -406,12 +432,7 @@ def typecheck_with(self, node):
         legacy = ast.TryStmt(body, finally_suite=ast.SuiteStmt(ast.ExprStmt(legacy_exit)))
         predicate = ast.CallExpr(
             helper("_context_exit_is_legacy_none"),
-            [cast(ast.Expr, ast.IdExpr(exit_var)), cast(ast.Expr, ast.BoolExpr(is_async))],
+            [ast.IdExpr(exit_var), ast.BoolExpr(is_async)],
         )
-        content = [
-            cast(ast.Stmt, assignment),
-            cast(ast.Stmt, save_exit),
-            entry,
-            cast(ast.Stmt, ast.IfStmt(predicate, legacy, full)),
-        ]
+        content = [assignment, save_exit, entry, ast.IfStmt(predicate, legacy, full)]
     return self.visit_stmt(ast.SuiteStmt(content))

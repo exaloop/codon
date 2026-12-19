@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 from ... import (
-    BodiedFunc, CallInstr, Const, ExtractInstr, FlowInstr, Func, IntConst,
+    BodiedFunc, CallInstr, Const, ExtractInstr, FlowInstr, Func, FuncType, IntConst,
     InternalFunc, Intrinsic, RecordType, RefType, SeriesFlow, TernaryInstr, Value, VarValue,
     cast,
 )
@@ -278,11 +278,26 @@ class Specializer:
             return None
         typ = self.get(context, call.front())
         method = cast(IntConst, call.back())
-        if typ and typ.runtime_info and method:
-            target = typ.runtime_info.methods.get(method.val)
-            if target and target.type is call.type:
-                return target
-        return None
+        if not typ or not typ.runtime_info or not method:
+            return None
+        target = typ.runtime_info.methods.get(method.val)
+        if not target:
+            return None
+        expected, actual = cast(FuncType, call.type), cast(FuncType, target.type)
+        if not expected or not actual:
+            return None
+        # A concrete receiver may replace the declared reference receiver.
+        if actual is not expected and (
+            actual.return_type is not expected.return_type
+            or actual.variadic != expected.variadic
+            or len(actual.arg_types) != len(expected.arg_types)
+            or not actual.arg_types
+            or not cast(RefType, expected.front())
+            or not cast(RefType, actual.front())
+            or any(a is not e for a, e in zip(actual.arg_types[1:], expected.arg_types[1:]))
+        ):
+            return None
+        return target
 
     def plan(self, context):
         info = self.body(context.source)

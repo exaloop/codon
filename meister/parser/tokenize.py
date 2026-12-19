@@ -1,6 +1,6 @@
 ### Codon tokenizer; f-string modes follow CPython 3.12 Parser/tokenizer.c.
 
-from ..bridge import ClassVar, Codon, Dict, Generator, List, Optional, Set, Tuple, static
+from ..bridge import ClassVar, Codon, Generator, static
 
 
 class Tokens:
@@ -175,16 +175,16 @@ class Tokens:
 class TokenInfo:
     type: int
     string: str
-    start: Tuple[int, int]
-    end: Tuple[int, int]
+    start: tuple[int, int]
+    end: tuple[int, int]
     line: str
 
     def __init__(
         self,
         type: int,
         string: str,
-        start: Tuple[int, int],
-        end: Tuple[int, int],
+        start: tuple[int, int],
+        end: tuple[int, int],
         line: str,
     ):
         self.type = type
@@ -209,7 +209,7 @@ class TokenInfo:
 
 
 class TokenPatterns:
-    specials: Dict[str, List[str]]
+    specials: dict[str, list[str]]
     tabsize: int
 
     @staticmethod
@@ -417,7 +417,7 @@ class TokenPatterns:
             return end
         return -1
 
-    def token_span(self, line: str, pos: int = 0) -> Optional[Tuple[int, int]]:
+    def token_span(self, line: str, pos: int = 0) -> tuple[int, int] | None:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)
         Hand-written equivalent of Token.match(line, pos).span()."""
         n = len(line)
@@ -452,7 +452,7 @@ class TokenPatterns:
         end = self._scan_plain_token(line, pos, False)
         return (start, end) if end >= 0 else None
 
-    def pseudo_token_span(self, line: str, pos: int = 0) -> Optional[Tuple[int, int]]:
+    def pseudo_token_span(self, line: str, pos: int = 0) -> tuple[int, int] | None:
         """(AI-generated specialized replacement of regex-based pseudotoken scanner.)
         Hand-written equivalent of PseudoToken.match(...).span(1)."""
         n = len(line)
@@ -490,7 +490,7 @@ class TokenPatterns:
 
 
 class TokenError(Exception):
-    args: Tuple[str, Tuple[int, int]]
+    args: tuple[str, tuple[int, int]]
 
     def __init__(self, *args):
         super().__init__(args[0])
@@ -498,7 +498,7 @@ class TokenError(Exception):
 
 
 class IndentationError(Exception):
-    args: Tuple[str, Tuple[str, int, int, str]]
+    args: tuple[str, tuple[str, int, int, str]]
 
     def __init__(self, *args):
         super().__init__(args[0])
@@ -545,9 +545,9 @@ class LiteralLexer:
         kind: int
         quote: str
         raw: bool
-        start: Tuple[int, int]
+        start: tuple[int, int]
         depth: int
-        brackets: List[str]
+        brackets: list[str]
         after_middle: bool
 
         def __init__(self, kind, quote, raw, start, depth=0):
@@ -564,11 +564,11 @@ class LiteralLexer:
     lnum: int
     pos: int
     patterns: TokenPatterns
-    lines: List[str]
+    lines: list[str]
     first_line: int
-    modes: List[FStringMode]
+    modes: list[FStringMode]
     pending_token: Optional[TokenInfo]
-    number_end: Tuple[int, int]
+    number_end: tuple[int, int]
     fstring_count: int
 
     def __init__(self, readline, line, lnum, pos, patterns):
@@ -839,7 +839,7 @@ class LiteralLexer:
 
 
 def _tokenize(readline, token_patterns) -> Generator[TokenInfo]:
-    str_prefix: Optional[TokenInfo] = None
+    str_prefix: TokenInfo | None = None
     number_end = (0, 0)
     # Keywords can immediately follow numbers without being Codon suffixes.
     space_keywords = {"if", "else", "and", "or", "in", "is", "not"}

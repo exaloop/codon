@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, cast
 
 from ... import ast, cache
 from ...ast.types import Stdlib
-from ...bridge import CODON, Codon, Dict, List, Tuple
+from ...bridge import CODON
 from ...error import TypecheckError
 from . import TypeContext, access, infer, utils
 
@@ -67,8 +67,7 @@ def prepare_vtables(ctx):
         cls, base = source.cls, destination.cls
         if cls is None or base is None or cls.is_tuple or base.is_tuple:
             return False
-        base_u = Codon.unwrap(base)
-        return any(parent.unify(base_u, None) >= 0 for parent in utils.get_mro(ctx, cls))
+        return any(parent.unify(base, None) >= 0 for parent in utils.get_mro(ctx, cls))
 
     def adapt_target(signature, receiver, target):
         # The thunk passes the original object.
@@ -97,9 +96,9 @@ def prepare_vtables(ctx):
         )
         if compatible:
             return target
-        params: List[ast.Param] = []
-        args: List[ast.CallExpr.Arg] = []
-        placeholders: List[ast.Expr] = []
+        params: list[ast.Param] = []
+        args: list[ast.CallExpr.Arg] = []
+        placeholders: list[ast.Expr] = []
         idx = generic_idx = 0
         for param in signature.ast.items:
             stars, source_name = param.get_name_with_stars()
@@ -143,10 +142,11 @@ def prepare_vtables(ctx):
         adapter.set(ast.Attr.ExprTime, ctx.time)
         visitor.visit_stmt(adapter)
         call = visitor.visit_expr(ast.CallExpr(ast.IdExpr(name), placeholders))
-        return cast(ast.CallExpr, call).expr.type.require_func
+        assert isinstance(call, ast.CallExpr)
+        return call.expr.type.require_func
 
     def virtual_arguments(signature, receiver):
-        args: List[ast.CallExpr.Arg] = []
+        args: list[ast.CallExpr.Arg] = []
         idx = generic_idx = 0
         for param in signature.ast.items:
             stars, name = param.get_name_with_stars()
@@ -193,26 +193,30 @@ def prepare_vtables(ctx):
         return args
 
     def find_target(
-        receiver: ast.types.Class, member: str, args: List[ast.CallExpr.Arg], require_own: bool
+        owner_class: ast.types.Class,
+        receiver: ast.types.Class,
+        member: str,
+        args: list[ast.CallExpr.Arg],
     ) -> ast.types.Function | None:
         methods = utils.matching_methods(
-            ctx, receiver, utils.find_method(ctx, receiver, member), args
+            ctx, receiver, utils.find_method(ctx, owner_class, member), args
         )
         for method in methods:
-            if not require_own or method.ast.get(ast.Attr.ParentClass, str) == receiver.name:
+            if method.ast.get(ast.Attr.ParentClass, str) == owner_class.name:
                 return method
         return None
 
     def realize_target(
         target: ast.types.Function,
-        args: List[ast.CallExpr.Arg],
+        args: list[ast.CallExpr.Arg],
         bound: ast.types.Type | None = None,
     ) -> ast.types.Function:
         request = ast.CallExpr(ast.IdExpr(target.func_name, type=bound), args)
         request.set(ast.Attr.Internal)
         call = visitor.visit_expr(request)
+        assert isinstance(call, ast.CallExpr)
         assert infer.realize(ctx, call.type), "cannot realize dispatch return type"
-        resolved = cast(ast.CallExpr, call).expr.type.require_func
+        resolved = call.expr.type.require_func
         assert resolved.can_realize(), "bad dispatch realization"
         return resolved
 
@@ -283,7 +287,7 @@ def prepare_vtables(ctx):
                     raise TypecheckError(
                         method.ast, f"no compatible virtual implementation of {base}.{member} for {receiver}",
                     )
-            adapted = adapt_target(method, receiver, Codon.unwrap(resolved))
+            adapted = adapt_target(method, receiver, resolved)
             realization.vtable[identifier] = adapted
             if not CODON:
                 realization.ir.runtime_info.methods[identifier] = (
@@ -314,14 +318,17 @@ def prepare_vtables(ctx):
                         break
                 if anchor < 0:
                     continue
+                runtime_receiver = realization.type
                 for candidate in mro[anchor + 1 :]:
-                    receiver = candidate.require_cls
-                    args = super_arguments(signature, receiver)
-                    target = find_target(receiver, member, args, True)
+                    owner_class = candidate.require_cls
+                    args = super_arguments(signature, runtime_receiver)
+                    target = find_target(owner_class, runtime_receiver, member, args)
                     if target is not None:
-                        resolved = realize_target(Codon.unwrap(target), args)
+                        resolved = realize_target(
+                            target, args, utils.instantiate(ctx, target, runtime_receiver)
+                        )
                         realization.vtable[identifier] = adapt_target(
-                            ctx.cache.super_call_signatures[identifier], receiver, resolved
+                            ctx.cache.super_call_signatures[identifier], runtime_receiver, resolved
                         )
                         adapted = realization.vtable[identifier]
                         if not CODON:
@@ -337,32 +344,28 @@ def prepare_vtables(ctx):
     for _, fn in sorted(ctx.cache.functions.items(), key=lambda x: x[0]):
         for _, realization in sorted(fn.realizations.items(), key=lambda x: x[0]):
             if realization.check_initialization and realization.ast is not None:
-                classes.check_field_initialization(
-                    ctx, realization.type, Codon.unwrap(realization.ast)
-                )
+                classes.check_field_initialization(ctx, realization.type, realization.ast)
 
 
 def realize_value_methods(ctx, visitor):
     requests = []
-    for method, count, fallback in [
-        ("__hash__", 1, "_unsupported_hash"),
-        ("__eq__", 2, "_unsupported_equal"),
-        ("value_dict", 1, ""),
+    pointer = None
+    for owner, method, adapter, fallback in [
+        ("Any", "__hash__", "_hash_value", "_unsupported_hash"),
+        ("Any", "__eq__", "_equal_values", "_unsupported_equal"),
+        ("TypeInfo", "value_dict", "_dict_value", ""),
+        ("Any", "__deepcopy__", "_deepcopy_value", "_unsupported_deepcopy"),
     ]:
-        owner = "TypeInfo" if method == "value_dict" else "Any"
         fn = utils.get_function(ctx, ast.types.mangle(cls=owner, func=method))
         if fn and fn.realizations:
-            requests.append(
-                (
-                    "_dict_value"
-                    if method == "value_dict"
-                    else "_hash_value"
-                    if method == "__hash__"
-                    else "_equal_values",
-                    count,
-                    fallback,
-                )
-            )
+            if pointer is None:
+                pointer = utils.get_class_field_types(ctx, utils.get_stdlib_type(ctx, Stdlib.Any))[0]
+            arg_types = [pointer]
+            if method == "__eq__":
+                arg_types.append(pointer)
+            elif method == "__deepcopy__":
+                arg_types.append(next(iter(fn.realizations.values())).type[1])
+            requests.append((adapter, arg_types, fallback))
     if not requests:
         return False
     pending = []
@@ -385,7 +388,9 @@ def realize_value_methods(ctx, visitor):
         if handle is None or handle in seen:
             continue
         seen.add(handle)
-        if handle.ast_type and handle.ast_type == ast.types.Stdlib.Any:
+        if handle.ast_type and (
+            handle.ast_type == Stdlib.Any or handle.ast_type == Stdlib.UnrealizedType
+        ):
             continue
         pending.extend(handle.get_used_types())
         info = handle.runtime_info
@@ -398,7 +403,7 @@ def realize_value_methods(ctx, visitor):
             for _, child in sorted(utils.get_class(ctx, name).realizations.items()):
                 if any(base.realized_name() == key for base in child.bases):
                     pending.append(child.ir)
-        for member, count, fallback in requests:
+        for member, arg_types, fallback in requests:
             if member == "_dict_value":
                 root = utils.get_stdlib_type(ctx, ast.types.Stdlib.Dict)
                 if not any(base.ast_type.require_cls.name == root.name for base in info.mro):
@@ -406,11 +411,19 @@ def realize_value_methods(ctx, visitor):
             identifier = value_method_id(ctx, member)
             if identifier in info.methods:
                 continue
-            pointer = utils.get_class_field_types(
-                ctx, utils.get_stdlib_type(ctx, ast.types.Stdlib.Any)
-            )[0]
-            args = [ast.NoneExpr(type=pointer, done=True) for _ in range(count)]
-            args.append(ast.IdExpr(key))
+            def realize_adapter(name):
+                args = [ast.NoneExpr(type=typ, done=True) for typ in arg_types]
+                args.append(ast.IdExpr(key))
+                call = visitor.visit_expr(
+                    ast.CallExpr(ast.IdExpr(ast.types.mangle(cls="TypeInfo", func=name)), args)
+                )
+                fn = call.expr.type.func if isinstance(call, ast.CallExpr) and call.expr.type else None
+                if fn is not None and infer.realize(ctx, fn):
+                    data = utils.get_function(ctx, fn)
+                    if data is not None and fn.realized_name() in data.realizations:
+                        return fn
+                raise TypecheckError(ctx.info, f"cannot realize value method '{name}'")
+
             contexts = {id(imp.ctx): imp.ctx for imp in ctx.cache.imports.values() if imp.ctx}
             # TODO: generalize this to be able to typecheck any fn/code blocks with error
             # recovery
@@ -422,11 +435,7 @@ def realize_value_methods(ctx, visitor):
                     if not real.ir
                 }
                 try:
-                    call = visitor.visit_expr(
-                        ast.CallExpr(
-                            ast.IdExpr(ast.types.mangle(cls="TypeInfo", func=member)), args
-                        )
-                    )
+                    resolved = realize_adapter(member)
                 except TypecheckError:
                     checkpoints.rollback()
                     for name, fn in ctx.cache.functions.items():
@@ -435,13 +444,8 @@ def realize_value_methods(ctx, visitor):
                                 del fn.realizations[real_key]
                     if not fallback:
                         raise
-                    call = visitor.visit_expr(
-                        ast.CallExpr(
-                            ast.IdExpr(ast.types.mangle(cls="TypeInfo", func=fallback)), args
-                        )
-                    )
-            realization.value_methods[identifier] = call.expr.type.require_func
-            resolved = call.expr.type.require_func
+                    resolved = realize_adapter(fallback)
+            realization.value_methods[identifier] = resolved
             info.methods[identifier] = (
                 utils.get_function(ctx, resolved).realizations[resolved.realized_name()].ir
             )
@@ -558,7 +562,7 @@ def generate_union_iterator_ast(ctx, fn):
         if element_type is not None:
             iterator = ast.CallExpr(
                 ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_iter_union")),
-                [cast(ast.Expr, iterator), cast(ast.Expr, Codon.unwrap(element_type).clone())],
+                [iterator, element_type.clone()],
             )
         condition = ast.BinaryExpr(
             ast.CallExpr(
@@ -587,18 +591,18 @@ def generate_union_binary_ast(ctx, fn):
         return None
     visitor = TypeVisitor(ctx)
     left, right = fn[0], fn[1]
-    left_types: List[ast.types.Type] = (
+    left_types: list[ast.types.Type] = (
         [cast(ast.types.Type, t) for t in left.require_union.get_realization_types()]
         if left.union
         else [left]
     )
-    right_types: List[ast.types.Type] = (
+    right_types: list[ast.types.Type] = (
         [cast(ast.types.Type, t) for t in right.require_union.get_realization_types()]
         if right.union
         else [right]
     )
-    candidates: List[Tuple[ast.Expr | None, ast.Expr]] = []
-    results: Dict[str, ast.types.Type] = {}
+    candidates: list[tuple[ast.Expr | None, ast.Expr]] = []
+    results: dict[str, ast.types.Type] = {}
     for left_tag, lt in enumerate(left_types):
         for right_tag, rt in enumerate(right_types):
             ctx.add_block()
@@ -624,7 +628,7 @@ def generate_union_binary_ast(ctx, fn):
                 results[result.realized_name()] = result
             finally:
                 ctx.pop_block()
-            values: List[ast.Expr] = []
+            values: list[ast.Expr] = []
             condition: ast.Expr | None = None
             for name, original, selected, tag in [
                 ("left", left, lt, left_tag),
@@ -645,14 +649,12 @@ def generate_union_binary_ast(ctx, fn):
                         ast.IntExpr(tag),
                     )
                     condition = (
-                        ast.BinaryExpr(Codon.unwrap(condition), "&&", matches)
+                        ast.BinaryExpr(condition, "&&", matches)
                         if condition is not None
                         else matches
                     )
                 values.append(value)
-            candidates.append(
-                (condition, cast(ast.Expr, ast.BinaryExpr(values[0], operation, values[1])))
-            )
+            candidates.append((condition, ast.BinaryExpr(values[0], operation, values[1])))
     # Keep a shared native result type, such as ndarray[bool] for array comparisons.
     # Arithmetic can return different dtypes across branches, requiring a result union.
     result_type = (
@@ -668,10 +670,10 @@ def generate_union_binary_ast(ctx, fn):
         if result_type is not None:
             value = ast.CallExpr(
                 ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_new")),
-                [value, cast(ast.Expr, Codon.unwrap(result_type).clone())],
+                [value, result_type.clone()],
             )
         assert condition is not None
-        suite.add(ast.IfStmt(Codon.unwrap(condition), ast.ReturnStmt(expr=value)))
+        suite.add(ast.IfStmt(condition, ast.ReturnStmt(expr=value)))
     # The original generated-method stub reports unsupported active operand pairs.
     suite.add(fn.ast.suite.clone())
     return suite
@@ -693,9 +695,10 @@ def generate_union_dispatch_ast(ctx, fn):
         return None
     visitor = TypeVisitor(ctx)
     union = fn[0].require_union
-    suite = cast(ast.SuiteStmt, utils.get_function(ctx, fn.func_name).ast.suite.clone())
+    suite = utils.get_function(ctx, fn.func_name).ast.suite.clone()
+    assert isinstance(suite, ast.SuiteStmt)
     is_call = fn[1] == ast.types.Stdlib.Tuple and fn[2] == ast.types.Stdlib.FixedDict
-    arguments: List[Tuple[str, ast.types.Type]] = []
+    arguments: list[tuple[str, ast.types.Type]] = []
     if is_call:
         arguments.extend(("", typ) for typ in fn[1].require_cls)
         keywords = fn[2].require_cls
@@ -721,8 +724,8 @@ def generate_union_dispatch_ast(ctx, fn):
             )
         return value
 
-    candidates: List[Tuple[ast.Expr, ast.Expr]] = []
-    results: Dict[str, ast.types.Type] = {}
+    candidates: list[tuple[ast.Expr, ast.Expr]] = []
+    results: dict[str, ast.types.Type] = {}
     for tag, typ in enumerate(union.get_realization_types()):
         condition = ast.BinaryExpr(
             ast.CallExpr(
@@ -750,7 +753,7 @@ def generate_union_dispatch_ast(ctx, fn):
 
             def inspect_signature(function: ast.types.Type, partial: ast.types.Class | None):
                 nonlocal matched
-                accepted: List[bool] = []
+                accepted: list[bool] = []
                 if utils.can_call(ctx, function, signature_args, partial, accepted) < 0:
                     return
                 matched = True
@@ -766,7 +769,7 @@ def generate_union_dispatch_ast(ctx, fn):
                         inspect_signature(utils.instantiate(ctx, method, typ.require_cls), None)
             if not matched:
                 preserve[:] = [False] * len(arguments)
-            selected: List[ast.types.Type | None] = [None for _ in range(len(arguments))]
+            selected: list[ast.types.Type | None] = [None for _ in range(len(arguments))]
 
             def dispatch(index, selected_condition):
                 if index < len(arguments):
@@ -835,12 +838,7 @@ def generate_union_dispatch_ast(ctx, fn):
                     )
                     for i, value in enumerate(selected)
                 ]
-                candidates.append(
-                    (
-                        cast(ast.Expr, selected_condition),
-                        cast(ast.Expr, ast.CallExpr(receiver.clone(), values)),
-                    )
-                )
+                candidates.append((selected_condition, ast.CallExpr(receiver.clone(), values)))
 
             dispatch(0, condition)
             continue
@@ -858,9 +856,7 @@ def generate_union_dispatch_ast(ctx, fn):
         if result:
             assert result.can_realize(), f"cannot realize {result!r}"
             results[result.realized_name()] = result
-            candidates.append(
-                (cast(ast.Expr, condition), cast(ast.Expr, ast.DotExpr(receiver, attr)))
-            )
+            candidates.append((condition, ast.DotExpr(receiver, attr)))
     wrapper = (
         ast.InstantiateExpr(
             ast.IdExpr(ast.types.Stdlib.Union),
@@ -873,7 +869,7 @@ def generate_union_dispatch_ast(ctx, fn):
         if wrapper is not None:
             value = ast.CallExpr(
                 ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_new")),
-                [value, cast(ast.Expr, Codon.unwrap(wrapper))],
+                [value, wrapper],
             )
         suite.add(ast.IfStmt(condition, ast.ReturnStmt(expr=value)))
     # Move the final check to the end
@@ -886,7 +882,7 @@ def generate_named_keys_ast(ctx: TypeContext, function: ast.types.Function):
     idx = utils.extract_func_generic(function).require_int
     if idx < 0 or idx >= len(ctx.cache.generated_tuple_names):
         raise TypecheckError(ctx.node_stack[-1], "bad namedkeys idx")
-    values: List[ast.Expr] = [
+    values: list[ast.Expr] = [
         cast(ast.Expr, ast.StringExpr(name)) for name in ctx.cache.generated_tuple_names[idx]
     ]
     return ast.SuiteStmt(ast.ReturnStmt(expr=ast.TupleExpr(values)))
@@ -897,7 +893,7 @@ def generate_tuple_mul_ast(function: ast.types.Function) -> ast.SuiteStmt | None
     tuple_type = function[0].cls
     if not tuple_type or tuple_type != ast.types.Stdlib.Tuple:
         return None
-    items: List[ast.Expr] = [
+    items: list[ast.Expr] = [
         cast(
             ast.Expr, ast.IndexExpr(ast.IdExpr(function.ast.items[0].name), index=ast.IntExpr(idx))
         )
@@ -975,12 +971,11 @@ def transform_named_tuple(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
     if len(expr.items) != 1:
         raise TypecheckError(expr, "namedtuple() takes 2 static arguments")
     # Construct the class statement
-    generics: List[ast.Param] = []
-    params: List[ast.Param] = []
-    orig_opt = expr.items[0].value.orig
-    if orig_opt is None or not isinstance(Codon.unwrap(orig_opt), ast.TupleExpr):
+    generics: list[ast.Param] = []
+    params: list[ast.Param] = []
+    original = expr.items[0].value.orig
+    if not isinstance(original, ast.TupleExpr):
         raise TypecheckError(expr, "namedtuple() takes 2 static arguments")
-    original = cast(ast.TupleExpr, Codon.unwrap(orig_opt))
     type_idx = 1
     for item in original.items:
         if isinstance(item, ast.StringExpr):
@@ -992,18 +987,13 @@ def transform_named_tuple(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
                     status=ast.Param.Status.Generic,
                 )
             )
-            params.append(
-                ast.Param(cast(ast.StringExpr, item).get_value(), type=ast.IdExpr(generic_name))
-            )
+            params.append(ast.Param(item.get_value(), type=ast.IdExpr(generic_name)))
             type_idx += 1
             continue
         if isinstance(item, ast.TupleExpr):
-            tup_item = cast(ast.TupleExpr, item)
-            if len(tup_item.items) == 2 and isinstance(tup_item.items[0], ast.StringExpr):
-                type_expr = self.visit_expr(tup_item.items[1], enforce_type=True)
-                params.append(
-                    ast.Param(cast(ast.StringExpr, tup_item.items[0]).get_value(), type=type_expr)
-                )
+            if len(item.items) == 2 and isinstance((name_expr := item.items[0]), ast.StringExpr):
+                type_expr = self.visit_expr(item.items[1], enforce_type=True)
+                params.append(ast.Param(name_expr.get_value(), type=type_expr))
                 continue
         raise TypecheckError(expr, "namedtuple() takes 2 static arguments")
     params.extend(generics)
@@ -1026,7 +1016,7 @@ def transform_functools_partial(self: TypeVisitor, expr: ast.CallExpr) -> ast.Ex
     from .call import transform_call_args
 
     arguments = list(expr.items)
-    prepends: List[ast.Stmt] = []
+    prepends: list[ast.Stmt] = []
     # Unpack only the prefix to find the proper target.
     # Remaining arguments must keep their context and evaluation order.
     while arguments and isinstance(arguments[0].value, ast.StarExpr):
@@ -1035,7 +1025,8 @@ def transform_functools_partial(self: TypeVisitor, expr: ast.CallExpr) -> ast.Ex
         if not transform_call_args(self, prefix, part):
             return None
         arguments = prefix.items + arguments[1:]
-        prepends.extend(cast(ast.Stmt, ast.ExprStmt(value)) for _, value in part.empty_expansions)
+        for _, value in part.empty_expansions:
+            prepends.append(ast.ExprStmt(value))
     if not arguments:
         raise TypecheckError(expr, "partial() takes 1 or more arguments")
     args = arguments[1:]
@@ -1067,12 +1058,12 @@ def transform_super_f(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
 
     base = self.ctx.base
     assert base.type and base.type.func
-    fn_type = Codon.unwrap(base.type.func)
+    fn_type = base.type.func
     # Find list of matching superf methods
-    supers: List[ast.types.Function] = []
+    supers: list[ast.types.Function] = []
     if not utils.is_dispatch_type(fn_type):
         if parent_name := fn_type.ast.get(ast.Attr.ParentClass, str):
-            parent_cls_data = utils.get_class(self.ctx, Codon.unwrap(parent_name))
+            parent_cls_data = utils.get_class(self.ctx, parent_name)
             if parent_cls_data:
                 if method_root := parent_cls_data.methods.get(
                     utils.get_unmangled_name(self.ctx, fn_type.func_name)
@@ -1084,12 +1075,12 @@ def transform_super_f(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
                             break
                         overload_fn = utils.get_function(self.ctx, overload)
                         if overload_fn and overload_fn.type:
-                            supers.append(Codon.unwrap(overload_fn.type))
+                            supers.append(overload_fn.type)
                     supers.reverse()
     if not supers:
         raise TypecheckError(expr, "no superf methods found")
-    assert len(expr.items) == 1 and isinstance(expr.items[0].value, ast.CallExpr), "bad superf call"
-    inner_call = cast(ast.CallExpr, expr.items[0].value)
+    inner_call = expr.items[0].value
+    assert len(expr.items) == 1 and isinstance(inner_call, ast.CallExpr), "bad superf call"
 
     new_args = [ast.CallExpr.Arg(arg.value) for arg in inner_call.items]
     methods = utils.matching_methods(
@@ -1113,18 +1104,15 @@ def transform_super(self: TypeVisitor) -> ast.Expr:
     base = self.ctx.base
     if base is None or base.type is None:
         raise TypecheckError(self.ctx.node_stack[-1], "no super methods found")
-    fn_type_opt = base.type.func
-    if not fn_type_opt:
+    fn_type = base.type.func
+    if not fn_type:
         raise TypecheckError(self.ctx.node_stack[-1], "no super methods found")
-    fn_type = Codon.unwrap(fn_type_opt)
     if not fn_type.ast or not fn_type.ast.has(ast.Attr.Method) or len(fn_type) == 0:
         raise TypecheckError(self.ctx.node_stack[-1], "no super methods found")
     self_type = fn_type[0].require_cls
     self_expr = ast.IdExpr(fn_type.ast.items[0].name, type=self_type)
     lexical: ast.types.Class = (
-        Codon.unwrap(fn_type.func_parent.cls)
-        if fn_type.func_parent and fn_type.func_parent.cls
-        else self_type
+        fn_type.func_parent.cls if fn_type.func_parent and fn_type.func_parent.cls else self_type
     )
     # Self may specialize an inherited method for a derived receiver. super()
     # must still start after the method's defining class, not after Self.
@@ -1149,14 +1137,14 @@ def transform_ptr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
         if not utils.extract_type(self.ctx, head).cls:
             return None
         if isinstance(head, ast.IdExpr):
-            value = self.ctx.find_at(cast(ast.IdExpr, head).value, self.ctx.time)
+            value = self.ctx.find_at(head.value, self.ctx.time)
             if value is None or not value.is_var():
                 raise TypecheckError(
                     expr, "__ptr__() only takes identifiers or fields rooted in identifiers as arguments"
                 )
             break
-        if isinstance(head, ast.DotExpr) and cast(ast.DotExpr, head).expr:
-            head = cast(ast.DotExpr, head).expr
+        if isinstance(head, ast.DotExpr) and head.expr:
+            head = head.expr
         else:
             raise TypecheckError(
                 expr, "__ptr__() only takes identifiers or fields rooted in identifiers as arguments"
@@ -1164,7 +1152,7 @@ def transform_ptr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
 
     assert expr.type and arg.type
     expr.type |= utils.instantiate(
-        self.ctx, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr), [Codon.unwrap(arg.type)]
+        self.ctx, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Ptr), [arg.type]
     )
     if arg.done:
         expr.done = True
@@ -1187,9 +1175,38 @@ def transform_array(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     return None
 
 
-def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
+def expand_class_info_or(
+    self: TypeVisitor, fn_name: str, src_obj: ast.Expr, targets: list[ast.Expr]
+) -> ast.Expr:
+    def make_bool(val: bool) -> ast.Expr:
+        res: ast.Expr = ast.BoolExpr(val)
+        if not utils.is_type_expr(src_obj) and utils.has_side_effect(src_obj):
+            return self.visit_expr(ast.StmtExpr(ast.ExprStmt(src_obj), res))
+        return self.visit_expr(res)
+
+    if not targets:
+        return make_bool(False)
+    bind: ast.Stmt | None = None
+    target_obj: ast.Expr = src_obj
+    if not utils.is_type_expr(src_obj) and utils.has_side_effect(src_obj):
+        tmp = utils.get_temporary_var(self.ctx, "inst")
+        bind = ast.AssignStmt(ast.IdExpr(tmp), src_obj)
+        target_obj = ast.IdExpr(tmp)
+    result: ast.Expr = ast.BoolExpr(False)
+    for t in targets:
+        result = ast.BinaryExpr(
+            result, "||", ast.CallExpr(ast.IdExpr(fn_name), [target_obj.clone(), t])
+        )
+    if bind is not None:
+        result = ast.StmtExpr(bind, result)
+    return self.visit_expr(result)
+
+
+def transform_is_instance(
+    self: TypeVisitor, expr: ast.CallExpr, allow_dynamic: bool = True
+) -> ast.Expr | None:
     """
-    Transform isinstance method to a static boolean expression.
+    Transform isinstance / static.isinstance method to a static or runtime boolean expression.
     Special cases:
     `isinstance(obj, ByVal)` is True if `type(obj)` is a tuple type
     `isinstance(obj, ByRef)` is True if `type(obj)` is a reference type
@@ -1199,144 +1216,454 @@ def transform_is_instance(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
     if unbound := expr.type.unbound:
         unbound._static_kind = ast.types.Type.Behaviour.Bool
 
-    # again to realize it
+    if allow_dynamic and expr.items[0].value:
+        expr.items[0].value.set(ast.Attr.ExprNoNarrow)
     obj_arg = expr.items[0].value = self.visit_expr(expr.items[0].value)
     assert obj_arg.type
     obj_type_opt = obj_arg.type.cls
-    if not obj_type_opt or not Codon.unwrap(obj_type_opt).can_realize():
+    if not obj_type_opt or not obj_type_opt.can_realize():
         return None
+    if allow_dynamic and expr.items[0].value:
+        expr.items[0].value.set(ast.Attr.ExprNoNarrow)
     obj_arg = expr.items[0].value = self.visit_expr(obj_arg)  # again to realize it
 
-    obj_type = utils.extract_class_type(self.ctx, Codon.unwrap(obj_type_opt))
+    obj_is_type = utils.is_type_expr(obj_arg)
+    fn_name = (
+        Stdlib.IsInstance
+        if allow_dynamic
+        else ast.types.mangle("std.internal.static", func="isinstance")
+    )
+
+    def make_bool(val: bool, src_obj: ast.Expr) -> ast.Expr:
+        res: ast.Expr = ast.BoolExpr(val)
+        if not utils.is_type_expr(src_obj) and utils.has_side_effect(src_obj):
+            return self.visit_expr(ast.StmtExpr(ast.ExprStmt(src_obj), res))
+        return self.visit_expr(res)
+
+    obj_type = utils.extract_class_type(self.ctx, obj_type_opt)
     type_expr = expr.items[1].value
-    match type_expr:
+    tup_expr: ast.TupleExpr | None = None
+    if isinstance(type_expr, ast.TupleExpr):
+        tup_expr = type_expr
+    elif isinstance(type_expr, ast.CallExpr) and isinstance(type_expr.orig, ast.TupleExpr):
+        tup_expr = type_expr.orig
+    if tup_expr is not None:
         # Handle `isinstance(obj, (type1, type2, ...))`
-        case ast.CallExpr(orig=ast.TupleExpr(items=items)):
-            result: ast.Expr = self.visit_expr(ast.BoolExpr(False))
-            for item in items:
-                result = self.visit_expr(
-                    ast.BinaryExpr(
-                        result,
-                        op="||",
-                        rexpr=ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), items=[obj_arg, item]),
-                    )
-                )
-            return result
+        targets = [item.clone() for item in tup_expr.items]
+        return expand_class_info_or(self, fn_name, obj_arg, targets)
 
     target_type = utils.extract_type(self.ctx, type_expr)
     if utils.is_type_expr(type_expr) and target_type == ast.types.Stdlib.Type:
-        return self.visit_expr(
-            ast.BoolExpr(utils.is_type_expr(obj_arg) or obj_type == ast.types.Stdlib.TypeWrap)
-        )
-    match type_expr:
-        case ast.IdExpr(value=value) if value == f"{Stdlib.Type}[{Stdlib.Tuple}]":
-            return self.visit_expr(ast.BoolExpr(obj_type == ast.types.Stdlib.Tuple))
-        case ast.IdExpr(value=value) if value == f"{Stdlib.Type}[{Stdlib.ByVal}]":
-            return self.visit_expr(ast.BoolExpr(obj_type.is_tuple))
-        case ast.IdExpr(value=value) if value == f"{Stdlib.Type}[{Stdlib.ByRef}]":
-            return self.visit_expr(ast.BoolExpr(not obj_type.is_tuple))
-        case _ if not target_type.union and obj_type.union:
-            union_types = Codon.unwrap(obj_type.union).get_realization_types()
-            if not utils.is_type_expr(obj_arg) and any(
-                member == ast.types.Stdlib.Optional for member in union_types
-            ):
-                return self.visit_expr(
-                    ast.CallExpr(
-                        ast.DotExpr(ast.IdExpr(ast.types.Stdlib.Union), "_isinstance"),
-                        [obj_arg, type_expr],
-                    )
+        return make_bool(obj_is_type or obj_type == ast.types.Stdlib.TypeWrap, obj_arg)
+    if isinstance(type_expr, ast.IdExpr):
+        if type_expr.value == f"{Stdlib.Type}[{Stdlib.ByVal}]":
+            return make_bool(obj_type.is_tuple, obj_arg)
+        if type_expr.value == f"{Stdlib.Type}[{Stdlib.ByRef}]":
+            return make_bool(not obj_type.is_tuple, obj_arg)
+        if type_expr.value == f"{Stdlib.Type}[{Stdlib.Tuple}]":
+            if (
+                not allow_dynamic
+                or obj_is_type
+                or (
+                    not obj_type.union
+                    and obj_type != ast.types.Stdlib.Optional
+                    and obj_type != ast.types.Stdlib.Any
                 )
-            matching_tag = -1
-            for idx, union_type in enumerate(union_types):
-                undo = ast.types.Type.UnifyContext()
-                score = target_type.unify(union_type, undo)
-                undo.undo()
-                if score >= 0:
-                    matching_tag = idx
-                    break
-            if matching_tag == -1:
-                return self.visit_expr(ast.BoolExpr(False))
+            ):
+                return make_bool(obj_type == ast.types.Stdlib.Tuple, obj_arg)
+    if type_expr.type == Stdlib.PyObject:
+        if allow_dynamic and not obj_is_type and obj_type == Stdlib.PyObject:
             return self.visit_expr(
-                ast.BinaryExpr(
-                    ast.CallExpr(
-                        ast.DotExpr(ast.IdExpr(ast.types.Stdlib.Union), "_get_tag"), [obj_arg]
-                    ),
-                    "==",
-                    ast.IntExpr(matching_tag),
+                ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle("std.internal.python", func="_isinstance")),
+                    items=[obj_arg, type_expr],
                 )
             )
-        case _ if type_expr.type == Stdlib.PyObject:
-            if obj_type == Stdlib.PyObject:
-                return self.visit_expr(
-                    ast.CallExpr(
-                        ast.IdExpr(ast.types.mangle("std.internal.python", func="_isinstance")),
-                        items=[obj_arg, type_expr],
-                    )
-                )
-            else:
-                return self.visit_expr(ast.BoolExpr(False))
+        return make_bool(False, obj_arg)
 
     type_expr = expr.items[1].value = self.visit_expr(type_expr, enforce_type=True)
-    target_cls_opt = utils.extract_type(self.ctx, type_expr).cls
+    target_type = utils.extract_type(self.ctx, type_expr)
+    target_cls = target_type.cls
     incomplete = self.ctx.cache.incomplete_classes
-    if not target_cls_opt:
+    if not target_cls or target_cls.name in incomplete or obj_type.name in incomplete:
         return None
-    target_cls = Codon.unwrap(target_cls_opt)
-    if target_cls.name in incomplete or obj_type.name in incomplete:
-        return None
-    if target_cls == ast.types.Stdlib.LiteralTuple and obj_type != ast.types.Stdlib.Any:
-        return self.visit_expr(ast.BoolExpr(obj_type.literal_tuple))
 
-    # Check type match
+    # Support isinstance(obj, LiteralTuple)
+    if target_cls == ast.types.Stdlib.LiteralTuple and (
+        not allow_dynamic
+        or obj_is_type
+        or (
+            obj_type != ast.types.Stdlib.Any
+            and not obj_type.union
+            and obj_type != ast.types.Stdlib.Optional
+        )
+    ):
+        return make_bool(obj_type.literal_tuple, obj_arg)
+
+    # Check exact / generic static type match
     if target_cls.name == obj_type.name:
-        undo = ast.types.Type.UnifyContext()
         storage = (
             utils.get_tuple_storage_type(self.ctx, obj_type)
             if obj_type.literal_tuple and not target_cls.literal_tuple
             else obj_type
         )
-        score = storage.unify(target_cls, undo)
-        undo.undo()
-        if score >= 0:
-            return self.visit_expr(ast.BoolExpr(True))
+        if utils.can_unify(storage, target_type):
+            return make_bool(True, obj_arg)
 
-    instance_call = "_isinstance"
-    if obj_type == ast.types.Stdlib.Any and not utils.is_type_expr(obj_arg):
-        return self.visit_expr(
+    # Support `isinstance(obj, T1 | T2)` / `isinstance(obj, Union[T1, T2])`
+    if (target_union := target_type.union) and target_union.can_realize():
+        union_targets: list[ast.Expr] = []
+        for m in target_union.get_realization_types():
+            rm = infer.realize(self.ctx, m)
+            if not rm or not rm.cls:
+                return None
+            union_targets.append(ast.IdExpr(rm.cls.realized_name()))
+        return expand_class_info_or(self, fn_name, obj_arg, union_targets)
+
+    # Compile-time RTTI superclass match
+    target_data = utils.get_class(self.ctx, target_cls)
+    obj_data = utils.get_class(self.ctx, obj_type)
+    if target_data and obj_data and target_data.has_rtti() and obj_data.has_rtti():
+        if utils.is_subtype_mro(self.ctx, obj_type, target_type):
+            return make_bool(True, obj_arg)
+
+    if not allow_dynamic or obj_is_type:
+        return make_bool(False, obj_arg)
+
+    # MatchKind: 0 = Never, 1 = Always, 2 = Dynamic
+    def classify(src: ast.types.Class | None, dst: ast.types.Type) -> int:
+        dst_cls = dst.cls
+        if not src or not dst_cls:
+            return 0
+        if (
+            dst_cls == ast.types.Stdlib.Tuple
+            and not dst_cls.generics
+            and src != ast.types.Stdlib.Any
+            and src != ast.types.Stdlib.Optional
+            and not src.union
+        ):
+            return 1 if src == ast.types.Stdlib.Tuple else 0
+        if (
+            dst_cls == ast.types.Stdlib.LiteralTuple
+            and src != ast.types.Stdlib.Any
+            and src != ast.types.Stdlib.Optional
+            and not src.union
+        ):
+            return 1 if src.literal_tuple else 0
+        if dst_cls.name == src.name:
+            storage = (
+                utils.get_tuple_storage_type(self.ctx, src)
+                if src.literal_tuple and not dst_cls.literal_tuple
+                else src
+            )
+            if utils.can_unify(storage, dst):
+                return 1
+            if not src.union:
+                return 0
+        if src == ast.types.Stdlib.Any:
+            return 2
+        if src == ast.types.Stdlib.Optional:
+            inner = src[0].cls
+            if not inner:
+                return 0
+            if inner == ast.types.Stdlib.NoneType:
+                return 1 if dst_cls == ast.types.Stdlib.NoneType else 0
+            if dst_cls == ast.types.Stdlib.NoneType:
+                return 2
+            return 0 if classify(inner, dst) == 0 else 2
+        if src.union:
+            any_always = False
+            any_never = False
+            any_dyn = False
+            for m in src.union.get_realization_types():
+                k = classify(m.cls, dst)
+                if k == 1:
+                    any_always = True
+                elif k == 0:
+                    any_never = True
+                else:
+                    any_dyn = True
+            if not any_never and not any_dyn and any_always:
+                return 1
+            if not any_always and not any_dyn:
+                return 0
+            return 2
+        if src == Stdlib.PyObject and dst_cls == Stdlib.PyObject:
+            return 2
+        dst_data = utils.get_class(self.ctx, dst_cls)
+        src_data = utils.get_class(self.ctx, src)
+        if dst_data and src_data and dst_data.has_rtti() and src_data.has_rtti():
+            if utils.is_subtype_mro(self.ctx, src, dst):
+                return 1
+            if utils.is_subtype_mro(self.ctx, dst_cls, src):
+                return 2
+        return 0
+
+    # Runtime check for Union values
+    if obj_type.union:
+        union_types = obj_type.union.get_realization_types()
+        matches: list[tuple[int, int]] = []
+        all_always = bool(union_types)
+        for ui, u_typ in enumerate(union_types):
+            k = classify(u_typ.cls, target_type)
+            if k != 1:
+                all_always = False
+            if k != 0:
+                matches.append((ui, k))
+        if all_always:
+            return make_bool(True, obj_arg)
+        if not matches:
+            return make_bool(False, obj_arg)
+
+        bind: ast.Stmt | None = None
+        target_obj: ast.Expr = obj_arg
+        if utils.has_side_effect(obj_arg) and (len(matches) > 1 or matches[0][1] == 2):
+            tmp = utils.get_temporary_var(self.ctx, "inst")
+            bind = ast.AssignStmt(ast.IdExpr(tmp), obj_arg)
+            target_obj = ast.IdExpr(tmp)
+        result_expr: ast.Expr | None = None
+        for tag, kind in matches:
+            tag_arg = target_obj.clone()
+            tag_arg.set(ast.Attr.ExprNoNarrow)
+            tag_check: ast.Expr = ast.BinaryExpr(
+                ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_tag")),
+                    [tag_arg],
+                ),
+                "==",
+                ast.IntExpr(tag),
+            )
+            clause = tag_check
+            if kind == 2:
+                rm = infer.realize(self.ctx, union_types[tag])
+                if not rm or not rm.cls:
+                    return None
+                data_arg = target_obj.clone()
+                data_arg.set(ast.Attr.ExprNoNarrow)
+                data_expr = ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Union, func="_get_data")),
+                    [data_arg, ast.IdExpr(rm.cls.realized_name())],
+                )
+                clause = ast.BinaryExpr(
+                    tag_check,
+                    "&&",
+                    ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), [data_expr, type_expr.clone()]),
+                )
+            result_expr = (
+                ast.BinaryExpr(result_expr, "||", clause) if result_expr is not None else clause
+            )
+        assert result_expr is not None
+        if bind is not None:
+            result_expr = ast.StmtExpr(bind, result_expr)
+        transformed = self.visit_expr(result_expr)
+        if target_type.can_realize():
+            on_false: ast.types.Type | None = None
+            if len(union_types) == 2 and len(matches) == 1 and matches[0][1] == 1:
+                other = union_types[1 - matches[0][0]].cls
+                if other and other.can_realize() and other != ast.types.Stdlib.NoneType:
+                    on_false = other
+            utils.set_condition_facts(self.ctx, transformed, obj_arg, target_type, on_false)
+        return transformed
+
+    # Runtime check for Optional values
+    if obj_type == ast.types.Stdlib.Optional:
+        inner = obj_type[0].cls
+        if not inner:
+            return make_bool(False, obj_arg)
+        if inner == ast.types.Stdlib.NoneType:
+            return make_bool(target_cls == ast.types.Stdlib.NoneType, obj_arg)
+        if target_cls == ast.types.Stdlib.NoneType:
+            transformed = self.visit_expr(
+                ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Optional, func="_isinstance")),
+                    [obj_arg, ast.IdExpr(Stdlib.NoneType)],
+                )
+            )
+            if inner.can_realize():
+                utils.set_condition_facts(
+                    self.ctx,
+                    transformed,
+                    obj_arg,
+                    utils.get_stdlib_type(self.ctx, Stdlib.NoneType),
+                    inner,
+                )
+            return transformed
+        inner_kind = classify(inner, target_type)
+        if inner_kind == 0:
+            return make_bool(False, obj_arg)
+        if target_type.can_realize():
+            transformed = self.visit_expr(
+                ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Optional, func="_isinstance")),
+                    [obj_arg, type_expr],
+                )
+            )
+            utils.set_condition_facts(self.ctx, transformed, obj_arg, target_type)
+            return transformed
+        if inner_kind == 1:
+            transformed = self.visit_expr(
+                ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Optional, func="__has__")),
+                    [obj_arg],
+                )
+            )
+            utils.set_condition_facts(self.ctx, transformed, obj_arg, inner)
+            return transformed
+        bind = None
+        target_obj = obj_arg
+        if utils.has_side_effect(obj_arg):
+            tmp = utils.get_temporary_var(self.ctx, "inst")
+            bind = ast.AssignStmt(ast.IdExpr(tmp), obj_arg)
+            target_obj = ast.IdExpr(tmp)
+        check: ast.Expr = ast.BinaryExpr(
+            ast.CallExpr(ast.DotExpr(target_obj.clone(), "__has__")),
+            "&&",
             ast.CallExpr(
-                ast.IdExpr(ast.types.mangle(cls="Any", func=instance_call)),
+                ast.IdExpr(Stdlib.IsInstance),
+                [ast.CallExpr(ast.DotExpr(target_obj.clone(), "__val__")), type_expr.clone()],
+            ),
+        )
+        if bind is not None:
+            check = ast.StmtExpr(bind, check)
+        return self.visit_expr(check)
+
+    # Handle Anys
+    instance_call = "_isinstance"
+    if obj_type == ast.types.Stdlib.Any:
+        transformed = self.visit_expr(
+            ast.CallExpr(
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Any, func=instance_call)),
                 items=[obj_arg, type_expr],
             )
         )
+        utils.set_condition_facts(self.ctx, transformed, obj_arg, target_type)
+        return transformed
 
-    # Check RTTI super types
-    target_data = utils.get_class(self.ctx, target_cls)
-    obj_data = utils.get_class(self.ctx, obj_type)
-    assert target_data and obj_data
     if target_data and obj_data and target_data.has_rtti() and obj_data.has_rtti():
-        obj_data = utils.get_class(self.ctx, obj_type)
-        assert obj_data
-        for base in obj_data.mro:
-            typ = utils.instantiate(self.ctx, base, obj_type)
-            if mro_type := infer.realize(self.ctx, typ):
-                if Codon.unwrap(mro_type) | target_cls:
-                    return self.visit_expr(ast.BoolExpr(True))
-
         # Check whether the target can be a subtype of the value's static type. Besides
         # rejecting unrelated classes, this specializes target generics through its base
         # type (e.g. Future[int] against Task[R] binds R to int).
         for target_base in utils.get_mro(self.ctx, target_cls):
             undo = ast.types.Type.UnifyContext()
             if target_base.unify(obj_type, undo) >= 0:
-                return self.visit_expr(
+                transformed = self.visit_expr(
                     ast.CallExpr(
                         ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func=instance_call)),
                         items=[obj_arg, type_expr],
                     )
                 )
+                utils.set_condition_facts(self.ctx, transformed, obj_arg, target_type)
+                return transformed
             undo.undo()
 
-    return self.visit_expr(ast.BoolExpr(False))
+    return make_bool(False, obj_arg)
+
+
+def transform_is_subclass(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
+    """Transform issubclass(cls, classinfo) following Python semantics."""
+    assert expr.type
+    if unbound := expr.type.unbound:
+        unbound._static_kind = ast.types.Type.Behaviour.Bool
+
+    cls_expr = expr.items[0].value = self.visit_expr(expr.items[0].value)
+    assert cls_expr.type
+    raw_typ = cls_expr.type.cls
+    if not raw_typ or not raw_typ.can_realize():
+        return None
+    cls_expr = expr.items[0].value = self.visit_expr(cls_expr)
+    raw_typ = cls_expr.cls
+    if not raw_typ:
+        return None
+
+    type_expr = expr.items[1].value
+    tup_expr: ast.TupleExpr | None = None
+    if isinstance(type_expr, ast.TupleExpr):
+        tup_expr = type_expr
+    elif isinstance(type_expr, ast.CallExpr) and isinstance(type_expr.orig, ast.TupleExpr):
+        tup_expr = type_expr.orig
+    if tup_expr is not None:
+        targets = [item.clone() for item in tup_expr.items]
+        return expand_class_info_or(self, Stdlib.IsSubclass, cls_expr, targets)
+
+    # Python interop
+    if type_expr.type == Stdlib.PyObject and raw_typ == Stdlib.PyObject:
+        return self.visit_expr(
+            ast.CallExpr(
+                ast.IdExpr(ast.types.mangle("std.internal.python", func="_issubclass")),
+                items=[cls_expr, type_expr],
+            )
+        )
+
+    if not utils.is_type_expr(cls_expr) and raw_typ != ast.types.Stdlib.TypeWrap:
+        raise TypecheckError(cls_expr, "issubclass() arg 1 must be a class")
+
+    cls_type = (
+        raw_typ[0].cls
+        if raw_typ == ast.types.Stdlib.TypeWrap
+        else utils.extract_class_type(self.ctx, raw_typ)
+    )
+    if not cls_type or not cls_type.can_realize():
+        return None
+
+    def make_bool(val: bool) -> ast.Expr:
+        res: ast.Expr = ast.BoolExpr(val)
+        if not utils.is_type_expr(cls_expr) and utils.has_side_effect(cls_expr):
+            return self.visit_expr(ast.StmtExpr(ast.ExprStmt(cls_expr), res))
+        return self.visit_expr(res)
+
+    # Pseudotypes
+    if utils.is_type_expr(type_expr) and utils.extract_type(self.ctx, type_expr) == ast.types.Stdlib.Type:
+        return make_bool(cls_type == ast.types.Stdlib.Type)
+    if isinstance(type_expr, ast.IdExpr):
+        if type_expr.value == f"{Stdlib.Type}[{Stdlib.Tuple}]":
+            return make_bool(cls_type == ast.types.Stdlib.Tuple)
+        if type_expr.value == f"{Stdlib.Type}[{Stdlib.ByVal}]":
+            return make_bool(cls_type.is_tuple)
+        if type_expr.value == f"{Stdlib.Type}[{Stdlib.ByRef}]":
+            return make_bool(not cls_type.is_tuple)
+    if type_expr.type == Stdlib.PyObject:
+        return make_bool(False)
+
+    type_expr = expr.items[1].value = self.visit_expr(type_expr, enforce_type=True)
+    target_type = utils.extract_type(self.ctx, type_expr)
+    target_cls = target_type.cls
+    incomplete = self.ctx.cache.incomplete_classes
+    if not target_cls or target_cls.name in incomplete or cls_type.name in incomplete:
+        return None
+
+    if target_cls == ast.types.Stdlib.LiteralTuple:
+        return make_bool(cls_type.literal_tuple)
+
+    if target_cls.name == cls_type.name:
+        storage = (
+            utils.get_tuple_storage_type(self.ctx, cls_type)
+            if cls_type.literal_tuple and not target_cls.literal_tuple
+            else cls_type
+        )
+        if utils.can_unify(storage, target_type):
+            return make_bool(True)
+
+    if (target_union := target_type.union) and target_union.can_realize():
+        union_targets: list[ast.Expr] = []
+        for m in target_union.get_realization_types():
+            rm = infer.realize(self.ctx, m)
+            if not rm or not rm.cls:
+                return None
+            union_targets.append(ast.IdExpr(rm.cls.realized_name()))
+        return expand_class_info_or(self, Stdlib.IsSubclass, cls_expr, union_targets)
+
+    target_data = utils.get_class(self.ctx, target_cls)
+    cls_data = utils.get_class(self.ctx, cls_type)
+    if (
+        target_data
+        and cls_data
+        and target_data.has_rtti()
+        and cls_data.has_rtti()
+        and utils.is_subtype_mro(self.ctx, cls_type, target_type)
+    ):
+        return make_bool(True)
+
+    return make_bool(False)
 
 
 def transform_static_len(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
@@ -1353,18 +1680,17 @@ def transform_static_len(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | No
     typ = utils.extract_type(self.ctx, expr.items[0].value)
     if (static_s := typ.str) is not None:
         # Case: staticlen on static strings
-        return self.visit_expr(ast.IntExpr(len(Codon.unwrap(static_s))))
+        return self.visit_expr(ast.IntExpr(len(static_s)))
     if union := typ.union:
         if infer.realize(self.ctx, typ):
-            return self.visit_expr(ast.IntExpr(len(Codon.unwrap(union).get_realization_types())))
+            return self.visit_expr(ast.IntExpr(len(union.get_realization_types())))
         return None
     typ_cls = typ.cls
     if not typ_cls:
         return None
-    typ_c = Codon.unwrap(typ_cls)
-    if not typ_c.is_tuple:
+    if not typ_cls.is_tuple:
         raise TypecheckError(expr, "expected tuple type")
-    return self.visit_expr(ast.IntExpr(len(utils.get_class_fields(self.ctx, typ_c))))
+    return self.visit_expr(ast.IntExpr(len(utils.get_class_fields(self.ctx, typ_cls))))
 
 
 def transform_has_attr(
@@ -1379,19 +1705,19 @@ def transform_has_attr(
     assert expr.type
     if unbound := expr.type.unbound:
         unbound._static_kind = ast.types.Type.Behaviour.Bool
-    typ_opt: ast.types.Class | None = utils.extract_class_type(self.ctx, expr.items[0].value)
-    if typ_opt is not None and Codon.unwrap(typ_opt) == ast.types.Stdlib.TypeWrap:
-        typ_opt = Codon.unwrap(typ_opt)[0].cls
-    if typ_opt is None:
+    typ: ast.types.Class | None = utils.extract_class_type(self.ctx, expr.items[0].value)
+    if typ is not None and typ == ast.types.Stdlib.TypeWrap:
+        typ = typ[0].cls
+    if typ is None:
         return None
-    typ = Codon.unwrap(typ_opt)
 
     assert expr.expr.type
     attr = utils.extract_func_generic(expr.expr.type).require_str
-    arg_types: List[Tuple[str, ast.types.Type]] = [("", cast(ast.types.Type, typ))]
+    arg_types: list[tuple[str, ast.types.Type]] = []
+    arg_types.append(("", typ))
     positional = expr.items[1].value
     if isinstance(positional, ast.CallExpr):
-        for arg in cast(ast.CallExpr, positional).items:
+        for arg in positional.items:
             arg.value = self.visit_expr(arg.value)
             if arg.value.cls is None:
                 return None
@@ -1408,30 +1734,20 @@ def transform_has_attr(
 
     if (union := typ.union) and allow_dynamic:
         condition: ast.Expr | None = None
-        for u_typ in Codon.unwrap(union).get_realization_types():
+        for u_typ in union.get_realization_types():
             realized_u = infer.realize(self.ctx, u_typ)
             if not realized_u:
                 return None
-            type_expr = ast.IdExpr(Codon.unwrap(realized_u).realized_name())
+            type_expr = ast.IdExpr(realized_u.realized_name())
             branch: ast.Expr = ast.BinaryExpr(
-                ast.CallExpr(
-                    ast.IdExpr(Stdlib.IsInstance),
-                    items=[expr.items[0].value, cast(ast.Expr, type_expr)],
-                ),
+                ast.CallExpr(ast.IdExpr(Stdlib.IsInstance), items=[expr.items[0].value, type_expr]),
                 op="&&",
                 rexpr=ast.CallExpr(
-                    ast.IdExpr(Stdlib.HasAttr),
-                    items=[cast(ast.Expr, type_expr), cast(ast.Expr, ast.StringExpr(attr))],
+                    ast.IdExpr(Stdlib.HasAttr), items=[type_expr, ast.StringExpr(attr)]
                 ),
             )
-            condition = (
-                branch
-                if condition is None
-                else ast.BinaryExpr(Codon.unwrap(condition), op="||", rexpr=branch)
-            )
-        return self.visit_expr(
-            cast(ast.Expr, ast.BoolExpr(False)) if condition is None else Codon.unwrap(condition)
-        )
+            condition = branch if condition is None else ast.BinaryExpr(condition, op="||", rexpr=branch)
+        return self.visit_expr(ast.BoolExpr(False) if condition is None else condition)
 
     # enum_test: __members__ is an ordinary ClassVar, so hasattr must include
     # class variables just as attribute lookup does (also through instances).
@@ -1441,18 +1757,31 @@ def transform_has_attr(
         or (attr in utils.get_class(self.ctx, typ).class_vars)
     )
     if exists and len(arg_types) > 1:
-        call_args: List[ast.CallExpr.Arg] = []
+        call_args: list[ast.CallExpr.Arg] = []
         for name, arg_type in arg_types:
             call_args.append(ast.CallExpr.Arg(ast.NoneExpr(type=arg_type), name=name))
         methods = utils.find_method(self.ctx, typ, attr)
         exists = bool(utils.matching_methods(self.ctx, typ, methods, call_args))
 
+    if (
+        not exists
+        and typ == ast.types.Stdlib.Any
+        and not utils.is_type_expr(expr.items[0].value)
+        and len(arg_types) == 1
+        and (allow_dynamic or not (attr.startswith("__") and attr.endswith("__")))
+    ):
+        return self.visit_expr(
+            ast.CallExpr(
+                ast.IdExpr(ast.types.mangle(cls=Stdlib.Any, func="_hasattr")),
+                items=[expr.items[0].value, ast.StringExpr(attr)],
+            )
+        )
     cls_data = utils.get_class(self.ctx, typ)
     if not exists and allow_dynamic and cls_data and cls_data.has_rtti():
         return self.visit_expr(
             ast.CallExpr(
                 ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func="_hasattr")),
-                items=[expr.items[0].value, cast(ast.Expr, ast.StringExpr(attr))],
+                items=[expr.items[0].value, ast.StringExpr(attr)],
             )
         )
     return self.visit_expr(ast.BoolExpr(exists))
@@ -1465,10 +1794,22 @@ def transform_get_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None
     attr = utils.extract_func_generic(expr.expr.type).require_str
     attr_type = utils.extract_type(self.ctx, utils.extract_func_generic(expr.expr.type, 1))
     result_opt, found = access.access_attribute(self, expr.items[0].value, attr)
-    typ_t: ast.types.Type = utils.extract_class_type(self.ctx, expr.items[0].value)
-    if typ_t == ast.types.Stdlib.TypeWrap:
-        typ_t = typ_t.require_cls[0]
+    typ_t: ast.types.Class | None = utils.extract_class_type(self.ctx, expr.items[0].value)
+    if typ_t is not None and typ_t == ast.types.Stdlib.TypeWrap:
+        typ_t = typ_t[0].cls
     if not found:
+        if typ_t is None:
+            return None
+        if typ_t == ast.types.Stdlib.Any:
+            args: list[ast.Expr] = [expr.items[0].value, ast.StringExpr(attr)]
+            if attr_type != ast.types.Stdlib.NoneType:
+                args.append(ast.IdExpr(attr_type.realized_name()))
+            return self.visit_expr(
+                ast.CallExpr(
+                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Any, func="__getattr__")),
+                    items=args,
+                )
+            )
         cls_data = utils.get_class(self.ctx, typ_t)
         if cls_data and cls_data.has_rtti():
             return self.visit_expr(
@@ -1476,8 +1817,8 @@ def transform_get_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None
                     ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func="_getattr")),
                     items=[
                         expr.items[0].value,
-                        cast(ast.Expr, ast.StringExpr(attr)),
-                        cast(ast.Expr, ast.IdExpr(attr_type.realized_name())),
+                        ast.StringExpr(attr),
+                        ast.IdExpr(attr_type.realized_name()),
                     ],
                 )
             )
@@ -1489,7 +1830,7 @@ def transform_get_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None
     result: ast.Expr = (
         self.visit_expr(ast.DotExpr(expr.items[0].value, member=attr))
         if result_opt is None
-        else Codon.unwrap(result_opt)
+        else result_opt
     )
     if attr_type != ast.types.Stdlib.NoneType:
         can_wrap, result = utils.wrap_expr(self.ctx, result, attr_type)
@@ -1499,14 +1840,16 @@ def transform_get_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None
     return result
 
 
-def transform_set_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
+def transform_set_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     """Transform setattr method to a AssignMemberStmt."""
 
     assert expr.expr.type
     attr = utils.extract_func_generic(expr.expr.type).require_str
-    typ_t: ast.types.Type = utils.extract_class_type(self.ctx, expr.items[0].value)
-    if typ_t == ast.types.Stdlib.TypeWrap:
-        typ_t = typ_t.require_cls[0]
+    typ_t: ast.types.Class | None = utils.extract_class_type(self.ctx, expr.items[0].value)
+    if typ_t is not None and typ_t == ast.types.Stdlib.TypeWrap:
+        typ_t = typ_t[0].cls
+    if typ_t is None:
+        return None
     cls_data = utils.get_class(self.ctx, typ_t)
     if cls_data and cls_data.has_rtti():
         _, found = access.access_attribute(self, expr.items[0].value, attr)
@@ -1516,7 +1859,7 @@ def transform_set_attr(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
                     ast.IdExpr(ast.types.mangle(cls=Stdlib.RTTIType, func="_setattr")),
                     items=[
                         expr.items[0].value,
-                        cast(ast.Expr, ast.StringExpr(attr)),
+                        ast.StringExpr(attr),
                         expr.items[1].value,
                     ],
                 )
@@ -1542,17 +1885,16 @@ def transform_tuple_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
 
     for arg in expr.items:
         arg.value = self.visit_expr(arg.value)
-    cls_type_opt = utils.extract_type(self.ctx, expr.items[0].value).cls
-    if not cls_type_opt:
+    cls_type = utils.extract_type(self.ctx, expr.items[0].value).cls
+    if not cls_type:
         return expr
-    cls_type = Codon.unwrap(cls_type_opt)
     if not utils.is_type_expr(expr.items[0].value) and cls_type == ast.types.Stdlib.FixedDict:
         return self.visit_expr(ast.CallExpr(ast.DotExpr(expr.items[0].value, "keys")))
     # tuple(ClassType) is a tuple type that corresponds to a class
     if utils.is_type_expr(expr.items[0].value):
         if infer.realize(self.ctx, cls_type) is None:
             return expr
-        items: List[ast.Expr] = []
+        items: list[ast.Expr] = []
         field_types = utils.get_class_field_types(self.ctx, cls_type)
         cls_data = utils.get_class(self.ctx, cls_type)
         assert cls_data
@@ -1561,9 +1903,9 @@ def transform_tuple_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
             assert realized_type is not None, (
                 f"cannot realize '{cls_data.fields[idx].name}' in {cls_type!r}"
             )
-            items.append(ast.IdExpr(Codon.unwrap(realized_type).realized_name()))
+            items.append(ast.IdExpr(realized_type.realized_name()))
         return self.visit_expr(ast.InstantiateExpr(ast.IdExpr(ast.types.Stdlib.Tuple), items=items))
-    dot_items: List[ast.Expr] = []
+    dot_items: list[ast.Expr] = []
     var = utils.get_temporary_var(self.ctx, "tup")
     for field in utils.get_class_fields(self.ctx, cls_type):
         dot_items.append(ast.DotExpr(ast.IdExpr(var), member=field.name))
@@ -1581,7 +1923,7 @@ def transform_type_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     expr.items[0].value = self.visit_expr(expr.items[0].value)
     assert expr.type and expr.items[0].value.type
     value = expr.items[0].value
-    value_type: ast.types.Type = Codon.unwrap(value.type)
+    value_type: ast.types.Type = value.type
     if value_type == ast.types.Stdlib.Optional and value_type.has_unbounds(False):
         return None
     # Metaclass is type[] w/o parameters: type(type) is type
@@ -1590,17 +1932,17 @@ def transform_type_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     expr.type |= utils.instantiate_type_var(self.ctx, value_type)
     if infer.realize(self.ctx, expr.type) is None:
         return None
-    return ast.IdExpr(Codon.unwrap(expr.type).realized_name(), type=expr.type, done=True)
+    return ast.IdExpr(expr.type.realized_name(), type=expr.type, done=True)
 
 
 def transform_realized_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     """Transform static.realized function to a fully realized type identifier."""
 
     assert expr.items[0].value.type
-    fn_type = utils.extract_type(self.ctx, Codon.unwrap(expr.items[0].value.type))
+    fn_type = utils.extract_type(self.ctx, expr.items[0].value.type)
     if (static_s := fn_type.str) is not None:
         # First arg can just be a literal string of function canonical name
-        value = self.ctx.find_at(Codon.unwrap(static_s))
+        value = self.ctx.find_at(static_s)
         if value and value.func:
             fn_type = utils.instantiate(self.ctx, value.type)
     else:
@@ -1608,21 +1950,19 @@ def transform_realized_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
             fn_type.func is None
             and expr.items[0].value.type
             and (partial := expr.items[0].value.type.partial)
-            and Codon.unwrap(partial).is_partial_empty
+            and partial.is_partial_empty
         ):
-            generalized = Codon.unwrap(partial).partial_func.generalize(0)
+            generalized = partial.partial_func.generalize(0)
             fn_type = utils.instantiate(self.ctx, generalized)
 
-    fn_opt = fn_type.func
-    if not fn_opt:
+    fn = fn_type.func
+    if not fn:
         raise TypecheckError(expr, "static.realized() only takes functions as a first arg")
-    fn = Codon.unwrap(fn_opt)
 
     assert expr.items[1].value.type
-    args_type_opt = expr.items[1].value.type.cls
-    if not args_type_opt:
+    args_type = expr.items[1].value.type.cls
+    if not args_type:
         return None
-    args_type = Codon.unwrap(args_type_opt)
     assert args_type.name == ast.types.Stdlib.Tuple
     call_args = [
         ast.CallExpr.Arg(
@@ -1636,7 +1976,7 @@ def transform_realized_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
             expr.items[0].value, "static.realized() only takes functions as a first arg"
         )
     if realized := infer.realize(self.ctx, fn):
-        return ast.IdExpr(Codon.unwrap(realized).realized_name(), type=realized, done=True)
+        return ast.IdExpr(realized.realized_name(), type=realized, done=True)
     return None
 
 
@@ -1645,10 +1985,12 @@ def transform_static_print_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr
 
     import sys
 
-    for arg in cast(ast.CallExpr, expr.items[0].value):
+    call = expr.items[0].value
+    assert isinstance(call, ast.CallExpr)
+    for arg in call:
         arg_type: ast.types.Type | None = None if arg.value is None else arg.value.type
         debug_value = "-" if arg_type is None else repr(arg_type)
-        realized_name = "-" if arg_type is None else Codon.unwrap(arg_type).realized_name()
+        realized_name = "-" if arg_type is None else arg_type.realized_name()
         static_suffix = " [static]" if arg_type and arg_type.literal else ""
         print(
             f"[print] {self.ctx.info}: {debug_value} ({realized_name}){static_suffix}",
@@ -1667,7 +2009,7 @@ def transform_has_rtti_fn(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
     if not arg_type:
         return None
 
-    cls_data = utils.get_class(self.ctx, Codon.unwrap(arg_type))
+    cls_data = utils.get_class(self.ctx, arg_type)
     assert cls_data
     return self.visit_expr(ast.BoolExpr(cls_data.has_rtti()))
 
@@ -1684,8 +2026,8 @@ def transform_static_fn_can_call(self: TypeVisitor, expr: ast.CallExpr) -> ast.E
     keyword_args = utils.unpack_tuple_types(self, expr.items[2].value)
     assert input_args is not None and keyword_args is not None, "bad call to fn_can_call"
 
-    call_args: List[ast.CallExpr.Arg] = []
-    for name, arg_type in Codon.unwrap(input_args) + Codon.unwrap(keyword_args):
+    call_args: list[ast.CallExpr.Arg] = []
+    for name, arg_type in input_args + keyword_args:
         # dummy expression
         call_args.append(ast.CallExpr.Arg(ast.NoneExpr(type=arg_type), name=name))
     if typ == ast.types.Stdlib.Function or typ.partial or typ == ast.types.Stdlib.TypeWrap:
@@ -1700,10 +2042,9 @@ def transform_static_fn_arg_has_type(self: TypeVisitor, expr: ast.CallExpr) -> a
     if unbound := expr.type.unbound:
         unbound._static_kind = ast.types.Type.Behaviour.Bool
 
-    fn_opt = utils.extract_function(Codon.unwrap(expr.items[0].value.type))
-    if not fn_opt:
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type:
         raise TypecheckError(expr, f"expected a function, got '{expr.items[0].value.type}'")
-    fn_type = Codon.unwrap(fn_opt)
     idx = utils.extract_func_generic(expr.expr.type).require_int
     can_realize = bool(0 <= idx < len(fn_type) and fn_type[idx] and fn_type[idx].can_realize())
     return self.visit_expr(ast.BoolExpr(can_realize))
@@ -1711,24 +2052,22 @@ def transform_static_fn_arg_has_type(self: TypeVisitor, expr: ast.CallExpr) -> a
 
 def transform_static_fn_arg_get_type(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
     assert expr.type and expr.expr.type and expr.items[0].value.type
-    fn_opt = utils.extract_function(Codon.unwrap(expr.items[0].value.type))
-    if not fn_opt:
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type:
         raise TypecheckError(expr, f"expected a function, got '{expr.items[0].value.type}'")
-    fn_type = Codon.unwrap(fn_opt)
     idx = utils.extract_func_generic(expr.expr.type).require_int
     arg_type: ast.types.Type | None = None if idx < 0 or idx >= len(fn_type) else fn_type[idx]
-    if arg_type is None or not Codon.unwrap(arg_type).can_realize():
+    if arg_type is None or not arg_type.can_realize():
         raise TypecheckError(expr, "arg does not have type")
-    return self.visit_expr(ast.IdExpr(Codon.unwrap(arg_type).realized_name()))
+    return self.visit_expr(ast.IdExpr(arg_type.realized_name()))
 
 
 def transform_static_fn_args(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
     assert expr.type and expr.expr.type and expr.items[0].value.type
-    fn_opt = utils.extract_function(Codon.unwrap(expr.items[0].value.type))
-    if not fn_opt or not isinstance(Codon.unwrap(fn_opt).ast, ast.FunctionStmt):
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type or not isinstance(fn_type.ast, ast.FunctionStmt):
         raise TypecheckError(expr, f"expected a function, got '{expr.items[0].value.type}'")
-    fn_type = Codon.unwrap(fn_opt)
-    values: List[ast.Expr] = []
+    values: list[ast.Expr] = []
     for arg in fn_type.ast.items:
         if arg.is_generic():
             continue
@@ -1742,10 +2081,9 @@ def transform_static_fn_arg_kind(self: TypeVisitor, expr: ast.CallExpr) -> ast.E
     if unbound := expr.type.unbound:
         unbound._static_kind = ast.types.Type.Behaviour.String
 
-    fn_opt = utils.extract_function(Codon.unwrap(expr.items[0].value.type))
-    if not fn_opt or not isinstance(Codon.unwrap(fn_opt).ast, ast.FunctionStmt):
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type or not isinstance(fn_type.ast, ast.FunctionStmt):
         raise TypecheckError(expr, f"expected a function, got '{expr.items[0].value.type}'")
-    fn_type = Codon.unwrap(fn_opt)
     index = utils.extract_func_generic(expr.expr.type).require_int
     params = [arg for arg in fn_type.ast.items if not arg.is_generic()]
     if not 0 <= index < len(params):
@@ -1770,13 +2108,12 @@ def transform_static_fn_has_default(self: TypeVisitor, expr: ast.CallExpr) -> as
     if unbound := expr.type.unbound:
         unbound._static_kind = ast.types.Type.Behaviour.Bool
 
-    fn_opt = utils.extract_function(Codon.unwrap(expr.items[0].value.type))
-    if not fn_opt or not isinstance(Codon.unwrap(fn_opt).ast, ast.FunctionStmt):
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type or not isinstance(fn_type.ast, ast.FunctionStmt):
         raise TypecheckError(
             expr,
             f"expected a function, got '{expr.items[0].value.type}'",
         )
-    fn_type = Codon.unwrap(fn_opt)
     idx = utils.extract_func_generic(expr.expr.type).require_int
     params = [p for p in fn_type.ast.items if not p.is_generic()]
     if idx < 0 or idx >= len(params):
@@ -1787,20 +2124,19 @@ def transform_static_fn_has_default(self: TypeVisitor, expr: ast.CallExpr) -> as
 
 def transform_static_fn_get_default(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     assert expr.type and expr.expr.type and expr.items[0].value.type
-    fn_opt = utils.extract_function(Codon.unwrap(expr.items[0].value.type))
-    if not fn_opt or not isinstance(Codon.unwrap(fn_opt).ast, ast.FunctionStmt):
+    fn_type = utils.extract_function(expr.items[0].value.type)
+    if not fn_type or not isinstance(fn_type.ast, ast.FunctionStmt):
         raise TypecheckError(
             expr,
             f"expected a function, got '{expr.items[0].value.type}'",
         )
-    fn_type = Codon.unwrap(fn_opt)
     idx = utils.extract_func_generic(expr.expr.type).require_int
     params = [p for p in fn_type.ast.items if not p.is_generic()]
     if idx < 0 or idx >= len(params):
         raise TypecheckError(expr, "arg out of bounds")
 
     if default := params[idx].default:
-        return self.visit_expr(Codon.unwrap(default))
+        return self.visit_expr(default)
     return None
 
 
@@ -1808,31 +2144,24 @@ def transform_static_fn_wrap_call_args(self: TypeVisitor, expr: ast.CallExpr) ->
     if not expr.items[0].value.cls:
         return None
     assert expr.items[0].value.type
-    fn = utils.extract_function(
-        utils.extract_type(self.ctx, Codon.unwrap(expr.items[0].value.type))
-    )
+    fn = utils.extract_function(utils.extract_type(self.ctx, expr.items[0].value.type))
     if not fn:
         raise TypecheckError(expr, f"expected a function, got '{expr.items[0].value.type}'")
     call = self.visit_expr(
         ast.CallExpr(
             expr.items[0].value,
-            [
-                cast(ast.Expr, ast.StarExpr(expr.items[1].value)),
-                cast(ast.Expr, ast.KeywordStarExpr(expr.items[2].value)),
-            ],
+            [ast.StarExpr(expr.items[1].value), ast.KeywordStarExpr(expr.items[2].value)],
         )
     )
     if not call.done:
         return None
-    stmts: List[ast.Stmt] = []
+    stmts: list[ast.Stmt] = []
     while isinstance(call, ast.StmtExpr):
-        st = cast(ast.StmtExpr, call)
-        stmts.extend(st.items)
-        call = st.expr
+        stmts.extend(call.items)
+        call = call.expr
     assert isinstance(call, ast.CallExpr), f"expected wrapped function call: {call}"
-    call_c = cast(ast.CallExpr, call)
-    stmts.append(ast.ExprStmt(call_c.expr))
-    return self.visit_expr(ast.StmtExpr(stmts, ast.TupleExpr([arg.value for arg in call_c.items])))
+    stmts.append(ast.ExprStmt(call.expr))
+    return self.visit_expr(ast.StmtExpr(stmts, ast.TupleExpr([arg.value for arg in call.items])))
 
 
 def transform_static_vars(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
@@ -1843,34 +2172,28 @@ def transform_static_vars(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | N
 
     with_idx = idx_arg_type.require_bool
     arg = self.visit_expr(expr.items[0].value)
-    arg_type_opt = arg.cls
-    if not arg_type_opt:
+    arg_type = arg.cls
+    if not arg_type:
         return None
-    arg_type = Codon.unwrap(arg_type_opt)
 
-    tuple_items: List[ast.Expr] = []
+    tuple_items: list[ast.Expr] = []
     for idx, field in enumerate(utils.get_class_fields(self.ctx, arg_type)):
         key = ast.StringExpr(field.name)
         value = ast.DotExpr(expr.items[0].value, member=field.name)
         if with_idx:
-            tuple_items.append(
-                ast.TupleExpr(
-                    [cast(ast.Expr, ast.IntExpr(idx)), cast(ast.Expr, key), cast(ast.Expr, value)]
-                )
-            )
+            tuple_items.append(ast.TupleExpr([ast.IntExpr(idx), key, value]))
         else:
-            tuple_items.append(ast.TupleExpr([cast(ast.Expr, key), cast(ast.Expr, value)]))
+            tuple_items.append(ast.TupleExpr([key, value]))
     return self.visit_expr(ast.TupleExpr(tuple_items))
 
 
 def transform_static_children(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     assert expr.type and expr.expr.type
-    obj_type_opt = utils.extract_func_generic(expr.expr.type).cls
-    if not obj_type_opt:
+    obj_type = utils.extract_func_generic(expr.expr.type).cls
+    if not obj_type:
         return None
-    obj_type = Codon.unwrap(obj_type_opt)
 
-    tuple_items: List[ast.Expr] = []
+    tuple_items: list[ast.Expr] = []
     cls_data = utils.get_class(self.ctx, obj_type)
     assert cls_data
     for descendant_name in sorted(cls_data.descendants):
@@ -1889,10 +2212,9 @@ def transform_static_children(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr
 def transform_static_tuple_type(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr | None:
     assert expr.type and expr.expr.type
     fn_type = expr.expr.type.require_func
-    tuple_type_opt = utils.extract_func_generic(fn_type).cls
-    if tuple_type_opt is None or infer.realize(self.ctx, tuple_type_opt) is None:
+    tuple_type = utils.extract_func_generic(fn_type).cls
+    if tuple_type is None or infer.realize(self.ctx, tuple_type) is None:
         return None
-    tuple_type = Codon.unwrap(tuple_type_opt)
 
     idx = utils.extract_func_generic(fn_type, 1).require_int
     fields = utils.get_class_fields(self.ctx, tuple_type)
@@ -1900,7 +2222,7 @@ def transform_static_tuple_type(self: TypeVisitor, expr: ast.CallExpr) -> ast.Ex
         raise TypecheckError(expr, "invalid index")
     realized = infer.realize(self.ctx, utils.instantiate(self.ctx, fields[idx].type, tuple_type))
     assert realized
-    return self.visit_expr(ast.IdExpr(Codon.unwrap(realized).realized_name()))
+    return self.visit_expr(ast.IdExpr(realized.realized_name()))
 
 
 def transform_static_format(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr:
@@ -1942,10 +2264,9 @@ def generate_type_info_init_ast(
     ctx: TypeContext, function: ast.types.Function
 ) -> ast.SuiteStmt | None:
 
-    obj_type_opt = utils.extract_func_generic(function).cls
-    if obj_type_opt is None or not obj_type_opt.can_realize():
+    obj_type = utils.extract_func_generic(function).cls
+    if obj_type is None or not obj_type.can_realize():
         return None
-    obj_type = Codon.unwrap(obj_type_opt)
 
     suite = ast.SuiteStmt()
     # Add extra initialization here!
@@ -1962,7 +2283,7 @@ def generate_type_info_init_ast(
             if param_type.func:
                 realized_pt = infer.realize(ctx, param_type)
                 assert realized_pt and realized_pt.cls
-                param_type = Codon.unwrap(realized_pt.cls)
+                param_type = realized_pt.cls
             suite.add(
                 ast.CallExpr(
                     ast.IdExpr(ast.types.mangle(cls="TypeInfo", func="cache")),
@@ -1999,22 +2320,13 @@ def generate_type_info_init_ast(
                 items=[
                     ast.TupleExpr(
                         [
-                            cast(ast.Expr, ast.StringExpr(field_name)),
-                            cast(
-                                ast.Expr,
-                                ast.IntExpr(utils.get_class_realization(ctx, param_type).id),
-                            ),
-                            cast(
-                                ast.Expr,
-                                ast.CallExpr(
-                                    ast.IdExpr(
-                                        ast.types.mangle(cls=Stdlib.Type, func="_get_class_offset")
-                                    ),
-                                    items=[
-                                        cast(ast.Expr, ast.IdExpr(obj_type.realized_name())),
-                                        cast(ast.Expr, ast.IntExpr(field_idx)),
-                                    ],
+                            ast.StringExpr(field_name),
+                            ast.IntExpr(utils.get_class_realization(ctx, param_type).id),
+                            ast.CallExpr(
+                                ast.IdExpr(
+                                    ast.types.mangle(cls=Stdlib.Type, func="_get_class_offset")
                                 ),
+                                items=[ast.IdExpr(obj_type.realized_name()), ast.IntExpr(field_idx)],
                             ),
                         ]
                     )
@@ -2045,19 +2357,28 @@ def generate_super_dispatch_ast(ctx, fn):
     ctx.cache.super_calls[identifier] = fn
     for base in utils.get_mro(ctx, lexical)[1:]:
         infer.realize(ctx, base)
-        args[0].value.type = base
-        methods = utils.matching_methods(
-            ctx, base.require_cls, utils.find_method(ctx, base.require_cls, attr), args
-        )
-        if not methods:
+        base_cls = base.require_cls
+        own_methods = [
+            m
+            for m in utils.find_method(ctx, base_cls, attr)
+            if m.ast.get(ast.Attr.ParentClass, str) == base_cls.name
+        ]
+        if not own_methods:
             continue
+        args[0].value.type = lexical
+        methods = utils.matching_methods(ctx, lexical, own_methods, args)
+        callee: ast.Expr = (
+            cast(
+                ast.Expr,
+                ast.IdExpr(methods[0].func_name, type=utils.instantiate(ctx, methods[0], lexical)),
+            )
+            if methods
+            else ast.DotExpr(ast.IdExpr(base.realized_name()), attr)
+        )
         call = ast.CallExpr(
-            ast.DotExpr(ast.IdExpr(base.realized_name()), attr),
+            callee,
             [
-                ast.CallExpr(
-                    ast.IdExpr(ast.types.mangle(cls=Stdlib.Type, func="_force_cast")),
-                    [ast.DotExpr(ast.IdExpr("self"), "_obj"), ast.IdExpr(base.realized_name())],
-                ),
+                ast.DotExpr(ast.IdExpr("self"), "_obj"),
                 ast.StarExpr(ast.IdExpr("args")),
                 ast.KeywordStarExpr(ast.IdExpr("kwargs")),
             ],
@@ -2103,26 +2424,26 @@ def transform_static_contains(self: TypeVisitor, expr: ast.CallExpr) -> ast.Expr
 
 
 def populate_static_tuple_loop(
-    self: TypeVisitor, iterator: ast.CallExpr, vars: List[str]
-) -> List[ast.Stmt]:
+    self: TypeVisitor, iterator: ast.CallExpr, vars: list[str]
+) -> list[ast.Stmt]:
     if len(vars) != 1:
         raise TypecheckError(iterator, "expected one item")
 
-    assert isinstance(iterator.items[0].value, ast.CallExpr)
-    call = cast(ast.CallExpr, iterator.items[0].value)
-    block: List[ast.Stmt] = []
+    call = iterator.items[0].value
+    assert isinstance(call, ast.CallExpr)
+    block: list[ast.Stmt] = []
     for arg in call:
         arg_expr = self.visit_expr(arg.value.clone(clean=True))
         assert arg_expr.type
         static = arg_expr.type.literal
         type_expr: ast.Expr | None = None
         if static:
-            type_expr = ast.IdExpr(Codon.unwrap(static).static_kind.literal_name())
+            type_expr = ast.IdExpr(static.static_kind.literal_name())
         block.append(ast.AssignStmt(ast.IdExpr(vars[0]), rhs=arg_expr, type_expr=type_expr))
     return block
 
 
-def populate_simple_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -> List[ast.Stmt]:
+def populate_simple_static_range_loop(iterator: ast.CallExpr, vars: list[str]) -> list[ast.Stmt]:
     if len(vars) != 1:
         raise TypecheckError(iterator, "expected one item")
 
@@ -2135,7 +2456,7 @@ def populate_simple_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -
             f"static.range too large (expected 0..{cache.MAX_STATIC_ITER}, got instead {end})",
         )
 
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     for value in range(end):
         block.append(
             ast.AssignStmt(
@@ -2147,7 +2468,7 @@ def populate_simple_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -
     return block
 
 
-def populate_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -> List[ast.Stmt]:
+def populate_static_range_loop(iterator: ast.CallExpr, vars: list[str]) -> list[ast.Stmt]:
     if len(vars) != 1:
         raise TypecheckError(iterator, "expected one item")
     fn_expr = iterator.expr
@@ -2165,7 +2486,7 @@ def populate_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -> List[
         )
 
     value = start
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     while value < end if step > 0 else value > end:
         block.append(
             ast.AssignStmt(
@@ -2179,8 +2500,8 @@ def populate_static_range_loop(iterator: ast.CallExpr, vars: List[str]) -> List[
 
 
 def populate_static_fn_overloads_loop(
-    self: TypeVisitor, iterator: ast.CallExpr, vars: List[str]
-) -> List[ast.Stmt]:
+    self: TypeVisitor, iterator: ast.CallExpr, vars: list[str]
+) -> list[ast.Stmt]:
     if len(vars) != 1:
         raise TypecheckError(iterator, "expected one item")
     fn_expr = iterator.expr
@@ -2189,21 +2510,38 @@ def populate_static_fn_overloads_loop(
     obj_type = utils.extract_func_generic(fn_expr.type, 0).require_cls
     name = utils.extract_func_generic(fn_expr.type, 1).require_str
 
-    overloads: List[str] = []
+    overloads: list[str] = []
     if obj_type == ast.types.Stdlib.NoneType:
         assert self.ctx.cache.type_ctx
         if value := self.ctx.cache.type_ctx.get(name):
             assert value.func
-            overloads = utils.get_overloads(
-                self.ctx, utils.get_root_name(self.ctx, Codon.unwrap(value.func))
-            )
+            overloads = utils.get_overloads(self.ctx, utils.get_root_name(self.ctx, value.func))
+    elif (
+        len(fn_expr.type.require_func.func_generics) > 2
+        and utils.extract_func_generic(fn_expr.type, 2).require_bool
+    ):
+        # Look up the most-derived declaration, including inherited methods.
+        methods = utils.find_method(self.ctx, obj_type, name)
+        chosen: ast.types.Function | None = None
+        for candidate in methods:
+            if name == "__init__" and (
+                candidate.ast.has(ast.Attr.AutoGenerated)
+                and len(candidate.ast.items) == 3
+                and candidate.ast.items[1].name.startswith("*")
+                and candidate.ast.items[2].name.startswith("**")
+            ):
+                continue
+            chosen = candidate
+            break
+        if chosen is not None:
+            overloads = utils.get_overloads(self.ctx, utils.get_root_name(self.ctx, chosen))
     else:
         cls_data = utils.get_class(self.ctx, obj_type)
         assert cls_data
         if method_root := cls_data.methods.get(name):
-            overloads = utils.get_overloads(self.ctx, Codon.unwrap(method_root))
+            overloads = utils.get_overloads(self.ctx, method_root)
 
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     for method in reversed(overloads):
         fn_data = utils.get_function(self.ctx, method)
         assert fn_data and fn_data.ast
@@ -2219,14 +2557,14 @@ def populate_static_fn_overloads_loop(
         val_expr: ast.Expr = ast.IdExpr(method)
         if obj_type != ast.types.Stdlib.NoneType and any(
             utils.get_unmangled_name(self.ctx, g.name) == "Self"
-            for g in Codon.unwrap(fn_data.type).func_generics
+            for g in fn_data.type.func_generics
         ):
             self_t = utils.get_self_type(self.ctx, obj_type)
             assert self_t
             val_expr = ast.CallExpr(
                 val_expr,
                 [
-                    ast.CallExpr.Arg(ast.IdExpr(Codon.unwrap(self_t).realized_name()), name="Self"),
+                    ast.CallExpr.Arg(ast.IdExpr(self_t.realized_name()), name="Self"),
                     ast.CallExpr.Arg(ast.EllipsisExpr(ast.EllipsisExpr.Kind.Partial)),
                 ],
             )
@@ -2235,17 +2573,17 @@ def populate_static_fn_overloads_loop(
 
 
 def populate_static_enumerate_loop(
-    self: TypeVisitor, iterator: ast.CallExpr, vars: List[str]
-) -> List[ast.Stmt]:
+    self: TypeVisitor, iterator: ast.CallExpr, vars: list[str]
+) -> list[ast.Stmt]:
     if len(vars) != 2:
         raise TypecheckError(iterator, "expected two items")
     fn_expr = iterator.expr
     assert fn_expr.type
-    tuple_type_opt = fn_expr.type.require_cls[0].cls
+    tuple_type = fn_expr.type.require_cls[0].cls
 
-    block: List[ast.Stmt] = []
-    if tuple_type_opt and Codon.unwrap(tuple_type_opt).is_tuple:
-        fields = utils.get_class_fields(self.ctx, Codon.unwrap(tuple_type_opt))
+    block: list[ast.Stmt] = []
+    if tuple_type and tuple_type.is_tuple:
+        fields = utils.get_class_fields(self.ctx, tuple_type)
         for idx in range(len(fields)):
             block.append(
                 ast.SuiteStmt(
@@ -2266,8 +2604,8 @@ def populate_static_enumerate_loop(
 
 
 def populate_static_vars_loop(
-    self: TypeVisitor, iterator: ast.CallExpr, vars: List[str]
-) -> List[ast.Stmt]:
+    self: TypeVisitor, iterator: ast.CallExpr, vars: list[str]
+) -> list[ast.Stmt]:
     fn_expr = iterator.expr
     assert fn_expr.type
 
@@ -2279,12 +2617,12 @@ def populate_static_vars_loop(
 
     obj_type = fn_expr.type.require_cls[0].require_cls
     idx = 0
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     if obj_type == ast.types.Stdlib.TypeWrap:
         cls_data = utils.get_class(self.ctx, utils.extract_class_type(self.ctx, obj_type[0]))
         assert cls_data
         for field_name, field_var in sorted(cls_data.class_vars.items(), key=lambda x: x[0]):
-            stmts: List[ast.Stmt] = []
+            stmts: list[ast.Stmt] = []
             if with_idx:
                 stmts.append(
                     ast.AssignStmt(
@@ -2307,7 +2645,7 @@ def populate_static_vars_loop(
             idx += 1
     else:
         for field in utils.get_class_fields(self.ctx, obj_type):
-            stmts2: List[ast.Stmt] = []
+            stmts2: list[ast.Stmt] = []
             if with_idx:
                 stmts2.append(
                     ast.AssignStmt(
@@ -2326,9 +2664,7 @@ def populate_static_vars_loop(
             stmts2.append(
                 ast.AssignStmt(
                     ast.IdExpr(vars[int(with_idx) + 1]),
-                    rhs=ast.DotExpr(
-                        cast(ast.Expr, iterator.items[0].value.clone()), member=field.name
-                    ),
+                    rhs=ast.DotExpr(iterator.items[0].value.clone(), member=field.name),
                 )
             )
             block.append(ast.SuiteStmt(stmts2))
@@ -2337,27 +2673,26 @@ def populate_static_vars_loop(
 
 
 def populate_static_var_types_loop(
-    self: TypeVisitor, iterator: ast.CallExpr, vars: List[str]
-) -> List[ast.Stmt]:
+    self: TypeVisitor, iterator: ast.CallExpr, vars: list[str]
+) -> list[ast.Stmt]:
     fn_expr = iterator.expr
     assert fn_expr.type
 
-    realized_opt = infer.realize(self.ctx, utils.extract_func_generic(fn_expr.type, 0))
+    realized = infer.realize(self.ctx, utils.extract_func_generic(fn_expr.type, 0))
     with_idx = utils.extract_func_generic(fn_expr.type, 1).require_bool
     if not with_idx and len(vars) != 1:
         raise TypecheckError(iterator, "expected one item")
     if with_idx and len(vars) != 2:
         raise TypecheckError(iterator, "expected two items")
-    assert realized_opt, (
+    assert realized, (
         "vars_types expects a realizable type, got "
         f"'{utils.extract_func_generic(fn_expr.type, 0)}' instead"
     )
-    realized = Codon.unwrap(realized_opt)
 
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     if union := realized.union:
-        for idx, union_type in enumerate(Codon.unwrap(union).get_realization_types()):
-            stmts: List[ast.Stmt] = []
+        for idx, union_type in enumerate(union.get_realization_types()):
+            stmts: list[ast.Stmt] = []
             if with_idx:
                 stmts.append(
                     ast.AssignStmt(
@@ -2367,18 +2702,19 @@ def populate_static_var_types_loop(
                     )
                 )
             stmts.append(
-                ast.AssignStmt(ast.IdExpr(vars[1]), rhs=ast.IdExpr(union_type.realized_name()))
+                ast.AssignStmt(
+                    ast.IdExpr(vars[int(with_idx)]), rhs=ast.IdExpr(union_type.realized_name())
+                )
             )
             block.append(ast.SuiteStmt(stmts))
     else:
         realized_cls = realized.require_cls
         for field_idx, field in enumerate(utils.get_class_fields(self.ctx, realized_cls)):
-            field_type_opt = infer.realize(
+            field_type = infer.realize(
                 self.ctx, utils.instantiate(self.ctx, field.type, realized_cls)
             )
-            assert field_type_opt is not None, f"cannot realize '{field.type!r}'"
-            field_type = Codon.unwrap(field_type_opt)
-            stmts2: List[ast.Stmt] = []
+            assert field_type is not None, f"cannot realize '{field.type!r}'"
+            stmts2: list[ast.Stmt] = []
             if with_idx:
                 stmts2.append(
                     ast.AssignStmt(
@@ -2397,23 +2733,22 @@ def populate_static_var_types_loop(
 
 
 def populate_static_methods_loop(
-    self: TypeVisitor, iterator: ast.CallExpr, vars: List[str]
-) -> List[ast.Stmt]:
+    self: TypeVisitor, iterator: ast.CallExpr, vars: list[str]
+) -> list[ast.Stmt]:
     fn_expr = iterator.expr
     assert fn_expr.type
 
-    realized_opt = infer.realize(self.ctx, utils.extract_func_generic(fn_expr.type, 0))
-    assert realized_opt, (
+    realized = infer.realize(self.ctx, utils.extract_func_generic(fn_expr.type, 0))
+    assert realized, (
         "methods expects a realizable type, got "
         f"'{utils.extract_func_generic(fn_expr.type, 0)}' instead"
     )
-    realized = Codon.unwrap(realized_opt)
     if realized == ast.types.Stdlib.TypeWrap:
         realized = realized.require_cls[0]
     realized_cls = realized.require_cls
     cls_data = utils.get_class(self.ctx, realized_cls)
     assert cls_data
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     for method_name in sorted(cls_data.methods):
         block.append(
             ast.SuiteStmt(
@@ -2428,19 +2763,19 @@ def populate_static_methods_loop(
 
 
 def populate_static_heterogenous_tuple_loop(
-    self: TypeVisitor, iterator: ast.Expr, vars: List[str]
-) -> Tuple[ast.Stmt | None, List[ast.Stmt]]:
+    self: TypeVisitor, iterator: ast.Expr, vars: list[str]
+) -> tuple[ast.Stmt | None, list[ast.Stmt]]:
     tuple_var = ""
     preamble: ast.Stmt | None = None
     if not isinstance(iterator, ast.IdExpr):
         tuple_var = utils.get_temporary_var(self.ctx, "tuple")
         preamble = ast.AssignStmt(ast.IdExpr(tuple_var), rhs=iterator)
     else:
-        tuple_var = cast(ast.IdExpr, iterator).value
+        tuple_var = iterator.value
 
-    block: List[ast.Stmt] = []
+    block: list[ast.Stmt] = []
     assert iterator.cls
-    for idx in range(len(Codon.unwrap(iterator.cls))):
+    for idx in range(len(iterator.cls)):
         suite = ast.SuiteStmt()
         if len(vars) > 1:
             for var_idx, var in enumerate(vars):

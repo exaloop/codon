@@ -5,7 +5,7 @@ from typing import cast
 
 from ... import ast
 from ...ast.types import Stdlib
-from ...bridge import CODON, Dict, List
+from ...bridge import CODON
 from ...cache import Cache
 from ...error import TypecheckError
 
@@ -89,7 +89,7 @@ class TypeVisitor:
             # In annotations, the builtin type describes arbitrary class values
             if (
                 isinstance(node, ast.IdExpr)
-                and (builtin := self.ctx.find_at(cast(ast.IdExpr, node).value, self.ctx.time))
+                and (builtin := self.ctx.find_at(node.value, self.ctx.time))
                 and builtin.canonical == ast.types.Stdlib.Type
             ):
                 return ast.IdExpr(
@@ -100,7 +100,7 @@ class TypeVisitor:
                     done=True,
                     info=node.info,
                 )
-            if isinstance(node, ast.NoneExpr) and True:  # TODO: remove true
+            if isinstance(node, ast.NoneExpr):
                 node = ast.IdExpr(ast.types.Stdlib.NoneType, info=node.info)
             with (
                 self.ctx.substitute("simple_types", simple_types),
@@ -320,8 +320,8 @@ def typecheck_program(
     cache: Cache,
     node: ast.Stmt,
     file: str = "<internal>",
-    defines: Dict[str, str] | None = None,
-    early_defines: Dict[str, str] | None = None,
+    defines: dict[str, str] | None = None,
+    early_defines: dict[str, str] | None = None,
     barebones: bool = False,
     _preamble=None,
 ) -> ast.Stmt:
@@ -355,7 +355,7 @@ def typecheck_program(
     type_ctx.module = Import.File(Import.File.Status.External, file, MODULE_MAIN)
 
     # Prepare the code
-    stmts: List[ast.Stmt] = []
+    stmts: list[ast.Stmt] = []
     # Load compile-time defines (e.g., codon run -DFOO=1 ...)
     for name, value in (defines or {}).items():
         defined_value: ast.Expr
@@ -396,7 +396,7 @@ def typecheck_program(
 def load_std_library(
     cache: Cache,
     preamble: ast.SuiteStmt,
-    early_defines: Dict[str, str],
+    early_defines: dict[str, str],
     barebones: bool,
 ):
     from ...cache import (
@@ -448,15 +448,15 @@ def load_std_library(
         else:
             val_expr = ast.IntExpr(value.removeprefix("int:"))
             type_name = Stdlib.LiteralInt
-        assign = cache.typecheck(
+        if assign := cache.typecheck(
             ast.AssignStmt(
                 ast.IdExpr(name),
                 rhs=val_expr,
                 type_expr=ast.IdExpr(type_name),
             ),
             ctx=stdlib,
-        )
-        preamble.items.append(cast(ast.Stmt, assign))
+        ):
+            preamble.items.append(assign)
 
     # 3. Load stdlib
     node = cache.parse(file=stdlib_path.path)

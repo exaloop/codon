@@ -70,9 +70,10 @@ class Attr(Enum):
     ExprNoSpecial = 252
     ExprVirtual = 253
     TryPyVar = 254
-    LocalRenames = 255
     MaybeLiteral = 256
     ExprCapture = 257
+    ExprNoNarrow = 258
+    LoopMutations = 259
 
 
 class Node:
@@ -129,8 +130,7 @@ class Node:
         source_file = ""
         location: Node.SrcInfo | None = None
         if info is not None:
-            source = Codon.unwrap(info)
-            location = source.info if isinstance(source, Node) else source
+            location = info.info if isinstance(info, Node) else info
         elif ctx is not None:
             source_info = ctx if isinstance(ctx, Node.SrcInfo) else ctx.info
             source_file = source_info.file
@@ -145,7 +145,7 @@ class Node:
                 end_col_offset + 1 if end_lineno else end_col_offset,
             )
             if location is None
-            else Codon.unwrap(location)
+            else location
         )
         self.attributes = {} if attributes is None else attributes
         self.cache = cache
@@ -195,20 +195,37 @@ class Node:
                 if default is None:
                     self.attributes[key] = Optional[Any]()
                 else:
-                    self.attributes[key] = Optional[Any](Any(Codon.unwrap(default)))
-            return cast(T, Codon.unwrap(self.attributes[key]))
+                    self.attributes[key] = Any(default)
+            return cast(T, self.attributes[key])
         else:
             return self.attributes.setdefault(key, default)  # type: ignore
 
     def erase(self, key: Attr):
         self.attributes.pop(key, None)
 
+    def clone_attributes(self) -> dict[Attr, Any | None]:
+        if CODON:
+            # Clone AST metadata without asking the runtime to deep-copy arbitrary Any values.
+            attrs: dict[Attr, Any | None] = {}
+            for key, value in self.attributes.items():
+                if value is None:
+                    attrs[key] = Optional[Any]()
+                elif isinstance(value, Node.Attribute):
+                    attrs[key] = value.clone_attr()
+                elif isinstance(value, list[str]):
+                    attrs[key] = Any(value.copy())
+                elif isinstance(value, dict[str, str]):
+                    attrs[key] = Any(value.copy())
+                else:
+                    attrs[key] = value
+            return attrs
+        return copy.deepcopy(self.attributes)
+
     _CODON_CLEAN = 1
 
     def __deepcopy__(self, memo):
         if CODON:
             assert memo is not None
-            memo = Codon.unwrap(memo)
             result = __magic__.new(type(self))
             memo[id(self)] = result.__raw__()
             clean = Node._CODON_CLEAN in memo
@@ -233,27 +250,7 @@ class Node:
                 ):
                     setattr(result, key, None)
                 elif key == "attributes":
-                    attrs_copy: dict[Attr, Any | None] = {}
-                    for ak, av in value.items():
-                        if av is None:
-                            attrs_copy[ak] = Optional[Any]()
-                        else:
-                            unwrapped = Codon.unwrap(av)
-                            if isinstance(unwrapped, Node.Attribute):
-                                attrs_copy[ak] = Optional[Any](
-                                    cast(Node.Attribute, unwrapped).clone_attr()
-                                )
-                            elif isinstance(unwrapped, list[str]):
-                                attrs_copy[ak] = Optional[Any](
-                                    Any(cast(list[str], unwrapped).copy())
-                                )
-                            elif isinstance(unwrapped, dict[str, str]):
-                                attrs_copy[ak] = Optional[Any](
-                                    Any(cast(dict[str, str], unwrapped).copy())
-                                )
-                            else:
-                                attrs_copy[ak] = av
-                    setattr(result, key, attrs_copy)
+                    setattr(result, key, self.clone_attributes())
                 else:
                     setattr(result, key, copy.deepcopy(value, memo))
             return result
@@ -1345,7 +1342,7 @@ class StmtExpr(Expr, ItemIterator):
         if isinstance(items, Stmt):
             self.items = [cast(Stmt, items)]
         else:
-            self.items = items
+            self.items = [cast(Stmt, i) for i in items]
         self.expr = expr
 
 

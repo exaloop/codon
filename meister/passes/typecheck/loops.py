@@ -1,19 +1,18 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from ... import ast, cache
-from ...bridge import Codon, List, Tuple
 from ...error import TypecheckError
 from . import assign, special, utils
-from .ctx import Base
+from .ctx import Base, NarrowingPath
 
 if TYPE_CHECKING:
     from . import TypeVisitor
 
 
-def _parse_open_mp(code: str, info: ast.Node.SrcInfo) -> List[ast.CallExpr.Arg]:
+def _parse_open_mp(code: str, info: ast.Node.SrcInfo) -> list[ast.CallExpr.Arg]:
     """
     Parse the OpenMP clauses accepted by codon/parser/peg/openmp.peg.
         Codex-generated.
@@ -26,7 +25,7 @@ def _parse_open_mp(code: str, info: ast.Node.SrcInfo) -> List[ast.CallExpr.Arg]:
     source = code.strip()
     source = re.sub(r"^omp\b", "", source, count=1).lstrip()
     source = re.sub(r"^parallel\b", "", source, count=1).lstrip()
-    args: List[ast.CallExpr.Arg] = []
+    args: list[ast.CallExpr.Arg] = []
     clause = re.compile(
         r"(?:schedule\s*\(\s*(static|dynamic|guided|auto|runtime)"
         r"(?:\s*,\s*([1-9][0-9]*))?\s*\)"
@@ -75,10 +74,9 @@ def typecheck_break(self: TypeVisitor, node: ast.BreakStmt) -> ast.Stmt:
     `break` -> `no_break = False; break`
     """
 
-    loop_opt = self.ctx.base.loop
-    if not loop_opt:
+    loop = self.ctx.base.loop
+    if not loop:
         raise TypecheckError(node, "'break' outside loop")
-    loop = Codon.unwrap(loop_opt)
 
     loop.flat = False
     if loop.break_var:
@@ -104,10 +102,9 @@ def typecheck_break(self: TypeVisitor, node: ast.BreakStmt) -> ast.Stmt:
 def typecheck_continue(self: TypeVisitor, node: ast.ContinueStmt) -> ast.Stmt:
     """Ensure that `continue` is in a loop"""
 
-    loop_opt = self.ctx.base.loop
-    if not loop_opt:
+    loop = self.ctx.base.loop
+    if not loop:
         raise TypecheckError(node, "'continue' outside loop")
-    loop = Codon.unwrap(loop_opt)
     loop.flat = False
 
     node.done = True
@@ -129,7 +126,7 @@ def typecheck_while(self: TypeVisitor, node: ast.WhileStmt) -> ast.Stmt:
 
     # Check for while-else clause
     break_var = ""
-    if node.else_suite and Codon.unwrap(node.else_suite).first_in_block():
+    if node.else_suite and node.else_suite.first_in_block():
         # no_break = True
         break_var = utils.get_temporary_var(self.ctx, "no_break")
         assignment = self.visit_stmt(ast.AssignStmt(ast.IdExpr(break_var), rhs=ast.BoolExpr(True)))
@@ -138,27 +135,31 @@ def typecheck_while(self: TypeVisitor, node: ast.WhileStmt) -> ast.Stmt:
     base = self.ctx.base
     base.loops.append(Base.LoopData(break_var=break_var))
     try:
+        utils.kill_loop_mutations(self.ctx, node)
         node.cond.expected_type = utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
         node.cond = self.visit_expr(node.cond)
+        cf = utils.extract_condition_facts(self.ctx, node.cond)
         _, node.cond = utils.wrap_expr(
             self.ctx, node.cond, utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Bool)
         )
         with (
+            utils.NarrowingScope(self.ctx) as scope,
             self.ctx.substitute("static_loops", self.ctx.static_loops + [node.goto_var or ""]),
             self.ctx.substitute("block_level", self.ctx.block_level + 1),
         ):
-            node.suite = (
-                ast.SuiteStmt.wrap(self.visit_stmt(Codon.unwrap(node.suite)))
-                if node.suite
-                else None
-            )
+            scope.enter(cf.on_true)
+            node.suite = ast.SuiteStmt.wrap(self.visit_stmt(node.suite)) if node.suite else None
+            after_loop = scope.leave()
+            merged = utils._copy_narrowings(scope.base)
+            utils.intersect_narrowings(merged, after_loop)
+            scope.commit(merged)
     finally:
         base.loops.pop()
 
     result: ast.Stmt = node
     # Complete while-else clause
-    if node.else_suite and Codon.unwrap(node.else_suite).first_in_block():
-        suite = Codon.unwrap(node.else_suite)
+    if node.else_suite and node.else_suite.first_in_block():
+        suite = node.else_suite
         node.else_suite = None
         result = self.visit_stmt(
             ast.SuiteStmt(node, ast.IfStmt(ast.IdExpr(break_var), if_suite=suite))
@@ -175,13 +176,13 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
     """
 
     if node.decorator:
-        node.decorator = transform_for_decorator(self, Codon.unwrap(node.decorator))
+        node.decorator = transform_for_decorator(self, node.decorator)
     if node.decorator is not None:
-        match Codon.unwrap(node.decorator):
+        match node.decorator:
             case ast.CallExpr(expr=ast.IdExpr(type=typ)) if (
                 typ and typ.func and typ.func.name == ast.types.mangle("std.openmp", func="for_par")
             ):
-                if utils.extract_func_generic(Codon.unwrap(typ).require_func, 3).bool:
+                if utils.extract_func_generic(typ.require_func, 3).bool:
                     import_gpu = ast.ImportStmt(
                         ast.IdExpr("gpu"), args=[], as_=utils.get_temporary_var(self.ctx, "_")
                     )
@@ -195,32 +196,32 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
     node.iter = self.visit_expr(node.iter)
     # Check for for-else clause
     assignment: ast.Stmt | None = None
-    if node.else_suite and Codon.unwrap(node.else_suite).first_in_block():
+    if node.else_suite and node.else_suite.first_in_block():
         break_var = utils.get_temporary_var(self.ctx, "no_break")
         assignment = self.visit_stmt(ast.AssignStmt(ast.IdExpr(break_var), rhs=ast.BoolExpr(True)))
 
     # Extract the iterator type of the for
-    iter_type_opt = node.iter.cls
-    if not iter_type_opt:
+    iter_type = node.iter.cls
+    if not iter_type:
         return node
-    iter_type = Codon.unwrap(iter_type_opt)
 
     delay, static_loop = transform_static_for_loop(self, node)
     if delay:
         return node  # wait until the iterator is known
     elif static_loop is not None:
-        return Codon.unwrap(static_loop)
+        return static_loop
     # Replace for (i, j) in ... { ... } with for tmp in ...: { i, j = tmp ; ... }
     is_generator = iter_type.name == (
         ast.types.Stdlib.AsyncGenerator if node.async_ else ast.types.Stdlib.Generator
     )
     if not is_generator and not node.wrapped:
-        node.iter = self.visit_expr(ast.CallExpr(ast.DotExpr(node.iter, member="__iter__")))
-        iter_type_opt = node.iter.cls
+        node.iter = self.visit_expr(
+            ast.CallExpr(ast.DotExpr(node.iter, member="__aiter__" if node.async_ else "__iter__"))
+        )
+        iter_type = node.iter.cls
         node.wrapped = True
-        if not iter_type_opt:
+        if not iter_type:
             return node
-        iter_type = Codon.unwrap(iter_type_opt)
         is_generator = iter_type.name == (
             ast.types.Stdlib.AsyncGenerator if node.async_ else ast.types.Stdlib.Generator
         )
@@ -233,8 +234,8 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
         node.suite = ast.SuiteStmt(unpacked, node.suite)
     # Delay target unpacking until the yielded type is known. A compiler-owned
     # tuple temporary needs neither a copy nor a runtime check for matching arity.
-    var = cast(ast.IdExpr, node.var)
-    assert var, f"corrupt for variable: {node.var}"
+    assert isinstance(node.var, ast.IdExpr), f"corrupt for variable: {node.var}"
+    var = node.var
 
     base = self.ctx.base
     base.loops.append(Base.LoopData(break_var=break_var))
@@ -242,9 +243,7 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
     try:
         if not var.has(ast.Attr.ExprDominated) and not var.has(ast.Attr.ExprDominatedUsed):
             var_type: ast.types.Type = (
-                Codon.unwrap(var.type)
-                if var.type is not None
-                else utils.instantiate_unbound(self.ctx)
+                var.type if var.type is not None else utils.instantiate_unbound(self.ctx)
             )
             self.ctx.add_item(
                 utils.get_unmangled_name(self.ctx, var.value),
@@ -263,7 +262,10 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
                 ),
                 node.suite,
             )
+        var.set(ast.Attr.ExprNoNarrow)
         node.var = self.visit_expr(var)
+        if isinstance(node.var, ast.IdExpr):
+            utils.kill_narrowing_path(self.ctx, NarrowingPath(node.var.value))
 
         # Case: iterating a non-generator. Wrap with `__iter__`
         if not is_generator:
@@ -271,29 +273,30 @@ def typecheck_for(self: TypeVisitor, node: ast.ForStmt) -> ast.Stmt:
             raise TypecheckError(node.iter, "expected iterable expression")
         assert node.var.type
         node.var.type |= iter_type[0]
+        utils.kill_loop_mutations(self.ctx, node)
         with (
+            utils.NarrowingScope(self.ctx) as scope,
             self.ctx.substitute("static_loops", self.ctx.static_loops + [""]),
             self.ctx.substitute("block_level", self.ctx.block_level + 1),
         ):
-            node.suite = (
-                ast.SuiteStmt.wrap(self.visit_stmt(Codon.unwrap(node.suite)))
-                if node.suite
-                else None
-            )
-        if base.loop and Codon.unwrap(base.loop).flat:
+            node.suite = ast.SuiteStmt.wrap(self.visit_stmt(node.suite)) if node.suite else None
+            after_loop = scope.leave()
+            merged = utils._copy_narrowings(scope.base)
+            utils.intersect_narrowings(merged, after_loop)
+            scope.commit(merged)
+        if base.loop and base.loop.flat:
             node.flat = True
         result = node
     finally:
         base.loops.pop()
 
     # Complete for-else clause
-    if node.else_suite and Codon.unwrap(node.else_suite).first_in_block():
-        suite = Codon.unwrap(node.else_suite)
+    if node.else_suite and node.else_suite.first_in_block():
+        assert assignment is not None
+        suite = node.else_suite
         node.else_suite = None
         result = self.visit_stmt(
-            ast.SuiteStmt(
-                Codon.unwrap(assignment), node, ast.IfStmt(ast.IdExpr(break_var), if_suite=suite)
-            )
+            ast.SuiteStmt(assignment, node, ast.IfStmt(ast.IdExpr(break_var), if_suite=suite))
         )
     if node.iter.done and node.suite.done:
         node.done = True
@@ -308,29 +311,26 @@ def transform_for_decorator(self: TypeVisitor, decorator: ast.Expr) -> ast.Expr:
     `for_par(num_threads=2, schedule="static")`
     """
 
-    callee: ast.Expr = (
-        cast(ast.CallExpr, decorator).expr if isinstance(decorator, ast.CallExpr) else decorator
-    )
+    callee: ast.Expr = decorator.expr if isinstance(decorator, ast.CallExpr) else decorator
     callee = self.visit_expr(callee)
-    if not isinstance(callee, ast.IdExpr) or not cast(ast.IdExpr, callee).value.startswith(
+    if not isinstance(callee, ast.IdExpr) or not callee.value.startswith(
         ast.types.mangle("std.openmp", func="for_par")
     ):
         raise TypecheckError(decorator, "invalid loop decorator")
 
-    args: List[ast.CallExpr.Arg] = []
-    omp_args: List[ast.CallExpr.Arg] = []
+    args: list[ast.CallExpr.Arg] = []
+    omp_args: list[ast.CallExpr.Arg] = []
     if isinstance(decorator, ast.CallExpr):
-        for arg in cast(ast.CallExpr, decorator).items:
+        for arg in decorator.items:
             if isinstance(arg.value, ast.StringExpr) and (arg.name == "openmp" or not arg.name):
-                str_arg = cast(ast.StringExpr, arg.value)
-                omp_args = _parse_open_mp(str_arg.get_value(), str_arg.info)
+                omp_args = _parse_open_mp(arg.value.get_value(), arg.value.info)
             else:
                 args.append(ast.CallExpr.Arg(self.visit_expr(arg.value), name=arg.name))
     args.extend(ast.CallExpr.Arg(self.visit_expr(arg.value), name=arg.name) for arg in omp_args)
     return self.visit_expr(ast.CallExpr(self.visit_expr(ast.IdExpr("for_par")), args))
 
 
-def transform_static_for_loop(self: TypeVisitor, stmt: ast.ForStmt) -> Tuple[bool, ast.Stmt | None]:
+def transform_static_for_loop(self: TypeVisitor, stmt: ast.ForStmt) -> tuple[bool, ast.Stmt | None]:
     """
     Handle static for constructs.
     @example
@@ -362,8 +362,7 @@ def transform_static_for_loop(self: TypeVisitor, stmt: ast.ForStmt) -> Tuple[boo
 
     ok, delay, preamble, raw_items = transform_static_loop_call(self, stmt.var, stmt.iter)
     if not ok or delay:
-        none_stmt: ast.Stmt | None = None
-        return ok, none_stmt
+        return ok, None
     block = ast.SuiteStmt()
     if preamble is not None:
         block.add(preamble)
@@ -390,16 +389,15 @@ def transform_static_for_loop(self: TypeVisitor, stmt: ast.ForStmt) -> Tuple[boo
                 result.add(
                     ast.IfStmt(
                         ast.IdExpr(loop_var),
-                        if_suite=Codon.unwrap(stmt.else_suite).clone(clean=True),
+                        if_suite=stmt.else_suite.clone(clean=True),
                     )
                 )
             loop_result = self.visit_stmt(result)
     else:
         if stmt.else_suite:
-            block.add(Codon.unwrap(stmt.else_suite).clone(clean=True))
+            block.add(stmt.else_suite.clone(clean=True))
         loop_result = self.visit_stmt(block)
-    res_opt: ast.Stmt | None = loop_result
-    return False, res_opt
+    return False, loop_result
 
 
 def transform_static_loop_call(
@@ -407,83 +405,76 @@ def transform_static_loop_call(
     var: ast.Expr,
     iterator: ast.Expr,
     allow_non_heterogenous: bool = False,
-) -> Tuple[bool, bool, ast.Stmt | None, List[ast.Stmt]]:
-    def ret(  # TODO: remove once depth tuple subtyping lands
-        ok: bool, delay: bool, pre: ast.Stmt | None, blk: List[ast.Stmt]
-    ) -> Tuple[bool, bool, ast.Stmt | None, List[ast.Stmt]]:
-        return ok, delay, pre, blk
-
-    empty_blk: List[ast.Stmt] = []
+) -> tuple[bool, bool, ast.Stmt | None, list[ast.Stmt]]:
+    empty_blk: list[ast.Stmt] = []
     if not iterator.cls:
-        return ret(True, True, None, empty_blk)
+        return True, True, None, empty_blk
 
-    vars: List[str] = []
+    vars: list[str] = []
     match var:
         case ast.IdExpr(value=name):
             vars.append(name)
         case ast.ListExpr(items=items) | ast.TupleExpr(items=items):
             if not items:
-                return ret(False, False, None, empty_blk)
+                return False, False, None, empty_blk
             for item in items:
                 if isinstance(item, ast.IdExpr):
-                    vars.append(cast(ast.IdExpr, item).value)
+                    vars.append(item.value)
                 else:
-                    return ret(False, False, None, empty_blk)
+                    return False, False, None, empty_blk
 
     preamble: ast.Stmt | None = None
     iterator = utils.get_head_expr(iterator)
     function: ast.IdExpr | None = None
-    if isinstance(iterator, ast.CallExpr):
-        iter_call = cast(ast.CallExpr, iterator)
-        if isinstance(iter_call.expr, ast.IdExpr):
-            function = cast(ast.IdExpr, iter_call.expr)
-    block: List[ast.Stmt] = []
-    name = "" if function is None else Codon.unwrap(function).value
-    if function is not None and name.startswith(
+    if isinstance(iterator, ast.CallExpr) and isinstance(iterator.expr, ast.IdExpr):
+        function = iterator.expr
+    block: list[ast.Stmt] = []
+    name = "" if function is None else function.value
+    if function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="tuple")
     ):
-        block = special.populate_static_tuple_loop(self, cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_static_tuple_loop(self, iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="range", overload=1)
     ):
-        block = special.populate_simple_static_range_loop(cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_simple_static_range_loop(iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="range")
     ):
-        block = special.populate_static_range_loop(cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_static_range_loop(iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", cls="function", func="overloads")
     ):
-        block = special.populate_static_fn_overloads_loop(self, cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_static_fn_overloads_loop(self, iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="enumerate")
     ):
-        block = special.populate_static_enumerate_loop(self, cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_static_enumerate_loop(self, iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="vars")
     ):
-        block = special.populate_static_vars_loop(self, cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_static_vars_loop(self, iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="methods")
     ):
-        block = special.populate_static_methods_loop(self, cast(ast.CallExpr, iterator), vars)
-    elif function is not None and name.startswith(
+        block = special.populate_static_methods_loop(self, iterator, vars)
+    elif function is not None and isinstance(iterator, ast.CallExpr) and name.startswith(
         ast.types.mangle("std.internal.static", func="vars_types")
     ):
-        block = special.populate_static_var_types_loop(self, cast(ast.CallExpr, iterator), vars)
+        block = special.populate_static_var_types_loop(self, iterator, vars)
     elif iterator.type and iterator.type == ast.types.Stdlib.Tuple:
         # Maybe heterogenous?
         if not iterator.type.can_realize():
-            return ret(True, True, None, empty_blk)
+            return True, True, None, empty_blk
         # wait until the tuple is fully realizable
         if (
             not utils.is_heterogenous(self.ctx, iterator.type.require_cls)
             and not allow_non_heterogenous
             and (len(iterator.type.require_cls) or isinstance(var, ast.IdExpr))
         ):
-            return ret(False, False, None, empty_blk)
+            return False, False, None, empty_blk
         assert iterator
         preamble, block = special.populate_static_heterogenous_tuple_loop(self, iterator, vars)
     else:
-        return ret(False, False, None, empty_blk)
-    return ret(True, False, preamble, block)
+        return False, False, None, empty_blk
+    return True, False, preamble, block

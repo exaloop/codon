@@ -9,8 +9,107 @@ from typing import cast
 from ... import cache
 from ...ast import nodes as ast
 from ...ast import types
-from ...bridge import Codon, Dict, List, Literal, Set, static
+from ...bridge import Codon, Literal, static
 from ...cache import Import
+
+
+@dataclass(init=False)
+class NarrowingPath:
+    root: str
+    fields: list[str]
+
+    def __init__(self, root: str, fields: list[str] | None = None):
+        self.root = root
+        self.fields = [] if fields is None else fields
+
+    def __eq__(self, other: NarrowingPath) -> bool:
+        return self.root == other.root and self.fields == other.fields
+
+    def __hash__(self) -> int:
+        h = hash(self.root)
+        for f in self.fields:
+            h = h ^ (hash(f) + 0x9E3779B9 + (h << 6) + (h >> 2))
+        return h
+
+    def is_prefix_of(self, other: NarrowingPath) -> bool:
+        if self.root != other.root or len(self.fields) > len(other.fields):
+            return False
+        for i in range(len(self.fields)):
+            if self.fields[i] != other.fields[i]:
+                return False
+        return True
+
+    def has_field(self, field: str) -> bool:
+        return field in self.fields
+
+
+@dataclass(init=False)
+class NarrowingFact:
+    target_type: types.Type
+    stale: bool
+    immutable_path: bool
+
+    def __init__(
+        self, target_type: types.Type, stale: bool = False, immutable_path: bool = False
+    ):
+        self.target_type = target_type
+        self.stale = stale
+        self.immutable_path = immutable_path
+
+    def __copy__(self):
+        return NarrowingFact(self.target_type, self.stale, self.immutable_path)
+
+
+@dataclass(init=False)
+class ConditionFacts:
+    on_true: dict[NarrowingPath, NarrowingFact]
+    on_false: dict[NarrowingPath, NarrowingFact]
+
+    def __init__(
+        self,
+        on_true: dict[NarrowingPath, NarrowingFact] | None = None,
+        on_false: dict[NarrowingPath, NarrowingFact] | None = None,
+    ):
+        self.on_true = {} if on_true is None else on_true
+        self.on_false = {} if on_false is None else on_false
+
+    def empty(self) -> bool:
+        return not self.on_true and not self.on_false
+
+
+@dataclass(init=False)
+class StmtNarrowingEffect:
+    killed: list[NarrowingPath]
+    killed_fields: list[str]
+    calls_occurred: bool
+    added: dict[NarrowingPath, NarrowingFact]
+
+    def __init__(
+        self,
+        killed: list[NarrowingPath] | None = None,
+        killed_fields: list[str] | None = None,
+        calls_occurred: bool = False,
+        added: dict[NarrowingPath, NarrowingFact] | None = None,
+    ):
+        self.killed = [] if killed is None else killed
+        self.killed_fields = [] if killed_fields is None else killed_fields
+        self.calls_occurred = calls_occurred
+        self.added = {} if added is None else added
+
+    def empty(self) -> bool:
+        return (
+            not self.killed
+            and not self.killed_fields
+            and not self.calls_occurred
+            and not self.added
+        )
+
+    def merge_from(self, other: StmtNarrowingEffect):
+        self.killed.extend(other.killed)
+        self.killed_fields.extend(other.killed_fields)
+        self.calls_occurred = self.calls_occurred or other.calls_occurred
+        for path, fact in other.added.items():
+            self.added[path] = copy.copy(fact)
 
 
 @dataclass(init=False)
@@ -128,7 +227,7 @@ class Base:
     class DeduceData:
         # Set if the base is class base and if class is marked with @deduce.
         # Stores the list of class fields in the order of traversal.
-        deduced_members: List[str] | None = None
+        deduced_members: list[str] | None = None
         # Canonical name of `self` parameter that is used to deduce class fields
         # (e.g., self in self.foo).
         self_name: str = ""
@@ -148,19 +247,20 @@ class Base:
     parent: int = 0
     deduce: DeduceData
     # Map of identifiers that are to be fetched from Python.
-    py_captures: Set[str] | None = None
+    py_captures: set[str] | None = None
 
     # A stack of nested loops enclosing the current statement used for transforming
     # "break" statement in loop-else constructs. Each loop is defined by a "break"
     # variable created while parsing a loop-else construct. If a loop has no else
     # block, the corresponding loop variable is empty.
-    loops: List[LoopData]
-    pending_defaults: Dict[int, Set[types.Type]]
+    loops: list[LoopData]
+    pending_defaults: dict[int, set[types.Type]]
     # Collect reached returns before committing to a result type or wrapping them.
     infer_return_type: bool
     # Reached returns and whether each was originally bare, for nullable joining.
-    return_statements: List[tuple[ast.ReturnStmt, bool]]
-    recursive_dependencies: Set[types.Type]
+    return_statements: list[tuple[ast.ReturnStmt, bool]]
+    recursive_dependencies: set[types.Type]
+    has_dependents: bool
     NONE_ARGUMENT_DEFAULT_PRIORITY = -1
 
     def __init__(
@@ -173,9 +273,9 @@ class Base:
         suite: ast.Stmt | None = None,
         parent: int = 0,
         deduce: DeduceData | None = None,
-        py_captures: Set[str] | None = None,
-        loops: List[LoopData] | None = None,
-        pending_defaults: Dict[int, Set[types.Type]] | None = None,
+        py_captures: set[str] | None = None,
+        loops: list[LoopData] | None = None,
+        pending_defaults: dict[int, set[types.Type]] | None = None,
     ):
         self.name = intern(name)
         self.type = type
@@ -191,6 +291,7 @@ class Base:
         self.infer_return_type = False
         self.return_statements = []
         self.recursive_dependencies = set()
+        self.has_dependents = False
 
     def __bool__(self) -> bool:
         return True
@@ -223,7 +324,7 @@ class TypeContext:
         """
 
         ctx: TypeContext
-        bindings: Dict[str, List[Item] | None]
+        bindings: dict[str, list[Item] | None]
         saved: TypeContext | None
         previous: TypeContext.BindingCheckpoint | None
 
@@ -248,7 +349,7 @@ class TypeContext:
                     self.ctx.map[name] = [current[-1]]
                 else:
                     self.ctx.map.pop(name, None)
-            self.ctx.restore_inference_state(Codon.unwrap(self.saved))
+            self.ctx.restore_inference_state(self.saved)
 
         def close(self):
             self.ctx._checkpoint = self.previous
@@ -259,25 +360,23 @@ class TypeContext:
     def prepare_checkpoint(self):
         checkpoint = self._checkpoint
         while checkpoint is not None:
-            cp = Codon.unwrap(checkpoint)
-            cp.prepare()
-            checkpoint = cp.previous
+            checkpoint.prepare()
+            checkpoint = checkpoint.previous
 
     def record_binding(self, name: str):
         checkpoint = self._checkpoint
         while checkpoint is not None:
-            cp = Codon.unwrap(checkpoint)
-            cp.prepare()
-            if name not in cp.bindings:
+            checkpoint.prepare()
+            if name not in checkpoint.bindings:
                 values = self.map.get(name)
-                cp.bindings[name] = values.copy() if values is not None else None
-            checkpoint = cp.previous
+                checkpoint.bindings[name] = values.copy() if values is not None else None
+            checkpoint = checkpoint.previous
 
     @dataclass(init=False)
     class CheckpointGroup:
-        checkpoints: List[TypeContext.BindingCheckpoint]
+        checkpoints: list[TypeContext.BindingCheckpoint]
 
-        def __init__(self, checkpoints: List[TypeContext.BindingCheckpoint]):
+        def __init__(self, checkpoints: list[TypeContext.BindingCheckpoint]):
             self.checkpoints = checkpoints
 
         def rollback(self):
@@ -302,19 +401,19 @@ class TypeContext:
     # Top of the stack is the current block; the bottom is the outer-most block.
     # Stack is represented as std::deque to allow iteration and access to the outer-most
     # block.
-    map: Dict[str, List[Item]]
+    map: dict[str, list[Item]]
     # Stack of blocks and their corresponding identifiers.
     # Top of the stack is the current block.
-    stack: List[List[str]]
+    stack: list[list[str]]
     # Set of current context flags.
-    flags: Set[str]
+    flags: set[str]
     # SrcInfo stack used for obtaining source information of the current expression.
-    node_stack: List[ast.Node]
+    node_stack: list[ast.Node]
 
     # A pointer to the shared cache.
     cache: cache.Cache
     # Current base stack (the last enclosing base is the last base in the stack).
-    bases: List[Base]
+    bases: list[Base]
     # Current module. The default module is named `__main__`.
     # Module information and its normalized identifier are assigned together.
     _module: cache.Import.File
@@ -334,7 +433,7 @@ class TypeContext:
     # True if an early return is found (anything afterwards won't be typechecked)
     return_early: bool = False
     # Stack of static loop control variables (used to emulate goto statements).
-    static_loops: List[str]
+    static_loops: list[str]
     # Current statement time.
     time: int = 0
     # Type to be expected upon completed typechecking.
@@ -342,22 +441,27 @@ class TypeContext:
     auto_python: bool = False
     # True if no side-effects allowed
     simple_types: bool = False
-    global_shadows: Dict[str, int]
-    iteration_times: Dict[str, float]
+    global_shadows: dict[str, int]
+    iteration_times: dict[str, float]
     preamble: ast.SuiteStmt
     # Statements to prepend before the current statement.
-    prepend_stmts: List[List[ast.Stmt]]
+    prepend_stmts: list[list[ast.Stmt]]
     _checkpoint: TypeContext.BindingCheckpoint | None = None
+    narrowings: dict[NarrowingPath, NarrowingFact]
+    cond_facts: dict[int, ConditionFacts]
+    stmt_effects: dict[int, StmtNarrowingEffect]
+    active_stmt_effect: StmtNarrowingEffect | None
+    suppress_narrowing: bool
 
     def __init__(
         self,
         cache: cache.Cache,
         filename: str = "",
-        map: Dict[str, List[Item]] | None = None,
-        stack: List[List[str]] | None = None,
-        flags: Set[str] | None = None,
-        node_stack: List[ast.Node] | None = None,
-        bases: List[Base] | None = None,
+        map: dict[str, list[Item]] | None = None,
+        stack: list[list[str]] | None = None,
+        flags: set[str] | None = None,
+        node_stack: list[ast.Node] | None = None,
+        bases: list[Base] | None = None,
         module: cache.Import.File | None = None,
         is_stdlib_loading: bool = False,
         typecheck_level: int = 0,
@@ -365,13 +469,13 @@ class TypeContext:
         realization_depth: int = 0,
         block_level: int = 0,
         return_early: bool = False,
-        static_loops: List[str] | None = None,
+        static_loops: list[str] | None = None,
         time: int = 0,
         expected_type: types.Type | None = None,
         auto_python: bool = False,
         simple_types: bool = False,
-        global_shadows: Dict[str, int] | None = None,
-        iteration_times: Dict[str, float] | None = None,
+        global_shadows: dict[str, int] | None = None,
+        iteration_times: dict[str, float] | None = None,
         preamble: ast.SuiteStmt | None = None,
     ):
         self.cache = cache
@@ -403,6 +507,11 @@ class TypeContext:
         self.preamble = preamble or ast.SuiteStmt()
         self.prepend_stmts = []
         self._checkpoint = None
+        self.narrowings = {}
+        self.cond_facts = {}
+        self.stmt_effects = {}
+        self.active_stmt_effect = None
+        self.suppress_narrowing = False
 
     def __copy__(self):
         result = Codon.shallow_copy(self)
@@ -414,6 +523,10 @@ class TypeContext:
         # Copy map, stack and bases (need its own copies)
         result.map = {name: items.copy() for name, items in self.map.items()}
         result.stack = [block.copy() for block in self.stack]
+        result.narrowings = {p: copy.copy(f) for p, f in self.narrowings.items()}
+        result.cond_facts = {}
+        result.stmt_effects = {}
+        result.active_stmt_effect = None
         result.bases = [copy.copy(base) for base in self.bases]
         for base in result.bases:
             base.loops = [copy.copy(loop) for loop in base.loops]
@@ -453,7 +566,7 @@ class TypeContext:
                 block.remove(name)
                 return
 
-    def find_all(self, name: str) -> List[Item] | None:
+    def find_all(self, name: str) -> list[Item] | None:
         """Return all objects that share a common identifier or nullptr if it does not exist."""
         return self.map.get(name)
 
@@ -468,7 +581,7 @@ class TypeContext:
             self.remove_from_map(name)
         self.stack.pop(0)
 
-    def get_block(self) -> List[str]:
+    def get_block(self) -> list[str]:
         return self.stack[0].copy()
 
     def remove_from_top_stack(self, name: str):
@@ -685,7 +798,7 @@ class TypeContext:
         """Get the name of the current realization stack (e.g., `fn1:fn2:...`)."""
         if not self.bases:
             return ""
-        names: List[str] = []
+        names: list[str] = []
         for base in self.bases:
             if base.type is not None:
                 names.append(base.type.realized_name())

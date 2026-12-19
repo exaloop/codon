@@ -1,11 +1,10 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from ... import ast
 from ...ast.types import Stdlib
-from ...bridge import Codon, List
 from ...error import TypecheckError
 from . import infer, utils
 
@@ -71,7 +70,7 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr) -> ast.Expr:
     if len(suffix) > 1 and suffix[0] in ("u", "i") and suffix[1:].isdigit():
         try:
             w = int(suffix[1:])
-            if w <= 10000:
+            if 0 < w <= 10000:
                 width = w
         except ValueError:
             pass
@@ -93,7 +92,7 @@ def typecheck_int(self: TypeVisitor, node: ast.IntExpr) -> ast.Expr:
         # call `UInt[NNN](value)` or `Int[NNN](value)`
         type_name = ast.types.Stdlib.UInt if suffix[0] == "u" else ast.types.Stdlib.Int
         call = ast.CallExpr(
-            ast.IndexExpr(ast.IdExpr(type_name), ast.IntExpr(Codon.unwrap(width))),
+            ast.IndexExpr(ast.IdExpr(type_name), ast.IntExpr(width)),
             items=[holder],
         )
         return self.visit_expr(call)
@@ -116,11 +115,11 @@ def typecheck_float(self: TypeVisitor, node: ast.FloatExpr) -> ast.Expr:
     assert node.type
 
     value, suffix = node.get_raw_data()
-    holder: ast.Expr = (
-        cast(ast.Expr, ast.StringExpr(value))
-        if not node.has_value
-        else cast(ast.Expr, ast.FloatExpr(node.get_value()))
-    )
+    holder: ast.Expr
+    if not node.has_value:
+        holder = ast.StringExpr(value)
+    else:
+        holder = ast.FloatExpr(node.get_value())
     if not suffix and node.has_value:
         # A normal float (double)
         node.type |= utils.get_stdlib_type(self.ctx, ast.types.Stdlib.Float)
@@ -145,17 +144,17 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr) -> ast.Expr:
 
     if node.is_simple:
         node.type |= (
-            cast(ast.types.Type, utils.get_stdlib_type(self.ctx, Stdlib.Bytes))
+            utils.get_stdlib_type(self.ctx, Stdlib.Bytes)
             if node.strings[0].prefix == "b"
-            else cast(ast.types.Type, utils.instantiate_static(self.ctx, node.get_value()))
+            else utils.instantiate_static(self.ctx, node.get_value())
         )
         node.done = True
         return node
 
-    items: List[ast.Expr] = []
+    items: list[ast.Expr] = []
     for part in node.strings:
         if part.expr is not None:
-            expr: ast.Expr = Codon.unwrap(part.expr)
+            expr: ast.Expr = part.expr
             format = "{"
             if part.format.conversion:
                 format += "!" + part.format.conversion
@@ -167,7 +166,7 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr) -> ast.Expr:
             if part.value:
                 expr = ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(ast.types.Stdlib.String), "cat"),
-                    [cast(ast.Expr, ast.StringExpr(part.value)), expr],
+                    [ast.StringExpr(part.value), expr],
                 )
             part.expr = expr
             items.append(expr)
@@ -179,10 +178,7 @@ def typecheck_str(self: TypeVisitor, node: ast.StringExpr) -> ast.Expr:
             items.append(
                 ast.CallExpr(
                     ast.DotExpr(ast.IdExpr(ast.types.Stdlib.String), f"__prefix_{part.prefix}__"),
-                    [
-                        cast(ast.Expr, ast.StringExpr(part.value)),
-                        cast(ast.Expr, ast.IntExpr(len(part.value))),
-                    ],
+                    [ast.StringExpr(part.value), ast.IntExpr(len(part.value))],
                 )
             )
         else:

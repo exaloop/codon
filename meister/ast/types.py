@@ -113,6 +113,8 @@ class Stdlib:
     Internal = ".__internal__"
     InternalArray = ".__array__"
     IsInstance = ".isinstance"
+    IsSubclass = ".issubclass"
+    StaticIsInstance = mangle(func="isinstance", module="std.internal.static")
     Literal = ".Literal"
     LiteralBool = ".Literal.bool"
     LiteralInt = ".Literal.Int[64]"
@@ -558,21 +560,25 @@ class Link(Type):
                 case Link(kind=Link.Kind.Unbound, id=uid) if uid == self.id:
                     return True
                 case Link(kind=Link.Kind.Unbound, trait=trait) if trait is not None and check(
-                    Codon.unwrap(trait)
+                    trait
                 ):
                     return True
-                case Link(kind=Link.Kind.Unbound, level=level):
+                case Link(kind=Link.Kind.Unbound, level=level) as link:
                     if undo is not None and level > self.level:
-                        undo.leveled.append((typ, level))
-                        cast(Link, typ).level = self.level
+                        undo.leveled.append((link, level))
+                        link.level = self.level
                     return False
                 case Link(kind=Link.Kind.Link, type=type):
                     assert type is not None, "type is None"
-                    return check(Codon.unwrap(type))
+                    return check(type)
                 case Literal():
                     return False
                 case Class(generics=generics):
                     return any(g.type and check(g.type) for g in generics)
+                case CallableTrait(args=args):
+                    return any(a is not None and check(a) for a in args)
+                case TypeTrait(type=tt):
+                    return tt is not None and check(tt)
                 case _:
                     return False
 
@@ -631,13 +637,13 @@ class Link(Type):
             what = what.follow()
             assert (
                 not isinstance(what, Link)
-                or cast(Link, what).kind is not Link.Kind.Unbound
-                or cast(Link, what).id <= self.id
+                or what.kind is not Link.Kind.Unbound
+                or what.id <= self.id
             ), "type unification is not consistent"
             self.type = what
             # Link current type to what and ensure that this modification is recorded in undo.
-            if self.type is not None and isinstance(Codon.unwrap(self.type), Link) and self.trait:
-                link_type = cast(Link, Codon.unwrap(self.type))
+            if self.type is not None and isinstance(self.type, Link) and self.trait:
+                link_type = self.type
                 if link_type.kind is Link.Kind.Unbound and not link_type.trait:
                     undo.traits.append(link_type)
                     link_type.trait = self.trait
@@ -1144,7 +1150,7 @@ class Class(Type):
         return len(self.generics)
 
     @property
-    def partial(self):
+    def partial(self) -> Class | None:
         if self.name == Stdlib.Partial and self[3].require_cls[0].func:
             return self
         return None
@@ -1478,7 +1484,7 @@ class Function(Class):
         result = result and super().is_instantiated()
         if removed:
             assert isinstance(ret_type, Function)
-            cast(Function, ret_type).func_parent = removed
+            ret_type.func_parent = removed
         return result
 
     def to_string(self, mode: int) -> str:
@@ -1673,7 +1679,7 @@ class CallableTrait(Trait):
             return (
                 1
                 if utils.match_callable(
-                    Codon.unwrap(self.cache.type_ctx),
+                    self.cache.type_ctx,
                     what,
                     [
                         ast.CallExpr.Arg(value=ast.NoneExpr(type=g.type))
@@ -1686,18 +1692,17 @@ class CallableTrait(Trait):
                 else -1
             )
         if link := what.link:
-            link_u = Codon.unwrap(link)
-            if link_u.kind is Link.Kind.Link:
-                assert link_u.type
-                return self.unify(Codon.unwrap(link_u.type), undo)
-            if link_u.kind is Link.Kind.Unbound:
-                if link_u.trait:
-                    trait_u = Codon.unwrap(link_u.trait)
-                    if not isinstance(trait_u, CallableTrait) or len(
-                        cast(CallableTrait, trait_u).args
-                    ) != len(self.args):
+            if link.kind is Link.Kind.Link:
+                assert link.type
+                return self.unify(link.type, undo)
+            if link.kind is Link.Kind.Unbound:
+                if link.trait is not None:
+                    trait_u = link.trait
+                    if not isinstance(trait_u, CallableTrait) or len(trait_u.args) != len(
+                        self.args
+                    ):
                         return -1
-                    for arg, other in zip(self.args, cast(CallableTrait, trait_u).args):
+                    for arg, other in zip(self.args, trait_u.args):
                         if arg.unify(other, undo) == -1:
                             return -1
                 return 1
@@ -1720,6 +1725,8 @@ class CallableTrait(Trait):
         return ret
 
     def to_string(self, mode: int):
+        if len(self.args) < 2:
+            return "CallableTrait[]"
         value = self.args[0].to_string(mode)
         input_value = value.removeprefix("Tuple")
         return f"CallableTrait[{input_value},{self.args[1].to_string(mode)}]"
