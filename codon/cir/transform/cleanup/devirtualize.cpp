@@ -371,9 +371,28 @@ class Specializer {
     if (!info || !method)
       return nullptr;
     auto target = info->methods.find(method->getVal());
-    return target != info->methods.end() && target->second->getType() == call->getType()
-               ? target->second
-               : nullptr;
+    if (target == info->methods.end())
+      return nullptr;
+    auto *expected = cast<FuncType>(call->getType());
+    auto *actual = cast<FuncType>(target->second->getType());
+    if (!expected || !actual)
+      return nullptr;
+    if (actual != expected) {
+      auto actualArgs = std::distance(actual->begin(), actual->end());
+      auto expectedArgs = std::distance(expected->begin(), expected->end());
+      if (actual->getReturnType() != expected->getReturnType() ||
+          actual->isVariadic() != expected->isVariadic() ||
+          actualArgs != expectedArgs || actualArgs == 0)
+        return nullptr;
+      if (!cast<RefType>(*expected->begin()) || !cast<RefType>(*actual->begin()))
+        return nullptr;
+      auto eIt = std::next(expected->begin());
+      auto aIt = std::next(actual->begin());
+      for (; eIt != expected->end(); ++eIt, ++aIt)
+        if (*eIt != *aIt)
+          return nullptr;
+    }
+    return target->second;
   }
 
   void plan(Context &context) {
