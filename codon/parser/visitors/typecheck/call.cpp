@@ -66,6 +66,14 @@ void TypecheckVisitor::visit(CallExpr *expr) {
 
   validateCall(expr);
 
+  // Later statements can finish in this inference pass even if this call
+  // cannot. Never let them commit an unchecked read past a deferred call.
+  auto deferred = llvm::make_scope_exit([&] {
+    if (!expr->isDone() && (!resultExpr || !resultExpr->isDone()) &&
+        !ctx->state.narrowings.empty())
+      downgradeNarrowingsOnCall();
+  });
+
   // Check if this call is partial call
   PartialCallData part;
   if (!expr->empty()) {

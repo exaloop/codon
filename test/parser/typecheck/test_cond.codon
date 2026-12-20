@@ -594,6 +594,28 @@ try:
 except ValueError:
     print("checked after resume")  # EXPECT: checked after resume
 
+#%% deferred_call_invalidation
+class Box:
+    x: Optional[int]
+
+def clear(b: Box):
+    b.x = None
+
+def run():
+    fs = []
+    for i in range(2):
+        for g in fs:
+            b = Box(42)
+            if b.x is not None:
+                g(b)
+                print(b.x + 1)
+        fs.append(clear)
+
+try:
+    run()
+except ValueError:
+    print("checked")  #: checked
+
 #%% transient_exception_write
 def fail():
     raise ValueError("stop")
