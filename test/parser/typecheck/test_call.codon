@@ -1,3 +1,25 @@
+#%% polymorphic_deepcopy
+from copy import deepcopy
+class Base:
+    def name(self):
+        return "base"
+class Child(Base):
+    items: List[int]
+    def name(self):
+        return "child"
+
+def clone(obj: Base):
+    x, y = deepcopy((obj, obj))
+    assert x is not obj and x is y
+    assert x.name() == "child"
+    assert isinstance(x, Child)
+    x.items.append(2)
+    print(x.items)  #: [1, 2]
+
+original = Child([1])
+clone(original)
+assert original.items == [1]
+
 #%% explicit_none_iterator_result
 def forward(*iterables, key=None):
     return iter(iterables[0])

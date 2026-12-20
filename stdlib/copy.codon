@@ -46,6 +46,11 @@ def deepcopy(x, memo: Optional[Dict[int, Ptr[byte]]] = None):
             # type(deepcopy(x)) recursively and slow down the compiler
             if key in seen:
                 return type._force_cast(seen[key], type(x))
+            if static.has_rtti(type(x)):
+                # Dispatch once to the concrete type's adapter, sharing the
+                # same memo so references back through a base alias resolve.
+                if Any(x)._real_typeinfo() != TypeInfo.cache(type(x)):
+                    return Any(x).__deepcopy__(seen).__unwrap__(type(x))
             result = __magic__.new(type(x))
             seen[key] = result.__raw__().as_byte()
             for field_name, value in static.vars(x):
