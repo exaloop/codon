@@ -18,8 +18,10 @@ bool isList(Value *v) {
   return v->getType()->getName().rfind(ast::StdlibTypes::List + "[", 0) == 0;
 }
 bool isSlice(Value *v) {
-  return v->getType()->getName() ==
-         ast::StdlibTypes::Slice + "[Int[64],Int[64],Int[64]]";
+  static const auto name = ast::StdlibTypes::Slice + "[" + ast::StdlibTypes::Int64 +
+                           "," + ast::StdlibTypes::Int64 + "," +
+                           ast::StdlibTypes::Int64 + "]";
+  return v->getType()->getName() == name;
 }
 
 // The following "handlers" account for the possible sub-expressions we might

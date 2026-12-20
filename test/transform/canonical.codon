@@ -112,6 +112,19 @@ def test_op_chain_canon():
     assert (c.x, c.y) == (-2, -2)
     # EXPECT: vec sub (x: 1, y: 2) (x: 3, y: 4)
 
+    # Both independent terms should be combined before the accumulator.
+    a = Vec(1, 2)
+    b = Vec(3, 4)
+    a = a + f(b) + b
+    assert (a.x, a.y) == (7, 10)
+    # EXPECT: vec add (x: 3, y: 4) (x: 3, y: 4)
+    # EXPECT: vec add (x: 6, y: 8) (x: 1, y: 2)
+
+    b = a * (b * f(a))
+    assert (b.x, b.y) == (147, 400)
+    # EXPECT: vec mul (x: 7, y: 10) (x: 7, y: 10)
+    # EXPECT: vec mul (x: 49, y: 100) (x: 3, y: 4)
+
     # don't canon float ops
     assert f(1e100) + f(f(-1e100)) + f(f(f(1.))) == 1.
 test_op_chain_canon()

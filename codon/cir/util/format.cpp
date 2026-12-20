@@ -741,8 +741,8 @@ class FormatVisitor : public util::ConstVisitor {
          ctx.reorder(std::vector<Type *>(v->begin(), v->end()), v->getName())),
        F("variadic", v->isVariadic()))
   EMIT(PointerType, F("base", v->getBase()))
-  EMIT(OptionalType, F("base", v->getBase())) EMIT(GeneratorType,
-                                                   F("base", v->getBase()))
+  EMIT(OptionalType, F("base", v->getBase()))
+  EMIT(GeneratorType, F("base", v->getBase()))
       EMIT(VectorType, F("count", v->getCount()), F("base", v->getBase()))
           EMIT(UnionType, field("types", sequence(v->begin(), v->end(), childLevel())))
 #undef EMIT

@@ -84,6 +84,10 @@ bool isInequalityOp(Func *fn) {
 
 // c + b + a --> a + b + c
 struct CanonOpChain : public RewriteRule {
+  CanonicalizationPass &pass;
+
+  explicit CanonOpChain(CanonicalizationPass &pass) : pass(pass) {}
+
   static void extractAssociativeOpChain(Value *v, const std::string &op, Type *type,
                                         std::vector<Value *> &result) {
     if (util::isCallOf(v, op, {type, type}, type, /*method=*/true)) {
@@ -131,6 +135,19 @@ struct CanonOpChain : public RewriteRule {
 
       if (isCommutative)
         orderOperands(operands);
+
+      // Keep a self-update's accumulator out of the independent expression.
+      // LLVM can then fold `cond ? acc + term : acc` into a reduction.
+      if (isAssociative && isCommutative && operands.size() > 2) {
+        if (auto *assign = pass.getParent<AssignInstr>()) {
+          auto it = std::find_if(operands.begin(), operands.end(), [&](Value *value) {
+            auto *var = cast<VarValue>(value);
+            return var && var->getVar()->getId() == assign->getLhs()->getId();
+          });
+          if (it != operands.end())
+            std::rotate(it, it + 1, operands.end());
+        }
+      }
 
       Value *left = v;
       size_t remaining = operands.size();
@@ -359,7 +376,7 @@ void CanonicalizationPass::handle(SeriesFlow *v) {
 }
 
 void CanonicalizationPass::registerStandardRules(Module *m) {
-  registerRule("op-chain", std::make_unique<CanonOpChain>());
+  registerRule("op-chain", std::make_unique<CanonOpChain>(*this));
   registerRule("inequality", std::make_unique<CanonInequality>());
   registerRule("add-mul", std::make_unique<CanonAddMul>());
   registerRule("const-sub", std::make_unique<CanonConstSub>());

@@ -639,8 +639,7 @@ class List:
             str.memcpy((ans._ptr + ans._len).as_byte(), v._ptr.as_byte(), n * sizeof(T))
             ans._len += n
         elif s.step is None:
-            start, stop, step, length = s.adjust_indices(v.__len__())
-            n = stop - start
+            start, stop, step, n = s.adjust_indices(v.__len__())
             str.memcpy((ans._ptr + ans._len).as_byte(), (v._ptr + start).as_byte(), n * sizeof(T))
             ans._len += n
         else:

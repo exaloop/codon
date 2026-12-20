@@ -7,6 +7,13 @@ class Error(Exception):
 def copy(x):
 	return x.__copy__()
 
+def _deepcopy_is_identity(T: type) -> Literal[bool]:
+    # Atomic storage alone doesn't rule out a custom deepcopy hook.
+    return (T is bool or isinstance(T, Int) or isinstance(T, UInt) or
+            T is float or T is float128 or T is float32 or T is float16 or
+            T is bfloat16 or T is complex or T is complex64 or
+            T is str or T is bytes)
+
 def _deepcopy(x, memo: Dict[int, Ptr[byte]]):
     if hasattr(x, "__deepcopy__", memo):
         return x.__deepcopy__(memo)
@@ -21,7 +28,47 @@ def _deepcopy(x, memo: Dict[int, Ptr[byte]]):
         t = tuple(deepcopy(value, memo) for value in tuple(x))
         return type._force_value_cast(t, type(x))
 
+def _copy_flat(x, memo):
+    if memo is None:
+        return x.__copy__()
+    seen = unwrap(memo)
+    key = id(x)
+    cached = seen.get(key)
+    if cached is not None:
+        return type._force_cast(unwrap(cached), type(x))
+    result = x.__copy__()
+    seen[key] = result.__raw__()
+    return result
+
+def _copy_rows(rows):
+    # With flat rows and no external memo the only possible aliases are
+    # repeated rows. Keep a typed memo without recursive dispatch.
+    seen = Dict[int, rows.T](capacity=len(rows) * 2)
+
+    def clone(row):
+        # Mix the high bits into the aligned low bits of object addresses.
+        addr = id(row)
+        key = addr ^ int(u64(addr) >> u64(4))
+        cached = seen.get(key)
+        if cached is not None:
+            return unwrap(cached)
+        result = row.__copy__()
+        seen[key] = result
+        return result
+
+    return [clone(row) for row in rows]
+
 def deepcopy(x, memo: Optional[Dict[int, Ptr[byte]]] = None):
+    # Flat containers can share their elements but not their backing storage.
+    if isinstance(x, List):
+        if _deepcopy_is_identity(x.T):
+            return _copy_flat(x, memo)
+        if isinstance(x.T, List) and _deepcopy_is_identity(x.T.T):
+            if memo is None:
+                return _copy_rows(x)
+    elif isinstance(x, Dict):
+        if _deepcopy_is_identity(x.K) and _deepcopy_is_identity(x.V):
+            return _copy_flat(x, memo)
     seen = Dict[int, Ptr[byte]]() if memo is None else unwrap(memo)
     if isinstance(x, ByRef):
         key = id(x)

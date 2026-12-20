@@ -844,6 +844,21 @@ def test_dict():
     assert cloned["left"].children[0] is cloned["left"]
     assert deepcopy(original, memo) is cloned["left"]
 
+    row = [1, 2]
+    rows = [row, row, [1, 2]]
+    copied = deepcopy(rows)
+    copied[0][0] = 3
+    assert copied[0] is copied[1] and copied[0] is not copied[2]
+    assert copied[1][0] == 3 and row[0] == 1
+    assert deepcopy(rows, memo)[0] is deepcopy(row, memo)
+
+    sparse = {"a": 1, "b": 2, "c": 3}
+    del sparse["b"]
+    duplicate = deepcopy(sparse, memo)
+    assert duplicate is deepcopy(sparse, memo)
+    duplicate["d"] = 4
+    assert list(duplicate) == ["a", "c", "d"] and "d" not in sparse
+
     from collections import deque
     queue = deque[CopyNode]()
     queue.append(original)

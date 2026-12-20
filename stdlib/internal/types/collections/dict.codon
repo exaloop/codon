@@ -200,6 +200,7 @@ class OrderedDict:
         k = key.__hash__()
         return (k >> 33) ^ k ^ (k << 11)
 
+    @inline
     def _lookup(self, key: K, h: int):
         mask = self._size - 1
         perturb = u64(h)
