@@ -237,7 +237,9 @@ class RTTIType:
                 return None
             return T(RTTIType._cast(unwrap(obj), T.T))
         else:
-            if not RTTIType._isinstance(obj, T):
+            # Check the descriptor directly: narrowing obj here would recurse
+            # into this checked cast in debug mode.
+            if not get_typeinfo(obj)._isinstance(T):
                 raise TypeError("object is not an instance of the requested type")
             return force_cast(obj, T)
 

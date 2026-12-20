@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "codon/compiler/compiler.h"
 #include "codon/parser/ast.h"
 #include "codon/parser/common.h"
 #include "codon/parser/visitors/scoping/scoping.h"
@@ -261,14 +262,9 @@ TypeContext::ConditionFacts TypecheckVisitor::extractConditionFacts(Expr *e) {
         Type *targetType = nullptr;
         if (ce->size() >= 2 && (*ce)[1].getExpr() && isTypeExpr((*ce)[1].getExpr())) {
           targetType = extractType((*ce)[1].getExpr());
-        } else {
-          for (const auto &g : fn->funcGenerics) {
-            auto uname = getUnmangledName(g.name);
-            if (uname == "T" || uname == "U") {
-              targetType = g.getType();
-              break;
-            }
-          }
+        } else if (!fn->funcGenerics.empty()) {
+          // Reordered _isinstance calls retain only the receiver at runtime.
+          targetType = fn->funcGenerics.front().getType();
         }
         if (objCls && objCls->canRealize() && targetType && targetType->canRealize()) {
           bool imm = false;
@@ -315,12 +311,13 @@ Expr *TypecheckVisitor::applyNarrowingRead(Expr *e,
     head->setAttribute(Attr::ExprNoNarrow);
 
   auto *targetId = N<IdExpr>(fact.targetType->realizedName());
+  const bool checked = fact.stale || ctx->cache->compiler->getOptions()->debug;
   Expr *wrapped = nullptr;
   if (curCls->is(StdlibTypes::Optional)) {
     auto *inner = extractClassGeneric(curCls)->getClass();
     bool sameAsInner =
         inner && inner->realizedName() == fact.targetType->realizedName();
-    if (!fact.stale) {
+    if (!checked) {
       if (sameAsInner) {
         wrapped = N<CallExpr>(
             N<IdExpr>(getMangledMethod("", StdlibTypes::Optional, "__val__")), e);
@@ -352,7 +349,7 @@ Expr *TypecheckVisitor::applyNarrowingRead(Expr *e,
       }
     }
   } else if (curCls->is(StdlibTypes::Any)) {
-    if (!fact.stale) {
+    if (!checked) {
       wrapped =
           N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Any, "_getinstance")),
                       e, targetId);
@@ -368,7 +365,7 @@ Expr *TypecheckVisitor::applyNarrowingRead(Expr *e,
         break;
       }
     }
-    if (!fact.stale && directMember) {
+    if (!checked && directMember) {
       wrapped = N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Union), "_get_data"), e,
                             targetId);
     } else {
@@ -377,7 +374,7 @@ Expr *TypecheckVisitor::applyNarrowingRead(Expr *e,
     }
   } else if (getClass(curCls)->hasRTTI() && fact.targetType->getClass() &&
              getClass(fact.targetType->getClass())->hasRTTI()) {
-    if (!fact.stale) {
+    if (!checked) {
       wrapped = N<CallExpr>(
           N<IdExpr>(getMangledMethod("", StdlibTypes::RTTIType, "_getinstance")), e,
           targetId);
