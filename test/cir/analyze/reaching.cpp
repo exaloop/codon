@@ -183,6 +183,52 @@ TEST_F(CIRCoreTest, RDAnalysisIfConditional) {
   ASSERT_TRUE(endRd.find(second->getId()) != endRd.end());
 }
 
+TEST_F(CIRCoreTest, RDAnalysisJoinKeepsReachingRepresentatives) {
+  using namespace analyze::dataflow;
+  for (bool dense : {false, true}) {
+    SCOPED_TRACE(dense);
+    auto *f = module->Nr<BodiedFunc>("join");
+    CFGraph graph(f);
+    auto *entry = graph.getEntryBlock();
+    auto *v = module->Nr<Var>(module->getIntType());
+    // Both graphs span multiple words. Only the dense one keeps the padding live.
+    for (int i = 0; i < 192; ++i) {
+      auto *var = dense ? module->Nr<Var>(module->getIntType()) : v;
+      entry->push_back(module->Nr<AssignInstr>(var, module->getInt(i)));
+    }
+    auto *first = module->getInt(200);
+    auto *second = module->getInt(300);
+    // Equal to an incoming RHS, but this assignment is killed on every path.
+    entry->push_back(module->Nr<AssignInstr>(v, first));
+    auto *join = graph.newBlock();
+    auto *read = module->Nr<VarValue>(v);
+    join->push_back(read);
+    std::unordered_map<const Value *, const Instr *> expected;
+    for (auto *rhs : {first, second, first, second}) {
+      auto *arm = graph.newBlock();
+      entry->successors_insert(arm);
+      auto *assign = module->Nr<AssignInstr>(v, rhs);
+      arm->push_back(assign);
+      arm->successors_insert(join);
+      expected.emplace(rhs, assign);
+    }
+    RDInspector rd(&graph);
+    rd.analyze();
+    auto check = [&] {
+      auto defs = rd.getReachingDefinitions(v, read);
+      ASSERT_EQ(defs.size(), expected.size());
+      std::unordered_map<const Value *, const Instr *> actual;
+      for (auto &def : defs)
+        actual.emplace(def.assignee, def.assignment);
+      EXPECT_EQ(actual, expected);
+    };
+    check();
+    // A replacement in a consuming pass must not retroactively merge the answers.
+    second->replaceAll(first);
+    check();
+  }
+}
+
 TEST_F(CIRCoreTest, RDAnalysisTryCatch) {
   auto *f = module->Nr<BodiedFunc>("test_f");
 

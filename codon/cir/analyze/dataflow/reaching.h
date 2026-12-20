@@ -3,6 +3,7 @@
 #pragma once
 
 #include <utility>
+#include <variant>
 
 #include "codon/cir/analyze/analysis.h"
 #include "codon/cir/analyze/dataflow/cfg.h"
@@ -61,13 +62,25 @@ namespace dataflow {
 /// Helper to query the reaching definitions of a particular function.
 class RDInspector {
 private:
+  using SparseRow = std::vector<unsigned>;
+  using DenseRow = std::vector<uint64_t>;
   struct BlockData {
-    std::unordered_map<id_t, std::unordered_set<ReachingDef>> in;
+    std::variant<SparseRow, DenseRow> in;
     std::unordered_map<id_t, size_t> positions;
     std::unordered_map<id_t, std::vector<std::pair<size_t, const Value *>>> assignments;
     bool indexed = false;
     BlockData() = default;
   };
+  struct Definition {
+    unsigned identity;
+    ReachingDef def;
+  };
+  // Each variable has a contiguous range of bits, in original CFG visit order.
+  struct Range {
+    unsigned begin, end;
+  };
+  std::unordered_map<id_t, Range> ranges;
+  std::vector<Definition> definitions;
   std::unordered_set<id_t> invalid;
   std::unordered_map<id_t, BlockData> sets;
   CFGraph *cfg;
@@ -79,6 +92,8 @@ public:
   void analyze();
 
   /// Gets the reaching definitions at a particular location.
+  /// Equal incoming definitions share the first reaching assignment in CFG visit
+  /// order; their equivalence is fixed at analysis time. Result order is unspecified.
   /// @param var the variable being inspected
   /// @param loc the location
   /// @return a vector of reaching definitions
