@@ -864,7 +864,8 @@ ir::Type *TypecheckVisitor::makeIRType(types::ClassType *t) {
   } else if (t->name == StdlibTypes::Ptr) {
     seqassert(types.size() == 1, "bad generics/statics");
     handle = module->unsafeGetPointerType(types[0]);
-  } else if (t->name == StdlibTypes::Generator || t->name == StdlibTypes::AsyncGenerator) {
+  } else if (t->name == StdlibTypes::Generator ||
+             t->name == StdlibTypes::AsyncGenerator) {
     seqassert(types.size() == 1, "bad generics/statics");
     handle = module->unsafeGetGeneratorType(types[0]);
   } else if (t->name == StdlibTypes::Coroutine) {

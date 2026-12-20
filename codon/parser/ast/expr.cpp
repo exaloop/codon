@@ -30,14 +30,6 @@ using namespace codon::matcher;
 
 namespace codon::ast {
 
-
-
-
-
-
-
-
-
 Expr::Expr()
     : AcceptorExtend(), type(nullptr), done(false), origExpr(nullptr),
       expectedType(nullptr) {}

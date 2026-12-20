@@ -215,11 +215,11 @@ private: // Node typechecking rules
   Stmt *transformLLVMDefinition(Stmt *);
   std::tuple<bool, std::string, std::string> getDecorator(Expr *);
   std::shared_ptr<types::ClassType> getFuncTypeBase(size_t);
-  std::string uniqueFunctionSignature(
-      const FunctionStmt *stmt, const std::string &rootName,
-      const std::vector<Param> &args,
-      const std::vector<types::ClassType::Generic> &explicits,
-      types::ClassType *baseType) const;
+  std::string
+  uniqueFunctionSignature(const FunctionStmt *stmt, const std::string &rootName,
+                          const std::vector<Param> &args,
+                          const std::vector<types::ClassType::Generic> &explicits,
+                          types::ClassType *baseType) const;
 
 private:
   /* Classes (class.cpp) */
@@ -233,7 +233,8 @@ private:
                                 const std::vector<Param> &);
   void generateClassMethods(ClassStmt *, const std::string &, Expr *,
                             const std::vector<Param> &, std::vector<Stmt *> &);
-  TypeContext::Item preregisterClasses(Stmt *, std::vector<Param> *localParams = nullptr);
+  TypeContext::Item preregisterClasses(Stmt *,
+                                       std::vector<Param> *localParams = nullptr);
   std::vector<std::shared_ptr<types::ClassType>>
   parseBaseClasses(std::vector<Expr *> &, std::vector<Param> &, const Stmt *,
                    const std::string &, types::ClassType *);

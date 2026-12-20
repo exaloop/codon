@@ -23,22 +23,21 @@
 #include <unistd.h>
 #endif
 
-
 #include "codon/cir/dsl/codegen.h"
 #include "codon/cir/llvm/optimize.h"
 #include "codon/cir/module.h"
 #include "codon/cir/util/irtools.h"
 #include "codon/compiler/debug_listener.h"
 #include "codon/compiler/memory_manager.h"
-#include "codon/parser/common.h"
 #include "codon/parser/cache.h"
+#include "codon/parser/common.h"
 #include "codon/runtime/lib.h"
+#include "codon/runtime/rtti.h"
+#include "codon/util/common.h"
 #include "codon/util/compile_profile.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/IR/PassTimingInfo.h"
 #include "llvm/Support/Timer.h"
-#include "codon/runtime/rtti.h"
-#include "codon/util/common.h"
 
 namespace codon {
 namespace ir {
@@ -573,8 +572,7 @@ void LLVMVisitor::writeToObjectFile(const std::string &filename, bool pic,
   std::unique_ptr<llvm::legacy::PassManager> pm;
   {
     CompileProfiler::StageScope setupScope("llvm_codegen_setup");
-    machine =
-        getTargetMachine(M.get(), options, /*setFunctionAttributes=*/false, pic);
+    machine = getTargetMachine(M.get(), options, /*setFunctionAttributes=*/false, pic);
     auto *mmiwp = new llvm::MachineModuleInfoWrapperPass(machine.get());
     if (profiling)
       pm = std::make_unique<TimingLegacyPassManager>(&cgState);
@@ -1574,12 +1572,12 @@ void LLVMVisitor::compile(const std::string &filename, const std::string &argv0,
 }
 
 namespace {
-void runLLVMModule(std::unique_ptr<llvm::Module> &M,
-                   std::unique_ptr<llvm::LLVMContext> &context, const Options &options,
-                   PluginManager *plugins, const std::vector<std::string> &args,
-                   const std::vector<std::string> &libs,
-                   llvm::function_ref<void()> afterTransfer,
-                   llvm::function_ref<void()> beforeExecution = [] {}) {
+void runLLVMModule(
+    std::unique_ptr<llvm::Module> &M, std::unique_ptr<llvm::LLVMContext> &context,
+    const Options &options, PluginManager *plugins,
+    const std::vector<std::string> &args, const std::vector<std::string> &libs,
+    llvm::function_ref<void()> afterTransfer,
+    llvm::function_ref<void()> beforeExecution = [] {}) {
   Timer t1("llvm/jitlink");
   if (plugins) {
     if (auto error = plugins->loadRuntimeLibraries())
@@ -2560,11 +2558,9 @@ void LLVMVisitor::visit(const InternalFunc *x) {
   setDebugInfoForNode(x);
 
   func->setLinkage(llvm::GlobalValue::PrivateLinkage);
-  if (!options->debug ||
-      x->getIntrinsic() != InternalFunc::Intrinsic::TYPEINFO_LOOKUP)
+  if (!options->debug || x->getIntrinsic() != InternalFunc::Intrinsic::TYPEINFO_LOOKUP)
     func->addFnAttr(llvm::Attribute::AttrKind::AlwaysInline);
-  if (!options->jit &&
-      x->getIntrinsic() == InternalFunc::Intrinsic::TYPEINFO_LOOKUP) {
+  if (!options->jit && x->getIntrinsic() == InternalFunc::Intrinsic::TYPEINFO_LOOKUP) {
     aotTypeInfoLookup = func;
     return;
   }
@@ -3149,9 +3145,9 @@ llvm::DIType *LLVMVisitor::getDITypeHelper(Type *t) {
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_float);
   } else if (auto *x = cast<Float128Type>(actual)) {
     CompileProfiler::get().recordDINodeCreated("basic");
-    result = db.builder->createBasicType(x->getName(),
-                                         layout.getTypeAllocSizeInBits(type),
-                                         llvm::dwarf::DW_ATE_HP_float128);
+    result =
+        db.builder->createBasicType(x->getName(), layout.getTypeAllocSizeInBits(type),
+                                    llvm::dwarf::DW_ATE_HP_float128);
   } else if (auto *x = cast<BoolType>(actual)) {
     CompileProfiler::get().recordDINodeCreated("basic");
     result = db.builder->createBasicType(
@@ -3218,8 +3214,8 @@ llvm::DIType *LLVMVisitor::getDITypeHelper(Type *t) {
             llvm::DINode::FlagZero, nullptr, db.builder->getOrCreateArray(members));
         db.compositeCache.emplace(x->getName(), object);
         CompileProfiler::get().recordDINodeCreated("ref");
-        auto *ref = db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
-                                                    object);
+        auto *ref =
+            db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type, object);
         db.typeCache.emplace(actual, ref);
         auto pointerBits = layout.getPointerSizeInBits();
         CompileProfiler::get().recordDINodeCreated("member");
@@ -3240,12 +3236,12 @@ llvm::DIType *LLVMVisitor::getDITypeHelper(Type *t) {
         return ref;
       }
       CompileProfiler::get().recordDINodeCreated("ref");
-      result = db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
-                                               object);
+      result =
+          db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type, object);
     } else {
       CompileProfiler::get().recordDINodeCreated("ref");
-      result = db.builder->createReferenceType(
-          llvm::dwarf::DW_TAG_reference_type, getDITypeHelper(x->getContents()));
+      result = db.builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
+                                               getDITypeHelper(x->getContents()));
     }
   } else if (auto *x = cast<FuncType>(actual)) {
     std::vector<llvm::Metadata *> argTypes = {getDITypeHelper(x->getReturnType())};
@@ -3302,14 +3298,14 @@ llvm::DIType *LLVMVisitor::getDITypeHelper(Type *t) {
         x->getName(), layout.getTypeAllocSizeInBits(type), llvm::dwarf::DW_ATE_address);
   } else if (auto *x = cast<VectorType>(actual)) {
     CompileProfiler::get().recordDINodeCreated("basic");
-    result = db.builder->createBasicType(x->getName(),
-                                         layout.getTypeAllocSizeInBits(type),
-                                         llvm::dwarf::DW_ATE_unsigned);
+    result =
+        db.builder->createBasicType(x->getName(), layout.getTypeAllocSizeInBits(type),
+                                    llvm::dwarf::DW_ATE_unsigned);
   } else if (auto *x = cast<UnionType>(actual)) {
     CompileProfiler::get().recordDINodeCreated("basic");
-    result = db.builder->createBasicType(x->getName(),
-                                         layout.getTypeAllocSizeInBits(type),
-                                         llvm::dwarf::DW_ATE_unsigned);
+    result =
+        db.builder->createBasicType(x->getName(), layout.getTypeAllocSizeInBits(type),
+                                    llvm::dwarf::DW_ATE_unsigned);
   } else if (auto *x = cast<dsl::CustomType>(actual)) {
     result = x->getBuilder()->buildDebugType(this);
   } else {
@@ -5028,7 +5024,8 @@ void LLVMVisitor::finalizeAOTRuntimeTypeInfo(const Module *module) {
       continue;
     auto *ref = cast<RefType>(type);
     if (emittedTypeInfo.count(info->id) || info->valueAccessed ||
-        !info->methods.empty() || info->exceptionBase || (ref && ref->isPolymorphic())) {
+        !info->methods.empty() || info->exceptionBase ||
+        (ref && ref->isPolymorphic())) {
       pending.push_back(type);
     }
   }
@@ -5418,7 +5415,8 @@ llvm::Value *LLVMVisitor::codegenIntrinsic(const InternalFunc *function,
     }
     // AOT lookup body is emitted in finalizeAOTRuntimeTypeInfo() using a
     // constant pointer table once all reachable TypeInfo descriptors are known.
-    seqassertn(false, "AOT TYPEINFO_LOOKUP should be deferred to finalizeAOTRuntimeTypeInfo");
+    seqassertn(false,
+               "AOT TYPEINFO_LOOKUP should be deferred to finalizeAOTRuntimeTypeInfo");
     return nullptr;
   }
   case Intrinsic::VIRTUAL_LOOKUP:

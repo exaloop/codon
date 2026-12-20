@@ -168,7 +168,8 @@ void TypecheckVisitor::loadStdLibrary(
   if (!stdOrErr)
     throw exc::ParserException(stdOrErr.takeError());
   auto std = *stdOrErr;
-  if (auto err = ScopingVisitor::apply(stdlib->cache, std, &stdlib->state.globalShadows))
+  if (auto err =
+          ScopingVisitor::apply(stdlib->cache, std, &stdlib->state.globalShadows))
     throw exc::ParserException(std::move(err));
   tv = TypecheckVisitor(stdlib, preamble);
   tv.preregisterClasses(std);
@@ -279,7 +280,8 @@ Expr *TypecheckVisitor::transformType(Expr *expr, bool simple) {
     expr = ne;
   }
   // Keep realization deferred in nested type arguments even if they aren't simple.
-  SetInScope defer(&ctx->state.deferTypeRealization, simple || ctx->state.deferTypeRealization);
+  SetInScope defer(&ctx->state.deferTypeRealization,
+                   simple || ctx->state.deferTypeRealization);
   SetInScope simpleTypes(&ctx->state.simpleTypes, simple);
   SetInScope annotation(&ctx->state.inAnnotation, true);
   expr = transform(expr);
@@ -458,7 +460,6 @@ void TypecheckVisitor::visit(DirectiveStmt *stmt) {
   stmt->setDone();
 }
 
-
 /// Unpack a Tuple or KwTuple expression into (name, type) vector.
 /// Name is empty when handling Tuple; otherwise it matches names of KwTuple.
 std::shared_ptr<std::vector<std::pair<std::string, types::Type *>>>
@@ -495,8 +496,7 @@ TypecheckVisitor::unpackTupleTypes(const Expr *expr) {
 
 bool TypecheckVisitor::isLiteralTupleParam(const Param &parameter) const {
   auto *annotation = parameter.getType();
-  if (!annotation || !annotation->getType() ||
-      parameter.getNameWithStars().first != 1)
+  if (!annotation || !annotation->getType() || parameter.getNameWithStars().first != 1)
     return false;
   return extractType(annotation)->is(StdlibTypes::LiteralTuple);
 }
@@ -1156,6 +1156,5 @@ ParserErrors TypecheckVisitor::findTypecheckErrors(Stmt *n) const {
   }
   return ParserErrors(errors);
 }
-
 
 } // namespace codon::ast

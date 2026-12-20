@@ -273,9 +273,9 @@ Expr *TypecheckVisitor::transformIsInstance(CallExpr *expr, bool allowDynamic) {
 
   auto *objExpr = expr->begin()->value;
   const bool objIsType = isTypeExpr(objExpr);
-  const auto fnName =
-      allowDynamic ? StdlibTypes::IsInstance
-                   : getMangledFunc("std.internal.static", "isinstance");
+  const auto fnName = allowDynamic
+                          ? StdlibTypes::IsInstance
+                          : getMangledFunc("std.internal.static", "isinstance");
 
   auto makeBool = [&](bool val, Expr *srcObj) -> Expr * {
     auto *res = N<BoolExpr>(val);
@@ -765,7 +765,8 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
   auto [newExpr, found] = getAttr(expr->begin()->getExpr(), attr);
 
   auto typ = extractClassType((*expr)[0].getExpr());
-  typ = typ && typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
+  typ = typ && typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass()
+                                              : typ;
   if (!found) {
     if (!typ)
       return nullptr;
@@ -773,9 +774,9 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
       std::vector<Expr *> args{expr->begin()->getExpr(), N<StringExpr>(attr)};
       if (!attrType->is(StdlibTypes::NoneType))
         args.push_back(N<IdExpr>(attrType->realizedName()));
-      return transform(N<CallExpr>(
-          N<IdExpr>(getMangledMethod("", StdlibTypes::Any, "__getattr__")),
-          std::move(args)));
+      return transform(
+          N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Any, "__getattr__")),
+                      std::move(args)));
     }
     if (getClass(typ)->hasRTTI()) {
       return transform(N<CallExpr>(
@@ -802,7 +803,8 @@ Expr *TypecheckVisitor::transformGetAttr(CallExpr *expr) {
 Expr *TypecheckVisitor::transformSetAttr(CallExpr *expr) {
   auto attr = getStrLiteral(extractFuncGeneric(expr->expr->getType()));
   auto typ = extractClassType((*expr)[0].getExpr());
-  typ = typ && typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass() : typ;
+  typ = typ && typ->is(StdlibTypes::TypeWrap) ? extractClassGeneric(typ)->getClass()
+                                              : typ;
   if (!typ)
     return nullptr;
   if (getClass(typ)->hasRTTI()) {

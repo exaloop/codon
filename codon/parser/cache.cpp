@@ -197,7 +197,8 @@ std::vector<ir::SeriesFlow *> Cache::parseCode(const std::string &code) {
   if (!nodeOrErr)
     throw exc::ParserException(nodeOrErr.takeError());
   auto sctx = imports[MAIN_IMPORT].ctx;
-  if (auto err = ast::ScopingVisitor::apply(this, *nodeOrErr, &sctx->state.globalShadows))
+  if (auto err =
+          ast::ScopingVisitor::apply(this, *nodeOrErr, &sctx->state.globalShadows))
     throw exc::ParserException(std::move(err));
   auto node = ast::TypecheckVisitor::apply(sctx, *nodeOrErr);
   ast::TypecheckVisitor(sctx).prepareVTables();

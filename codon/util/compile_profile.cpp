@@ -179,7 +179,7 @@ void CompileProfiler::recordIRToLLVMFunc(const IRToLLVMFuncEntry &entry) {
 }
 
 void CompileProfiler::recordLLVMOptPass(const std::string &name, double ms,
-                                       double selfMs) {
+                                        double selfMs) {
   if (!isEnabled)
     return;
   auto &entry = llvmOptPasses[name];
@@ -193,7 +193,7 @@ void CompileProfiler::recordLLVMOptPass(const std::string &name, double ms,
 }
 
 void CompileProfiler::recordLLVMOptFunc(const std::string &llvmName, double ms,
-                                       double selfMs) {
+                                        double selfMs) {
   if (!isEnabled)
     return;
   auto &entry = llvmOptFuncs[llvmName];

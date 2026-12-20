@@ -799,7 +799,8 @@ Expr *TypecheckVisitor::evaluateStaticBinary(const BinaryExpr *expr) {
     else
       seqassert(false, "unknown static operator {}", expr->getOp());
     LOG_TYPECHECK("[cond::bin] {}: {}", getSrcInfo(), lvalue);
-    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<", "<=", ">", ">="};
+    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<",
+                                                        "<=", ">",  ">="};
     if (in(cmpOps, expr->getOp())) {
       return transform(N<BoolExpr>(lvalue));
     } else {
@@ -807,7 +808,8 @@ Expr *TypecheckVisitor::evaluateStaticBinary(const BinaryExpr *expr) {
     }
   } else {
     // Cannot be evaluated yet: just set the type
-    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<", "<=", ">", ">="};
+    static const std::unordered_set<std::string> cmpOps{"==", "!=", "<",
+                                                        "<=", ">",  ">="};
     if (in(cmpOps, expr->getOp())) {
       expr->getType()->getUnbound()->staticKind = LiteralKind::Bool;
     } else {

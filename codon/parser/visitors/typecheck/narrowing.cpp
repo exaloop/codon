@@ -402,7 +402,8 @@ void TypecheckVisitor::applyNarrowingFacts(const TypeContext::NarrowingMap &fact
 
 void TypecheckVisitor::killNarrowingPath(const TypeContext::NarrowingPath &path) {
   auto &facts = ctx->state.narrowings;
-  for (auto it = facts.lower_bound(path); it != facts.end() && path.isPrefixOf(it->first);) {
+  for (auto it = facts.lower_bound(path);
+       it != facts.end() && path.isPrefixOf(it->first);) {
     ctx->state.rememberPath(it->first);
     it = facts.erase(it);
   }
@@ -476,8 +477,7 @@ bool TypecheckVisitor::isNarrowingExtractor(const std::string &fnName,
       getMangledMethod("", StdlibTypes::Any, "_getinstance");
   static const std::string kUnionGetData =
       getMangledMethod("", StdlibTypes::Union, "_get_data");
-  static const std::string kUnionGet =
-      getMangledMethod("", StdlibTypes::Union, "_get");
+  static const std::string kUnionGet = getMangledMethod("", StdlibTypes::Union, "_get");
   if (startswith(fnName, kOptVal) || startswith(fnName, kOptUnwrap) ||
       startswith(fnName, kOptGetInst) || startswith(fnName, kAnyUnwrap) ||
       startswith(fnName, kAnyCast) || startswith(fnName, kAnyGetInst) ||
@@ -538,8 +538,7 @@ bool TypecheckVisitor::isPureNarrowingCall(const types::FuncType *fn) {
       getMangledMethod("", StdlibTypes::Bool, "__bool__");
   static const std::string kBoolInvert =
       getMangledMethod("", StdlibTypes::Bool, "__invert__");
-  static const std::string kTypeIs =
-      getMangledMethod("", StdlibTypes::Type, "_is");
+  static const std::string kTypeIs = getMangledMethod("", StdlibTypes::Type, "_is");
   static const std::string kCapsuleGet =
       getMangledMethod("", StdlibTypes::Capsule, "_get");
   static const std::string kInternalUndef =

@@ -57,8 +57,9 @@ TEST(EnumerateOptimizationTest, RemovesGeneratorsAndPreservesFallbacks) {
   options->debug = false;
   options->native = false;
   Compiler compiler(*options);
-  llvm::cantFail(compiler.parseCode("enumerate_optimization_test.codon",
-                                    readCIRSource("enumerate_optimization_test.codon")));
+  llvm::cantFail(
+      compiler.parseCode("enumerate_optimization_test.codon",
+                         readCIRSource("enumerate_optimization_test.codon")));
 
   EnumerateInspector before;
   before.markSchedules = true;

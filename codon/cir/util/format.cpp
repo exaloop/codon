@@ -736,20 +736,19 @@ class FormatVisitor : public util::ConstVisitor {
   EMIT(BoolType)
   EMIT(RecordType, field("fields", sequence(v->begin(), v->end(), childLevel())))
   EMIT(RefType, F("contents", v->getContents()), F("polymorphic", v->isPolymorphic()))
-      EMIT(FuncType, F("return_type", v->getReturnType()),
-           F("arg_types",
-             ctx.reorder(std::vector<Type *>(v->begin(), v->end()), v->getName())),
-           F("variadic", v->isVariadic())) EMIT(PointerType, F("base", v->getBase()))
-          EMIT(OptionalType, F("base", v->getBase()))
-              EMIT(GeneratorType, F("base", v->getBase()))
-                  EMIT(VectorType, F("count", v->getCount()), F("base", v->getBase()))
-                      EMIT(UnionType,
-                           field("types", sequence(v->begin(), v->end(), childLevel())))
+  EMIT(FuncType, F("return_type", v->getReturnType()),
+       F("arg_types",
+         ctx.reorder(std::vector<Type *>(v->begin(), v->end()), v->getName())),
+       F("variadic", v->isVariadic()))
+  EMIT(PointerType, F("base", v->getBase()))
+  EMIT(OptionalType, F("base", v->getBase())) EMIT(GeneratorType,
+                                                   F("base", v->getBase()))
+      EMIT(VectorType, F("count", v->getCount()), F("base", v->getBase()))
+          EMIT(UnionType, field("types", sequence(v->begin(), v->end(), childLevel())))
 #undef EMIT
 #undef F
 
-                          static const
-      char *intrinsicName(InternalFunc::Intrinsic kind) {
+              static const char *intrinsicName(InternalFunc::Intrinsic kind) {
     static const char *names[]{"NONE",
                                "ALLOCATE",
                                "ALLOCATION_SIZE",

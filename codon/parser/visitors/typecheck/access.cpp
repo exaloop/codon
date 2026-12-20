@@ -376,7 +376,8 @@ void TypecheckVisitor::checkCapture(const TypeContext::Item &val) const {
   bool localGeneric = val->isGeneric() && val->getBaseName() == ctx->getBaseName();
   bool parentClassGeneric =
       val->isGeneric() && !ctx->getBase()->isType() &&
-      (ctx->state.bases.size() > 1 && ctx->state.bases[ctx->state.bases.size() - 2].isType() &&
+      (ctx->state.bases.size() > 1 &&
+       ctx->state.bases[ctx->state.bases.size() - 2].isType() &&
        ctx->state.bases[ctx->state.bases.size() - 2].name == val->getBaseName());
   auto i = ctx->state.bases.size();
   while (i-- > 0) {
@@ -574,7 +575,8 @@ types::FuncType *TypecheckVisitor::getDispatch(const std::string &fn) {
   /// call
   ///   (e.g., A[B].foo -> A.foo.dispatch() { A[B].foo() })
   typ->funcParent = ofn->type->funcParent;
-  typ = std::static_pointer_cast<FuncType>(typ->generalize(ctx->state.typecheckLevel - 1));
+  typ = std::static_pointer_cast<FuncType>(
+      typ->generalize(ctx->state.typecheckLevel - 1));
   ctx->addFunc(name, name, typ);
 
   overloads.insert(overloads.begin(), name);

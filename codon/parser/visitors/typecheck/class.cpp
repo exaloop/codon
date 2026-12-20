@@ -452,7 +452,8 @@ TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams
       if (localParams && def)
         generic->defaultType = extractType(def)->shared_from_this();
       generic->staticKind = getStaticGeneric(arg.getType());
-      type->generics.emplace_back(varName, generic->generalize(ctx->state.typecheckLevel),
+      type->generics.emplace_back(varName,
+                                  generic->generalize(ctx->state.typecheckLevel),
                                   generic->id, generic->staticKind);
       if (generic->getStaticKind()) {
         ctx->addVar(arg.getName(), varName, generic)->generic = true;
@@ -873,7 +874,8 @@ void TypecheckVisitor::generateClassMethods(ClassStmt *stmt,
       for (auto *&dc : fp->decorators) {
         // Handle @setter setters
         if (match(dc, M<DotExpr>(M<IdExpr>(fp->getName()), "setter")) &&
-            std::ranges::count_if(*fp, [](const Param &p) { return p.isValue(); }) == 2) {
+            std::ranges::count_if(*fp, [](const Param &p) { return p.isValue(); }) ==
+                2) {
           fp->name = fmt::format("{}{}", FN_SETTER_SUFFIX, fp->getName());
           dc = nullptr;
           break;

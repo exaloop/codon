@@ -1130,9 +1130,10 @@ bool isSafeFusionLeaf(Value *value, NumPyPrimitiveTypes &types,
                     auto type = NumPyType::get(argument->getType(), types);
                     return type && !type.isArray();
                   });
-  safeRead |= call->numArgs() == 1 &&
-              callee->getName().rfind(ast::StdlibTypes::Int + ".__suffix_j__:", 0) == 0 &&
-              call->front()->getType()->is(types.i64);
+  safeRead |=
+      call->numArgs() == 1 &&
+      callee->getName().rfind(ast::StdlibTypes::Int + ".__suffix_j__:", 0) == 0 &&
+      call->front()->getType()->is(types.i64);
   safeRead |= arrayMethod && name == Module::GETITEM_MAGIC_NAME &&
               call->numArgs() == 2 &&
               NumPyType::get(call->front()->getType(), types).isArray() &&
@@ -1601,10 +1602,10 @@ struct ExtractArrayExpressions : public util::Operator {
           auto *empty = cast<CallInstr>(bound);
           auto *emptyFunc = empty ? util::getFunc(empty->getCallee()) : nullptr;
           if (!emptyFunc || !bound->getType()->is(optionalInt) ||
-              emptyFunc->getName().rfind(ast::StdlibTypes::Optional + "[" +
-                                             ast::StdlibTypes::Int64 + "]:" +
-                                             ast::StdlibTypes::Optional + ".__new__:", 0) !=
-                  0 ||
+              emptyFunc->getName().rfind(
+                  ast::StdlibTypes::Optional + "[" + ast::StdlibTypes::Int64 +
+                      "]:" + ast::StdlibTypes::Optional + ".__new__:",
+                  0) != 0 ||
               empty->numArgs() != 0)
             assignment = false;
         }

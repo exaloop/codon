@@ -146,7 +146,8 @@ void TypecheckVisitor::prepareVTables() {
       placeholders.push_back(typed_argument(argumentType->shared_from_this()));
       ++index;
     }
-    seqassertn(index == signature->size(), "dispatch signature argument count mismatch");
+    seqassertn(index == signature->size(),
+               "dispatch signature argument count mismatch");
     auto name = getTemporaryVar("dispatch.adapter");
     Stmt *adapter = N<FunctionStmt>(
         name, N<IdExpr>(signature->getRetType()->realizedName()), parameters,
@@ -359,8 +360,8 @@ void TypecheckVisitor::prepareVTables() {
             auto *resolved = realize_target(target, arguments,
                                             instantiateType(target, runtimeReceiver));
             install_target(realization, id,
-                           ctx->cache->superCallSignatures.at(id).get(), runtimeReceiver,
-                           resolved);
+                           ctx->cache->superCallSignatures.at(id).get(),
+                           runtimeReceiver, resolved);
             return true;
           }
           return false;
@@ -385,11 +386,10 @@ void TypecheckVisitor::prepareVTables() {
     auto pointer =
         getClassFieldTypes(getStdLibType(StdlibTypes::Any)->getClass()).front();
     TypePtr memoType =
-        needDeepcopy
-            ? extractFuncArgType(
-                  deepcopyFunction->realizations.begin()->second->getType(), 1)
-                  ->shared_from_this()
-            : nullptr;
+        needDeepcopy ? extractFuncArgType(
+                           deepcopyFunction->realizations.begin()->second->getType(), 1)
+                           ->shared_from_this()
+                     : nullptr;
     std::vector<ir::Type *> pending;
     auto *getInfo = getFunction(getMangledMethod("", StdlibTypes::TypeInfo, "_get"));
     for (const auto &[name, realization] : sorted_view(getInfo->realizations))

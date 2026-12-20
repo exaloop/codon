@@ -324,8 +324,8 @@ int runMode(const std::vector<const char *> &args) {
   llvm::cl::ParseCommandLineOptions(args.size(), args.data());
   auto compiler =
       processSource(args[0], input, /*standalone=*/false, /*pyExtension=*/false);
-  auto profileCleanup = llvm::make_scope_exit(
-      [&] { codon::CompileProfiler::get().finishAndWrite(); });
+  auto profileCleanup =
+      llvm::make_scope_exit([&] { codon::CompileProfiler::get().finishAndWrite(); });
   if (!compiler)
     return EXIT_FAILURE;
   std::vector<std::string> libsVec(libs);

@@ -97,8 +97,9 @@ Expr *TypecheckVisitor::transformStaticPrintFn(CallExpr *expr) const {
     fmt::print(stderr, "[print] {}: {} ({}){}\n", getSrcInfo(),
                a.getExpr()->getType() ? a.getExpr()->getType()->debugString(2) : "-",
                a.getExpr()->getType() ? a.getExpr()->getType()->realizedName() : "-",
-               a.getExpr()->getType() && a.getExpr()->getType()->getStatic() ? " [static]"
-                                                                             : "");
+               a.getExpr()->getType() && a.getExpr()->getType()->getStatic()
+                   ? " [static]"
+                   : "");
   }
   return nullptr;
 }

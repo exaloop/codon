@@ -63,7 +63,8 @@ Expr *TypecheckVisitor::makeUnionGetData(Expr *unionExpr, Type *memberType) {
                      unionExpr, N<IdExpr>(memberType->realizedName()));
 }
 
-Expr *TypecheckVisitor::makeUnionTypeExpr(const std::map<std::string, Type *> &members) {
+Expr *
+TypecheckVisitor::makeUnionTypeExpr(const std::map<std::string, Type *> &members) {
   if (members.size() <= 1)
     return nullptr;
   std::vector<Expr *> args;
@@ -231,8 +232,8 @@ SuiteStmt *TypecheckVisitor::generateUnionDispatchAST(FuncType *type) {
                 extractFuncArgType(type, 2)->is(StdlibTypes::FixedDict);
   std::vector<std::pair<std::string, Type *>> arguments;
   if (isCall)
-    arguments = unpackFixedDictArgs(extractFuncArgType(type, 1),
-                                    extractFuncArgType(type, 2));
+    arguments =
+        unpackFixedDictArgs(extractFuncArgType(type, 1), extractFuncArgType(type, 2));
   // Read saved argument packs so dispatch never repeats source argument effects.
   // Null keeps the union intact for tag tests; the original type keeps it intact
   // for union-typed parameters. Only a concrete member denotes a payload extraction.
@@ -554,9 +555,9 @@ SuiteStmt *TypecheckVisitor::generateSuperDispatchAST(FuncType *type) {
     } else {
       callee = N<DotExpr>(N<IdExpr>((*base)->realizedName()), attr->value);
     }
-    auto *call = N<CallExpr>(
-        callee, N<DotExpr>(N<IdExpr>("self"), "_obj"),
-        N<StarExpr>(N<IdExpr>("args")), N<KeywordStarExpr>(N<IdExpr>("kwargs")));
+    auto *call = N<CallExpr>(callee, N<DotExpr>(N<IdExpr>("self"), "_obj"),
+                             N<StarExpr>(N<IdExpr>("args")),
+                             N<KeywordStarExpr>(N<IdExpr>("kwargs")));
     call->setAttribute(Attr::ExprVirtual, static_cast<int64_t>(thunkId));
     return N<SuiteStmt>(N<ReturnStmt>(call));
   }

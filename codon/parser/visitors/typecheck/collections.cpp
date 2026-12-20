@@ -134,8 +134,8 @@ Expr *TypecheckVisitor::transformFixedDict(const std::vector<Expr *> &items) {
     append(name, N<IndexExpr>(N<IdExpr>(temporary), N<IntExpr>(1)));
   }
   return transform(N<StmtExpr>(
-      statements, N<CallExpr>(N<IdExpr>(StdlibTypes::FixedDict),
-                              N<TupleExpr>(values), N<IntExpr>(generateKwId(names)))));
+      statements, N<CallExpr>(N<IdExpr>(StdlibTypes::FixedDict), N<TupleExpr>(values),
+                              N<IntExpr>(generateKwId(names)))));
 }
 
 /// Transform comprehensions and generator expressions.
@@ -304,7 +304,8 @@ Expr *TypecheckVisitor::transformComprehension(const std::string &type,
     if (collectionCls->is(StdlibTypes::Int) && ti->is(StdlibTypes::Float)) {
       // Rule: int derives from float
       return ti->shared_from_this();
-    } else if (!collectionCls->is(StdlibTypes::PyObject) && ti->is(StdlibTypes::PyObject)) {
+    } else if (!collectionCls->is(StdlibTypes::PyObject) &&
+               ti->is(StdlibTypes::PyObject)) {
       // Rule: anything derives from pyobj
       return ti->shared_from_this();
     } else if (collectionCls->name != ti->name) {

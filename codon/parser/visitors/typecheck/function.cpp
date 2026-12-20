@@ -267,7 +267,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
     if (cls->ast->hasAttribute(Attr::ClassDeduce)) {
       if (auto *root = in(cls->methods, "__init__");
           root && !getOverloads(*root).empty())
-        E(Error::CUSTOM, stmt, "class '{}' with deduced fields must have a single __init__",
+        E(Error::CUSTOM, stmt,
+          "class '{}' with deduced fields must have a single __init__",
           getUnmangledName(ctx->getBase()->name));
       deducedClass = cls;
     }
@@ -402,8 +403,9 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
 
       // Add generics to the context
       if (!a.isValue()) {
-        if (auto *promoted = deducedClass ? in(deducedClass->deducedInitGenerics, varName)
-                                          : nullptr) {
+        if (auto *promoted = deducedClass
+                                 ? in(deducedClass->deducedInitGenerics, varName)
+                                 : nullptr) {
           auto *generic = extractType(*promoted)->getLink();
           auto val = generic->getStaticKind()
                          ? ctx->addVar(varName, name, generic->shared_from_this())
@@ -481,8 +483,8 @@ void TypecheckVisitor::visit(FunctionStmt *stmt) {
       if (!(*stmt)[ai].isValue())
         continue;
       auto [_, name] = (*stmt)[ai].getNameWithStars();
-      if (auto *promoted = deducedClass ? in(deducedClass->deducedInitGenerics, name)
-                                        : nullptr) {
+      if (auto *promoted =
+              deducedClass ? in(deducedClass->deducedInitGenerics, name) : nullptr) {
         unify(extractClassGeneric(argType, aj), extractType(*promoted));
       } else if (auto *capture = deducedCaptureType(name)) {
         unify(extractClassGeneric(argType, aj), getUnderlyingStaticType(capture));
@@ -721,8 +723,8 @@ void TypecheckVisitor::resolveFunctionCaptures(FunctionStmt *stmt,
     std::string cc = "$" + c;
     if (auto v = ctx->find(c, getTime())) {
       if (t != BindingsAttribute::CaptureType::Global && !v->isGlobal()) {
-        bool parentClassGeneric =
-            ctx->state.bases.back().isType() && ctx->state.bases.back().name == v->getBaseName();
+        bool parentClassGeneric = ctx->state.bases.back().isType() &&
+                                  ctx->state.bases.back().name == v->getBaseName();
         if (v->isGeneric() && parentClassGeneric) {
           stmt->setAttribute(Attr::Method);
         }
@@ -776,10 +778,11 @@ Expr *TypecheckVisitor::handleDefaultArgument(FunctionStmt *stmt, const Param &a
     ctx->state.bases = std::move(savedBases);
   });
   auto tv = TypecheckVisitor(ctx);
-  auto as =
-      N<AssignStmt>(N<IdExpr>(defName), defaultValue, a.isValue() ? nullptr : a.getType());
+  auto as = N<AssignStmt>(N<IdExpr>(defName), defaultValue,
+                          a.isValue() ? nullptr : a.getType());
   if (isClassMember) {
-    preamble->addStmt(tv.transform(N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
+    preamble->addStmt(
+        tv.transform(N<AssignStmt>(N<IdExpr>(defName), nullptr, nullptr)));
     registerGlobal(defName);
     as->setUpdate();
   } else if (isGlobal) {
@@ -826,7 +829,8 @@ Stmt *TypecheckVisitor::wrapDecoratedFunction(FunctionStmt *stmt, FunctionStmt *
     auto defName = ctx->generateCanonicalName(stmt->getName());
     {
       auto savedBases = std::move(ctx->state.bases);
-      ctx->state.bases.assign(savedBases.begin(), savedBases.begin() + 1); // global context
+      ctx->state.bases.assign(savedBases.begin(),
+                              savedBases.begin() + 1); // global context
       ctx->addBlock();
       auto restore = llvm::make_scope_exit([&] {
         ctx->popBlock();
@@ -839,7 +843,8 @@ Stmt *TypecheckVisitor::wrapDecoratedFunction(FunctionStmt *stmt, FunctionStmt *
     a->setUpdate();
 
     cast<IdExpr>(a->getLhs())->value = defName;
-    const bool hasSelf = !stmt->hasAttribute(Attr::StaticMethod) && !origParams.empty() &&
+    const bool hasSelf = !stmt->hasAttribute(Attr::StaticMethod) &&
+                         !origParams.empty() &&
                          origParams.front().getName() == "self" &&
                          isId(origParams.front().getType(), "Self");
     std::vector<CallArg> args;

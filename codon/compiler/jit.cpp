@@ -343,7 +343,8 @@ llvm::Expected<ir::Func *> JIT::compile(const std::string &code,
             cache->N<ast::StringExpr>(mode)));
       }
     auto sctx = cache->imports[MAIN_IMPORT].ctx;
-    if (auto err = ast::ScopingVisitor::apply(sctx->cache, node, &sctx->state.globalShadows))
+    if (auto err =
+            ast::ScopingVisitor::apply(sctx->cache, node, &sctx->state.globalShadows))
       throw exc::ParserException(std::move(err));
     auto tv = ast::TypecheckVisitor::apply(sctx, node, JIT_FILENAME);
     ast::TypecheckVisitor(sctx).prepareVTables();

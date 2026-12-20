@@ -341,10 +341,10 @@ Stmt *TypecheckVisitor::transformPythonImport(Expr *what,
 
   if (!ret && args.empty()) {
     // Simple import: `from python import foo.bar` -> `bar = pyobj._import("foo.bar")`
-    return transform(
-        N<AssignStmt>(N<IdExpr>(altName.empty() ? components.back() : altName),
-                      N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_import"),
-                                  N<StringExpr>(combine2(components, ".")))));
+    return transform(N<AssignStmt>(
+        N<IdExpr>(altName.empty() ? components.back() : altName),
+        N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_import"),
+                    N<StringExpr>(combine2(components, ".")))));
   }
 
   // Python function import:
@@ -356,7 +356,8 @@ Stmt *TypecheckVisitor::transformPythonImport(Expr *what,
   // f = pyobj._import("foo")._getattr("bar")
   auto call = N<AssignStmt>(
       N<IdExpr>("f"),
-      N<CallExpr>(N<DotExpr>(N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject), "_import"),
+      N<CallExpr>(N<DotExpr>(N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::PyObject),
+                                                    "_import"),
                                          N<StringExpr>(combine2(
                                              components, ".", 0,
                                              static_cast<int>(components.size()) - 1))),
@@ -416,11 +417,11 @@ Stmt *TypecheckVisitor::transformNewImport(const ImportFile &file) {
                      N<AssignStmt>(N<IdExpr>("__file__"),
                                    N<StringExpr>(ictx->getModuleInfo().path)));
     ctx->addBlock();
-    preamble->addStmt(transform(
-        N<AssignStmt>(N<IdExpr>(importVar),
-                      N<CallExpr>(N<IdExpr>(StdlibTypes::Import + ".__new__"), N<BoolExpr>(false),
-                                  N<StringExpr>(file.path), N<StringExpr>(file.module)),
-                      N<IdExpr>(StdlibTypes::Import))));
+    preamble->addStmt(transform(N<AssignStmt>(
+        N<IdExpr>(importVar),
+        N<CallExpr>(N<IdExpr>(StdlibTypes::Import + ".__new__"), N<BoolExpr>(false),
+                    N<StringExpr>(file.path), N<StringExpr>(file.module)),
+        N<IdExpr>(StdlibTypes::Import))));
     auto val = ctx->forceFind(importVar);
     ctx->popBlock();
     val->blockLevel = 0;

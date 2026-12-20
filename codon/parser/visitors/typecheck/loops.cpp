@@ -34,7 +34,8 @@ void TypecheckVisitor::visit(BreakStmt *stmt) {
   } else {
     stmt->setDone();
     if (!ctx->state.staticLoops.back().empty()) {
-      auto a = N<AssignStmt>(N<IdExpr>(ctx->state.staticLoops.back()), N<BoolExpr>(false));
+      auto a =
+          N<AssignStmt>(N<IdExpr>(ctx->state.staticLoops.back()), N<BoolExpr>(false));
       a->setUpdate();
       resultStmt = transform(N<SuiteStmt>(a, stmt));
     }
@@ -155,8 +156,8 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
   }
 
   // Case: iterating a non-generator. Wrap with `__iter__`
-  bool isGenerator =
-      iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator : StdlibTypes::Generator);
+  bool isGenerator = iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator
+                                                        : StdlibTypes::Generator);
   if (!isGenerator && !stmt->isWrapped()) {
     stmt->iter = transform(N<CallExpr>(
         N<DotExpr>(stmt->getIter(), stmt->isAsync() ? "__aiter__" : "__iter__")));
@@ -164,7 +165,8 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
     stmt->wrapped = true;
     if (!iterType)
       return;
-    isGenerator = iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator : StdlibTypes::Generator);
+    isGenerator = iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator
+                                                     : StdlibTypes::Generator);
   }
 
   // Delay target unpacking until the yielded type is known. A compiler-owned
@@ -294,8 +296,8 @@ Expr *TypecheckVisitor::transformForDecorator(Expr *decorator) {
 std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *stmt) {
   auto loopVar = getTemporaryVar("loop");
   auto suite = clean_clone(stmt->getSuite());
-  auto [ok, delay, preamble, items] = transformStaticLoopCall(
-      stmt->getVar(), stmt->getIter(), [&](Stmt *assigns) {
+  auto [ok, delay, preamble, items] =
+      transformStaticLoopCall(stmt->getVar(), stmt->getIter(), [&](Stmt *assigns) {
         Stmt *ret = nullptr;
         if (!stmt->flat) {
           auto brk = N<BreakStmt>();

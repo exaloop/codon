@@ -75,7 +75,8 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
   // promote an ordinary tuple to a type that promises particular values.
   if (exprClass && exprClass->literalTuple && expectedClass &&
       !expectedClass->literalTuple &&
-      (expectedClass->is(StdlibTypes::Tuple) || expectedClass->is(StdlibTypes::NTuple))) {
+      (expectedClass->is(StdlibTypes::Tuple) ||
+       expectedClass->is(StdlibTypes::NTuple))) {
     type = getTupleStorageType(exprClass);
     return {true, type, [this, type](Expr *expr) {
               return castTupleRepresentation(expr, type.get());
@@ -345,8 +346,8 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
               if (canUnify(src, inner))
                 return true;
               if (auto *innerCls = inner->getClass();
-                  innerCls && getClass(src)->hasRTTI() && getClass(innerCls)->hasRTTI() &&
-                  isSubtypeMRO(src, innerCls))
+                  innerCls && getClass(src)->hasRTTI() &&
+                  getClass(innerCls)->hasRTTI() && isSubtypeMRO(src, innerCls))
                 return true;
             }
             return getClass(src)->hasRTTI() && getClass(utCls)->hasRTTI() &&
@@ -362,10 +363,10 @@ TypecheckVisitor::canWrapExpr(Type *exprType, Type *expectedType, FuncType *call
             if (!srcUnion->canRealize())
               return {false, nullptr, nullptr};
             auto srcMembers = srcUnion->getRealizationTypes();
-            compatible = !srcMembers.empty() &&
-                         std::ranges::all_of(srcMembers, [&](Type *m) {
-                           return matchesUnion(m->getClass());
-                         });
+            compatible =
+                !srcMembers.empty() && std::ranges::all_of(srcMembers, [&](Type *m) {
+                  return matchesUnion(m->getClass());
+                });
           } else {
             compatible = matchesUnion(exprClass);
           }
@@ -463,7 +464,8 @@ TypecheckVisitor::canWrapCallable(ClassType *exprClass, ClassType *expectedClass
           *ft->ast, [](const Param &p) { return startswith(p.name, "$"); });
       if (hasCaptures) {
         auto fnName = ft->ast->getName();
-        Expr *p = N<CallExpr>(N<IdExpr>(fnName), N<EllipsisExpr>(EllipsisExpr::PARTIAL));
+        Expr *p =
+            N<CallExpr>(N<IdExpr>(fnName), N<EllipsisExpr>(EllipsisExpr::PARTIAL));
         if (auto *se = cast<StmtExpr>(expr))
           p = N<StmtExpr>(se->items, p);
         expr = transform(p);
@@ -572,7 +574,8 @@ bool TypecheckVisitor::isSafeCovariantWidening(ClassType *src, ClassType *dst) c
 
 std::pair<TypePtr, std::function<Expr *(Expr *)>>
 TypecheckVisitor::canWrapOptionalCovariance(ClassType *exprClass,
-                                            ClassType *expectedClass, FuncType *callee) {
+                                            ClassType *expectedClass,
+                                            FuncType *callee) {
   // Optional[Derived] -> Optional[Base]
   auto *srcInner = extractClassGeneric(exprClass)->getClass();
   auto *dstInner = extractClassGeneric(expectedClass)->getClass();
@@ -651,9 +654,9 @@ TypecheckVisitor::canWrapTupleCovariance(ClassType *exprClass, ClassType *expect
       return elemFns[i](el);
     };
     // If already tuple constructor, just extract arguments and reuse them
-    if (auto *ce = cast<CallExpr>(expr);
-        ce && ce->size() == n && ce->getExpr()->getType() &&
-        ce->getExpr()->getType()->getFunc()) {
+    if (auto *ce = cast<CallExpr>(expr); ce && ce->size() == n &&
+                                         ce->getExpr()->getType() &&
+                                         ce->getExpr()->getType()->getFunc()) {
       const auto &fname = ce->getExpr()->getType()->getFunc()->getFuncName();
       if (startswith(fname, StdlibTypes::Tuple + ".") &&
           getUnmangledName(fname) == "__new__") {

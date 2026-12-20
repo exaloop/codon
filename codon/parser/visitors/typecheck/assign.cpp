@@ -602,14 +602,14 @@ void TypecheckVisitor::visit(AssignMemberStmt *stmt) {
 std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stmt) {
   // Case: capsule operations
   if (auto c = cast<CallExpr>(stmt->getLhs());
-      c && isFunctionExpr(c->getExpr(), getMangledMethod("", StdlibTypes::Capsule, "_get"))) {
-    return {
-        true,
-        transform(N<AssignStmt>(
-            N<IndexExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod("", StdlibTypes::Capsule, "_ptr")),
-                                     c->begin()->getExpr()),
-                         N<IntExpr>(0)),
-            stmt->getRhs()))};
+      c && isFunctionExpr(c->getExpr(),
+                          getMangledMethod("", StdlibTypes::Capsule, "_get"))) {
+    return {true, transform(N<AssignStmt>(
+                      N<IndexExpr>(N<CallExpr>(N<IdExpr>(getMangledMethod(
+                                                   "", StdlibTypes::Capsule, "_ptr")),
+                                               c->begin()->getExpr()),
+                                   N<IntExpr>(0)),
+                      stmt->getRhs()))};
   }
 
   // Case: in-place updates (e.g., `a += b`).
@@ -656,10 +656,10 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stm
       if (auto method =
               findBestMethod(lhsClass, fmt::format("__atomic_{}__", cei->getValue()),
                              {ptrTyp.get(), rhsTyp})) {
-        return {true,
-                transform(N<ExprStmt>(N<CallExpr>(
-                    N<IdExpr>(method->getFuncName()),
-                    N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()), (*call)[1])))};
+        return {true, transform(N<ExprStmt>(N<CallExpr>(
+                          N<IdExpr>(method->getFuncName()),
+                          N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()),
+                          (*call)[1])))};
       }
     }
   }
@@ -674,10 +674,10 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformInplaceUpdate(AssignStmt *stm
                           std::vector<types::Type *>{lhsClass});
       if (auto m =
               findBestMethod(lhsClass, "__atomic_xchg__", {ptrType.get(), rhsClass})) {
-        return {true, transform(N<ExprStmt>(
-                          N<CallExpr>(N<IdExpr>(m->getFuncName()),
-                                      N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()),
-                                      stmt->getRhs())))};
+        return {true, transform(N<ExprStmt>(N<CallExpr>(
+                          N<IdExpr>(m->getFuncName()),
+                          N<CallExpr>(N<IdExpr>(StdlibTypes::PtrOf), stmt->getLhs()),
+                          stmt->getRhs())))};
       }
     }
   }

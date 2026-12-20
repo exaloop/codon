@@ -235,8 +235,8 @@ struct TypeContext {
     void rememberPath(const NarrowingPath &path) {
       if (guardUndo) {
         auto it = narrowings.find(path);
-        guardUndo->try_emplace(path, it == narrowings.end() ? NarrowingFact{}
-                                                            : it->second);
+        guardUndo->try_emplace(path,
+                               it == narrowings.end() ? NarrowingFact{} : it->second);
       }
     }
     std::unordered_map<const Expr *, ConditionFacts> condFacts;

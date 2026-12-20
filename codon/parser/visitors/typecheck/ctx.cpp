@@ -21,7 +21,8 @@ TypecheckItem::TypecheckItem(std::string canonicalName, InternedString baseName,
                              InternedString moduleName, types::TypePtr type,
                              int blockLevel)
     : canonicalName(std::move(canonicalName)), baseName(std::move(baseName)),
-      moduleName(std::move(moduleName)), type(std::move(type)), blockLevel(blockLevel) {}
+      moduleName(std::move(moduleName)), type(std::move(type)), blockLevel(blockLevel) {
+}
 
 TypecheckItem::TypecheckItem(std::string canonicalName, std::string_view baseName,
                              InternedString moduleName, types::TypePtr type,

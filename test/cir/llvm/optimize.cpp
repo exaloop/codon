@@ -2319,8 +2319,10 @@ TEST(RTTICodegenTest, CompactMethodTablesPreserveCollisions) {
                   "    return TypeInfo.cache(TableChild" +
                   suffix + ")\n";
           if (index % 2 == 1)
-            code += "class TablePad" + suffix + ": pass\n"
-                    "_pad" + suffix + " = TablePad" + suffix + "()\n";
+            code += "class TablePad" + suffix +
+                    ": pass\n"
+                    "_pad" +
+                    suffix + " = TablePad" + suffix + "()\n";
         }
         auto compiler = compileAndOptimize(code);
         auto *module = compiler->getLLVMVisitor()->getModule();

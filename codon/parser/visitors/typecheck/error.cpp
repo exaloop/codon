@@ -24,9 +24,10 @@ void TypecheckVisitor::visit(AssertStmt *stmt) {
   if (stmt->getMessage())
     msg = N<CallExpr>(N<IdExpr>(StdlibTypes::String), stmt->getMessage());
   auto test = ctx->inFunction() && ctx->getBase()->func->hasAttribute(Attr::Test);
-  auto ex = N<CallExpr>(
-      N<DotExpr>(N<IdExpr>(StdlibTypes::Internal), test ? "seq_assert_test" : "seq_assert"),
-      N<StringExpr>(stmt->getSrcInfo().file), N<IntExpr>(stmt->getSrcInfo().line), msg);
+  auto ex = N<CallExpr>(N<DotExpr>(N<IdExpr>(StdlibTypes::Internal),
+                                   test ? "seq_assert_test" : "seq_assert"),
+                        N<StringExpr>(stmt->getSrcInfo().file),
+                        N<IntExpr>(stmt->getSrcInfo().line), msg);
   auto cond = N<UnaryExpr>("!", stmt->getExpr());
   if (test) {
     resultStmt = transform(N<IfStmt>(cond, N<ExprStmt>(ex)));
@@ -108,8 +109,8 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
             c->getSuite());
       }
       c->suite = SuiteStmt::wrap(N<IfStmt>(
-          N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), N<DotExpr>(N<IdExpr>(pyVar), "pytype"),
-                      c->getException()),
+          N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
+                      N<DotExpr>(N<IdExpr>(pyVar), "pytype"), c->getException()),
           N<SuiteStmt>(c->getSuite(), N<BreakStmt>()), nullptr));
       cast<SuiteStmt>(pyCatchStmt->getSuite())->addStmt(c->getSuite());
     } else if (excCls && excCls->is(StdlibTypes::PyError) &&
@@ -221,9 +222,9 @@ void TypecheckVisitor::visit(ThrowStmt *stmt) {
   // Internal explicit rethrows also retain the original exception's metadata.
   auto *headCall = cast<CallExpr>(getHeadExpr(stmt->getExpr()));
   if (!stmt->hasAttribute(Attr::Internal) &&
-      !(headCall && isId(headCall->getExpr(),
-                         getMangledMethod("std.internal.types.error", "BaseException",
-                                          "_set_header")))) {
+      !(headCall &&
+        isId(headCall->getExpr(), getMangledMethod("std.internal.types.error",
+                                                   "BaseException", "_set_header")))) {
     auto exception = stmt->getExpr();
     auto cause = stmt->getFrom()
                      ? transform(stmt->getFrom())

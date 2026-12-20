@@ -70,8 +70,8 @@ TEST(MissingReturnTest, GuardsOnlyReachableNonnullableFallthrough) {
   auto options = codon::Options::getDefault("build/codon_test");
   options->debug = false;
   codon::Compiler compiler(*options);
-  llvm::cantFail(
-      compiler.parseCode("missing_return.codon", readCIRSource("missing_return.codon")));
+  llvm::cantFail(compiler.parseCode("missing_return.codon",
+                                    readCIRSource("missing_return.codon")));
   transform::lowering::ImperativeForFlowLowering().run(compiler.getModule());
   transform::lowering::MissingReturnLowering pass;
   pass.run(compiler.getModule());

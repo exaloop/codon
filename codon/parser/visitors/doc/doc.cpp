@@ -367,11 +367,10 @@ void DocVisitor::visit(FunctionStmt *stmt) {
                        : a.kind == Param::PositionalOnly ? "positional_only"
                        : a.kind == Param::KeywordOnly    ? "keyword_only"
                                                          : "positional_or_keyword";
-    llvm::json::Object jj{
-        {"name", a.name},
-        {"kind", kind},
-        {"generic", !a.isValue()},
-        {"hidden", ctx->parent && a.name == "Self"}};
+    llvm::json::Object jj{{"name", a.name},
+                          {"kind", kind},
+                          {"generic", !a.isValue()},
+                          {"hidden", ctx->parent && a.name == "Self"}};
     if (a.type)
       jj["type"] = transform(a.type);
     if (a.defaultValue) {

@@ -1003,7 +1003,8 @@ void ScopingVisitor::visitName(const std::string &name, bool adding, ASTNode *ro
     if (auto p = in(ctx->captures, name)) {
       if (*p == BindingsAttribute::CaptureType::Read) {
         if (ctx->functionScope) {
-          addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name, src);
+          addError(error::Error::ASSIGN_LOCAL_REFERENCE, ctx->firstSeen[name], name,
+                   src);
           return;
         }
         // Module assignments do not make earlier reads local to a function.

@@ -263,8 +263,8 @@ ir::PyType TypecheckVisitor::cythonizeClass(const std::string &name) {
     }
   }
 
-  static const std::unordered_set<std::string> cmpMagics{
-      "__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"};
+  static const std::unordered_set<std::string> cmpMagics{"__lt__", "__le__", "__eq__",
+                                                         "__ne__", "__gt__", "__ge__"};
   for (auto &m : py.methods) {
     if (in(cmpMagics, m.name)) {
       py.cmp = realizeIRFunc(
