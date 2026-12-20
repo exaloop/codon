@@ -31,7 +31,8 @@ void TypecheckVisitor::visit(IdExpr *expr) {
     return;
   }
   auto val = ctx->find(expr->getValue(), getTime());
-  if (!val) {
+  if (!val || (val->typeOnlyImport && !ctx->state.inAnnotation &&
+               !ctx->state.typeOnlyImports)) {
     E(Error::ID_NOT_FOUND, expr, expr->getValue());
   }
 
@@ -424,6 +425,9 @@ TypecheckVisitor::getImport(const std::vector<std::string> &chain) {
   for (auto i = chain.size(); i-- > 0;) {
     auto name = join(chain, "/", 0, i + 1);
     val = ctx->find(name, getTime());
+    if (val && val->typeOnlyImport && !ctx->state.inAnnotation &&
+        !ctx->state.typeOnlyImports)
+      E(Error::ID_NOT_FOUND, getSrcInfo(), name);
     if (val && val->type->is(StdlibTypes::Import) &&
         startswith(val->getName(), "%_import_")) {
       importName = getStrLiteral(val->type.get());
@@ -453,6 +457,9 @@ TypecheckVisitor::getImport(const std::vector<std::string> &chain) {
       auto key = join(chain, ".", importEnd, i + 1);
       // check only globals for imports!
       val = ictx->find(key, 0, importName.empty() ? nullptr : "");
+      if (val && val->typeOnlyImport && !ctx->state.inAnnotation &&
+          !ctx->state.typeOnlyImports)
+        E(Error::ID_NOT_FOUND, getSrcInfo(), key);
       if (val && i + 1 != chain.size() && val->getType()->is(StdlibTypes::Import) &&
           startswith(val->getName(), "%_import_")) {
         importName = getStrLiteral(val->getType());

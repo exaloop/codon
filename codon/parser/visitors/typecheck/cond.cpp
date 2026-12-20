@@ -129,6 +129,14 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
   }
 
   auto cf = extractConditionFacts(stmt->getCond());
+  // Resolve the binding rather than guessing the canonical name, which can
+  // be renamed when typing is imported through an alias.
+  bool typeChecking = false;
+  if (auto *id = cast<IdExpr>(stmt->getCond())) {
+    if (auto item = ctx->find(id->getValue(), getTime()))
+      typeChecking = item->getModule() == "std.typing" &&
+                     getUnmangledName(item->getName()) == "TYPE_CHECKING";
+  }
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
   // Only the false edge survives an early exit. Roll back the terminating
   // branch's writes instead of copying every fact accumulated by prior guards.
@@ -140,8 +148,7 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
           &ctx->state.activeStmtEffect, nullptr);
       SetInScope level(&ctx->state.blockLevel, ctx->state.blockLevel + 1);
       SetInScope typeOnly(&ctx->state.typeOnlyImports,
-                          ctx->state.typeOnlyImports ||
-                              isId(stmt->getCond(), "std.typing.TYPE_CHECKING"));
+                          ctx->state.typeOnlyImports || typeChecking);
       applyNarrowingFacts(cf.onTrue);
       stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
     }
@@ -162,7 +169,7 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
     NarrowingScope scope(ctx.get());
     ctx->state.blockLevel++;
     scope.enter(&cf.onTrue);
-    if (isId(stmt->getCond(), "std.typing.TYPE_CHECKING")) {
+    if (typeChecking) {
       SetInScope typeOnly(&ctx->state.typeOnlyImports, true);
       SetInScope returnEarly(&ctx->state.returnEarly, false);
       stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));

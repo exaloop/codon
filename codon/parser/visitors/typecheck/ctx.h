@@ -43,6 +43,7 @@ struct TypecheckItem : public SrcObject {
 
   /// Set if an identifier is a class or a function generic
   bool generic = false;
+  bool typeOnlyImport = false;
 
   TypecheckItem(std::string, InternedString, InternedString, types::TypePtr, int = 0);
   TypecheckItem(std::string, std::string_view, InternedString, types::TypePtr, int = 0);
@@ -244,6 +245,7 @@ struct TypeContext {
     bool suppressNarrowing = false;
     /// Resolving an annotation without evaluating its types as class values.
     bool deferTypeRealization = false;
+    bool inAnnotation = false;
     std::unordered_map<std::string, size_t> globalShadows;
   } state;
 

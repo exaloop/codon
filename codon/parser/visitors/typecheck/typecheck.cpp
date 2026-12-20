@@ -281,6 +281,7 @@ Expr *TypecheckVisitor::transformType(Expr *expr, bool simple) {
   // Keep realization deferred in nested type arguments even if they aren't simple.
   SetInScope defer(&ctx->state.deferTypeRealization, simple || ctx->state.deferTypeRealization);
   SetInScope simpleTypes(&ctx->state.simpleTypes, simple);
+  SetInScope annotation(&ctx->state.inAnnotation, true);
   expr = transform(expr);
   if (expr) {
     if (expr->getType()->getStaticKind()) {

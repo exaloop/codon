@@ -116,11 +116,19 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
   }
 
   // Import requested identifiers from the import's scope to the current scope
+  auto bind = [&](const std::string &name, TypeContext::Item item) {
+    if (typeOnly) {
+      // Restrict only this alias, not the exporting module's binding.
+      item = std::make_shared<TypecheckItem>(*item);
+      item->typeOnlyImport = true;
+    }
+    ctx->add(name, item);
+  };
   if (!stmt->getWhat()) {
     // Case: import foo
     auto name = stmt->as.empty() ? path : stmt->getAs();
     auto e = ctx->forceFind(importVar);
-    ctx->add(name, e);
+    bind(name, e);
   } else if (cast<IdExpr>(stmt->getWhat()) &&
              cast<IdExpr>(stmt->getWhat())->getValue() == "*") {
     // Case: from foo import *
@@ -136,7 +144,7 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
         if (c->isConditional() && i.find('.') == std::string::npos)
           c = import->ctx->find(i);
         // Imports should ignore noShadow property
-        ctx->add(i, c);
+        bind(i, c);
       }
     }
   } else {
@@ -168,7 +176,7 @@ void TypecheckVisitor::visit(ImportStmt *stmt) {
     if (c->isConditional())
       c = import->ctx->find(i->getValue());
     // Imports should ignore noShadow property
-    ctx->add(stmt->getAs().empty() ? i->getValue() : stmt->getAs(), c);
+    bind(stmt->getAs().empty() ? i->getValue() : stmt->getAs(), c);
   }
   resultStmt = transform(!resultStmt ? N<SuiteStmt>() : resultStmt); // erase it
 }

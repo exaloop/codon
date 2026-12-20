@@ -147,13 +147,26 @@ if checking:
 else:
     print("runtime else")  #: runtime else
 
-cache = types.Cache[int, 2](42, [])
-node = Node[int, 2]([cache])
-print(node.caches[0].value)  #: 42
+def read(node: Node[int, 2]) -> types.Cache[int, 2]:
+    return node.caches[0]
 
 from type_cycle.cache import Cache
 #: node initialized
 #: cache initialized
+from type_cycle.node import Node
+print(read(Node[int, 2]([Cache[int, 2](42, [])])).value)  #: 42
+
+#%% type_only_function_err
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from math import sqrt as root
+print(root(4.0))  #! name 'root' is not defined
+
+#%% type_only_module_err
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import type_cycle.cache as types
+types.Cache[int, 2](42, [])  #! name 'types' is not defined
 
 #%% import_err_1,barebones
 class Foo:
