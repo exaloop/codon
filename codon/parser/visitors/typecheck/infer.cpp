@@ -71,24 +71,28 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
     std::unordered_map<const Expr *, TypeContext::ConditionFacts> savedCondFacts;
     std::unordered_map<const Stmt *, TypeContext::StmtNarrowingEffect> savedStmtEffects;
     TypeContext::StmtNarrowingEffect *savedActiveEffect;
+    TypeContext::NarrowingMap *savedGuardUndo;
+
     explicit NarrowingStateGuard(std::shared_ptr<TypeContext> c)
         : ctx(std::move(c)), savedNarrowings(std::move(ctx->state.narrowings)),
           savedCondFacts(std::move(ctx->state.condFacts)),
           savedStmtEffects(std::move(ctx->state.stmtEffects)),
-          savedActiveEffect(ctx->state.activeStmtEffect) {
+          savedActiveEffect(ctx->state.activeStmtEffect),
+          savedGuardUndo(ctx->state.guardUndo) {
       ctx->state.narrowings.clear();
       ctx->state.condFacts.clear();
       ctx->state.stmtEffects.clear();
       ctx->state.activeStmtEffect = nullptr;
+      ctx->state.guardUndo = nullptr;
     }
     ~NarrowingStateGuard() {
       ctx->state.narrowings = std::move(savedNarrowings);
       ctx->state.condFacts = std::move(savedCondFacts);
       ctx->state.stmtEffects = std::move(savedStmtEffects);
       ctx->state.activeStmtEffect = savedActiveEffect;
+      ctx->state.guardUndo = savedGuardUndo;
     }
   } narrowingGuard(ctx);
-  SetInScope guardUndo(&ctx->state.guardUndo, (TypeContext::NarrowingMap *)nullptr);
 
   for (ctx->getBase()->iteration = 1;; ctx->getBase()->iteration++) {
     LOG_TYPECHECK("[iter] {} :: {}", ctx->getBase()->name, ctx->getBase()->iteration);

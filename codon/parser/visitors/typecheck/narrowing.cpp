@@ -311,7 +311,7 @@ Expr *TypecheckVisitor::applyNarrowingRead(Expr *e,
     head->setAttribute(Attr::ExprNoNarrow);
 
   auto *targetId = N<IdExpr>(fact.targetType->realizedName());
-  const bool checked = fact.stale || ctx->cache->compiler->getOptions()->debug;
+  const bool checked = fact.stale;
   Expr *wrapped = nullptr;
   if (curCls->is(StdlibTypes::Optional)) {
     auto *inner = extractClassGeneric(curCls)->getClass();
