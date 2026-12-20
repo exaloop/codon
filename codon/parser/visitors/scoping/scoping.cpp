@@ -536,6 +536,9 @@ void ScopingVisitor::visit(ForStmt *stmt) {
   std::unordered_set<std::string> seen, seenDef;
   {
     LoopMutationScope lm(ctx.get(), stmt);
+    // Advancing an existing iterator can run user code, including on the
+    // final resume that exhausts it without entering the loop body.
+    ctx->loopMutations.back().hasCalls = true;
     ConditionalBlock c(ctx.get(), stmt->getSuite());
 
     ctx->scope.back().seenVars = std::make_unique<std::unordered_set<std::string>>();
