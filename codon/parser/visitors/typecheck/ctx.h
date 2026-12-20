@@ -3,6 +3,7 @@
 #pragma once
 
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -141,7 +142,7 @@ struct TypeContext {
     std::string root;
     std::vector<std::string> fields;
 
-    bool operator==(const NarrowingPath &other) const = default;
+    auto operator<=>(const NarrowingPath &other) const = default;
     bool isPrefixOf(const NarrowingPath &other) const {
       if (root != other.root || fields.size() > other.fields.size())
         return false;
@@ -157,21 +158,20 @@ struct TypeContext {
       return false;
     }
   };
-  struct NarrowingPathHash {
-    size_t operator()(const NarrowingPath &p) const {
-      size_t h = std::hash<std::string>{}(p.root);
-      for (const auto &f : p.fields)
-        h ^= std::hash<std::string>{}(f) + 0x9e3779b9 + (h << 6) + (h >> 2);
-      return h;
-    }
-  };
   struct NarrowingFact {
     types::TypePtr targetType;
     bool stale = false;
     bool immutablePath = false;
+
+    bool sameTarget(const NarrowingFact &other) const {
+      return targetType && other.targetType &&
+             (targetType == other.targetType ||
+              (targetType->canRealize() && other.targetType->canRealize() &&
+               targetType->realizedName() == other.targetType->realizedName()));
+    }
   };
-  using NarrowingMap =
-      std::unordered_map<NarrowingPath, NarrowingFact, NarrowingPathHash>;
+  // A path and all its descendants form one contiguous range.
+  using NarrowingMap = std::map<NarrowingPath, NarrowingFact>;
   struct ConditionFacts {
     NarrowingMap onTrue;
     NarrowingMap onFalse;
@@ -229,6 +229,15 @@ struct TypeContext {
     bool simpleTypes = false;
 
     NarrowingMap narrowings;
+    // An exiting guard only needs to restore the paths it changed.
+    NarrowingMap *guardUndo = nullptr;
+    void rememberPath(const NarrowingPath &path) {
+      if (guardUndo) {
+        auto it = narrowings.find(path);
+        guardUndo->try_emplace(path, it == narrowings.end() ? NarrowingFact{}
+                                                            : it->second);
+      }
+    }
     std::unordered_map<const Expr *, ConditionFacts> condFacts;
     std::unordered_map<const Stmt *, StmtNarrowingEffect> stmtEffects;
     StmtNarrowingEffect *activeStmtEffect = nullptr;

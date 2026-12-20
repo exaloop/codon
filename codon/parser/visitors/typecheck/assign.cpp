@@ -450,6 +450,7 @@ Stmt *TypecheckVisitor::transformUpdate(AssignStmt *stmt) {
           assignFact = {rhsCls->shared_from_this(), false, lhsImm};
         }
         if (assignFact) {
+          ctx->state.rememberPath(*lhsPath);
           ctx->state.narrowings[*lhsPath] = *assignFact;
           if (ctx->state.activeStmtEffect)
             ctx->state.activeStmtEffect->added[*lhsPath] = *assignFact;

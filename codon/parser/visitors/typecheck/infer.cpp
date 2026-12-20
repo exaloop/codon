@@ -88,6 +88,7 @@ Stmt *TypecheckVisitor::inferTypes(Stmt *result, bool sweepForceRealize) {
       ctx->state.activeStmtEffect = savedActiveEffect;
     }
   } narrowingGuard(ctx);
+  SetInScope guardUndo(&ctx->state.guardUndo, (TypeContext::NarrowingMap *)nullptr);
 
   for (ctx->getBase()->iteration = 1;; ctx->getBase()->iteration++) {
     LOG_TYPECHECK("[iter] {} :: {}", ctx->getBase()->name, ctx->getBase()->iteration);

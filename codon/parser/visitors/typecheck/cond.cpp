@@ -130,7 +130,35 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
 
   auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
-  {
+  // Only the false edge survives an early exit. Roll back the terminating
+  // branch's writes instead of copying every fact accumulated by prior guards.
+  if (!stmt->getElse() && stmtAlwaysExits(stmt->getIf())) {
+    TypeContext::NarrowingMap undo;
+    {
+      SetInScope saveUndo(&ctx->state.guardUndo, &undo);
+      SetInScope<TypeContext::StmtNarrowingEffect *> saveEffect(
+          &ctx->state.activeStmtEffect, nullptr);
+      SetInScope level(&ctx->state.blockLevel, ctx->state.blockLevel + 1);
+      SetInScope typeOnly(&ctx->state.typeOnlyImports,
+                          ctx->state.typeOnlyImports ||
+                              isId(stmt->getCond(), "std.typing.TYPE_CHECKING"));
+      applyNarrowingFacts(cf.onTrue);
+      stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+    }
+    for (const auto &[path, old] : undo) {
+      if (old.targetType)
+        ctx->state.narrowings[path] = old;
+      else
+        ctx->state.narrowings.erase(path);
+    }
+    applyNarrowingFacts(cf.onFalse);
+    auto *effect = ctx->state.activeStmtEffect;
+    if (!cf.onFalse.empty()) {
+      auto &added = (effect ? *effect : ctx->state.stmtEffects[stmt]).added;
+      for (const auto &[path, fact] : cf.onFalse)
+        added[path] = fact;
+    }
+  } else {
     NarrowingScope scope(ctx.get());
     ctx->state.blockLevel++;
     scope.enter(&cf.onTrue);

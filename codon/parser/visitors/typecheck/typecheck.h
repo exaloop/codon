@@ -602,15 +602,18 @@ public:
   struct NarrowingScope {
     TypeContext *ctx;
     TypeContext::NarrowingMap base;
+    TypeContext::NarrowingMap *outerUndo;
     TypeContext::StmtNarrowingEffect *outerEffect;
     bool committed = false;
 
     explicit NarrowingScope(TypeContext *ctx)
         : ctx(ctx), base(ctx->state.narrowings),
+          outerUndo(std::exchange(ctx->state.guardUndo, nullptr)),
           outerEffect(ctx->state.activeStmtEffect) {
       ctx->state.activeStmtEffect = nullptr;
     }
     ~NarrowingScope() {
+      ctx->state.guardUndo = outerUndo;
       if (!committed) {
         ctx->state.narrowings = std::move(base);
         ctx->state.activeStmtEffect = outerEffect;

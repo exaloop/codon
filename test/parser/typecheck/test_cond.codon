@@ -564,6 +564,36 @@ deep_tuple_subtyping()
 
 print("flow_narrowing ok")  # EXPECT: flow_narrowing ok
 
+#%% flow_narrowing_conflicting_paths
+def changed(x: Any, flag: bool):
+    if isinstance(x, int):
+        if flag:
+            x = 2.5
+        if isinstance(x, int):
+            print("int", x)
+        elif isinstance(x, float):
+            print("float", x)
+
+changed(42, True)  # EXPECT: float 2.5
+changed(42, False)  # EXPECT: int 42
+
+#%% flow_narrowing_suspend
+class Box:
+    x: Optional[int]
+
+def values(b: Box):
+    if isinstance(b.x, int):
+        yield 1
+        yield b.x + 10
+
+b = Box(42)
+try:
+    for v in values(b):
+        assert v == 1
+        b.x = None
+except ValueError:
+    print("checked after resume")  # EXPECT: checked after resume
+
 #%% flow_narrowing_kill_on_assign_err
 class Base:
     tag: int

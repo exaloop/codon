@@ -24,6 +24,13 @@ void TypecheckVisitor::NarrowingScope::commit(TypeContext::NarrowingMap result,
   committed = true;
   ctx->state.activeStmtEffect = outerEffect;
   auto eff = diffNarrowings(base, result, /*trackAdded=*/stmtForEffect != nullptr);
+  if (outerUndo) {
+    // Nested control flow can replace the whole environment at a join.
+    for (const auto &[path, fact] : base)
+      outerUndo->try_emplace(path, fact);
+    for (const auto &[path, fact] : result)
+      outerUndo->try_emplace(path, TypeContext::NarrowingFact{});
+  }
   ctx->state.narrowings = std::move(result);
   if (!eff.empty()) {
     if (outerEffect)
@@ -56,11 +63,11 @@ void TypecheckVisitor::intersectNarrowings(TypeContext::NarrowingMap &acc,
   // intersects acc with branch (keeping common paths, propagating stale)
   for (auto it = acc.begin(); it != acc.end();) {
     auto bit = branch.find(it->first);
-    if (bit == branch.end()) {
+    if (bit == branch.end() || !it->second.sameTarget(bit->second)) {
       it = acc.erase(it);
     } else {
-      if (bit->second.stale)
-        it->second.stale = true;
+      it->second.stale |= bit->second.stale;
+      it->second.immutablePath &= bit->second.immutablePath;
       ++it;
     }
   }
@@ -99,11 +106,7 @@ TypecheckVisitor::diffNarrowings(const TypeContext::NarrowingMap &before,
   if (trackAdded) {
     for (const auto &[path, newFact] : after) {
       auto it = before.find(path);
-      if (it == before.end() ||
-          (it->second.targetType && newFact.targetType &&
-           it->second.targetType->canRealize() && newFact.targetType->canRealize() &&
-           it->second.targetType->realizedName() !=
-               newFact.targetType->realizedName())) {
+      if (it == before.end() || !it->second.sameTarget(newFact)) {
         eff.added[path] = newFact;
       }
     }
@@ -120,11 +123,10 @@ TypeContext::ConditionFacts TypecheckVisitor::combineLogicalConditionFacts(
     TypeContext::NarrowingMap out;
     for (const auto &[path, fa] : a) {
       if (auto bit = b.find(path); bit != b.end()) {
-        if (fa.targetType && bit->second.targetType && fa.targetType->canRealize() &&
-            bit->second.targetType->canRealize() &&
-            fa.targetType->realizedName() == bit->second.targetType->realizedName()) {
+        if (fa.sameTarget(bit->second)) {
           auto merged = fa;
           merged.stale = fa.stale || bit->second.stale;
+          merged.immutablePath &= bit->second.immutablePath;
           out[path] = std::move(merged);
         }
       }
@@ -396,16 +398,16 @@ Expr *TypecheckVisitor::applyNarrowingRead(Expr *e,
 
 void TypecheckVisitor::applyNarrowingFacts(const TypeContext::NarrowingMap &facts) {
   for (const auto &[path, fact] : facts) {
+    ctx->state.rememberPath(path);
     ctx->state.narrowings[path] = fact;
   }
 }
 
 void TypecheckVisitor::killNarrowingPath(const TypeContext::NarrowingPath &path) {
-  for (auto it = ctx->state.narrowings.begin(); it != ctx->state.narrowings.end();) {
-    if (path.isPrefixOf(it->first))
-      it = ctx->state.narrowings.erase(it);
-    else
-      ++it;
+  auto &facts = ctx->state.narrowings;
+  for (auto it = facts.lower_bound(path); it != facts.end() && path.isPrefixOf(it->first);) {
+    ctx->state.rememberPath(it->first);
+    it = facts.erase(it);
   }
   if (ctx->state.activeStmtEffect)
     ctx->state.activeStmtEffect->killed.push_back(path);
@@ -413,8 +415,10 @@ void TypecheckVisitor::killNarrowingPath(const TypeContext::NarrowingPath &path)
 
 void TypecheckVisitor::killNarrowingField(const std::string &field) {
   for (auto &[path, fact] : ctx->state.narrowings) {
-    if (!fact.immutablePath && path.hasField(field))
+    if (!fact.immutablePath && !fact.stale && path.hasField(field)) {
+      ctx->state.rememberPath(path);
       fact.stale = true;
+    }
   }
   if (ctx->state.activeStmtEffect)
     ctx->state.activeStmtEffect->killedFields.push_back(field);
@@ -422,8 +426,10 @@ void TypecheckVisitor::killNarrowingField(const std::string &field) {
 
 void TypecheckVisitor::downgradeNarrowingsOnCall() {
   for (auto &[path, fact] : ctx->state.narrowings) {
-    if (!fact.immutablePath)
+    if (!fact.immutablePath && !fact.stale) {
+      ctx->state.rememberPath(path);
       fact.stale = true;
+    }
   }
   if (ctx->state.activeStmtEffect)
     ctx->state.activeStmtEffect->callsOccurred = true;
@@ -587,11 +593,13 @@ void TypecheckVisitor::killLoopMutations(const Stmt *loop) {
     }
     if (killed) {
       auto killedPath = it->first;
+      ctx->state.rememberPath(killedPath);
       it = ctx->state.narrowings.erase(it);
       if (ctx->state.activeStmtEffect)
         ctx->state.activeStmtEffect->killed.push_back(killedPath);
     } else {
       if (muts->hasCalls && !it->second.immutablePath) {
+        ctx->state.rememberPath(it->first);
         it->second.stale = true;
         if (ctx->state.activeStmtEffect)
           ctx->state.activeStmtEffect->callsOccurred = true;
