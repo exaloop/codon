@@ -3,6 +3,7 @@
 #pragma once
 
 #include <peglib.h>
+#include <stack>
 #include <string>
 
 #include "codon/parser/cache.h"
