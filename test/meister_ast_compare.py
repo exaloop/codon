@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import difflib
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if importlib.util.find_spec("meister") is None:
+    sys.exit("This optional comparison requires a separate Meister checkout on PYTHONPATH.")
 from meister import ast, cache, parser
 from meister.tests.cases import split_test_file
 
