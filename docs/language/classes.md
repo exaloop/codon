@@ -374,11 +374,6 @@ for shape in shapes:
         print(shape.radius)  # 5.0
 ```
 
-After a conditional assignment, check the type again if the branches can
-leave different types. A caller can also change a shared object's fields
-while a generator or coroutine is suspended. On resumption, Codon rechecks
-such fields before using their narrowed values.
-
 ## Enumerations
 
 Use `Enum` to define named singleton values:

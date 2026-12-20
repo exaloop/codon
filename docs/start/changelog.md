@@ -10,16 +10,6 @@ These release notes generally do not include small bug fixes. See the
 [closed issues](https://github.com/exaloop/codon/issues?q=is%3Aissue+is%3Aclosed)
 for more information.
 
-## Unreleased
-
-- Classes that infer fields from `__init__` now require a single initializer.
-  Declare fields explicitly when overloading `__init__`. Inferred field types
-  no longer appear in the class name (for example, `Fox` instead of `Fox[List[int]]`).
-- For `x: Optional[List[int]]`, `x or []` now has type `List[int]`, not
-  `Optional[List[int]]`.
-- Imports under `typing.TYPE_CHECKING` are available for annotations without
-  initializing the module. Import the name normally before using it at runtime.
-
 ## v0.20
 
 ### Libraries
