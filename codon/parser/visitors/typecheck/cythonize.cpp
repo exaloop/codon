@@ -25,7 +25,6 @@ using namespace types;
 
 const std::string CYTHON_MODULE = "std.internal.python";
 const std::string CYTHON_WRAP = "_PyWrap";
-const std::string CYTHON_ITER = "_PyWrap.IterWrap";
 
 void TypecheckVisitor::validatePythonExportOverloads(
     const std::vector<std::string> &overloads, types::ClassType *parentClass) {
@@ -304,7 +303,8 @@ ir::PyType TypecheckVisitor::cythonizeClass(const std::string &name) {
 ir::PyType TypecheckVisitor::cythonizeIterator(const std::string &name) {
   LOG_USER("[py] iterfn: {}", name);
   ir::PyType py{name, ""};
-  auto cr = ctx->cache->classes[CYTHON_ITER].realizations[name];
+  auto *wrapper = getClass(StdlibTypes::PyIterWrap);
+  auto cr = wrapper->realizations.at(name);
   auto tc = cr->getType();
   for (const auto &[_, r] :
        sorted_view(getFunction(getMangledMethod(CYTHON_MODULE, CYTHON_WRAP, "py_type"))
@@ -316,7 +316,7 @@ ir::PyType TypecheckVisitor::cythonizeIterator(const std::string &name) {
   }
 
   for (auto &n : std::vector<std::string>{"_iter", "_iternext"}) {
-    auto fnn = getOverloads(getClass(CYTHON_ITER)->methods[n]).front();
+    auto fnn = getOverloads(wrapper->methods.at(n)).front();
     TypePtr t;
     if (n == "_iter") {
       t = instantiateType(getFunction(fnn)->getType(), tc->getClass());

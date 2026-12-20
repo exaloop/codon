@@ -114,6 +114,7 @@ extern CODON_API const std::string NTuple;
 extern CODON_API const std::string Overload;
 extern CODON_API const std::string Partial;
 extern CODON_API const std::string PtrOf;
+extern CODON_API const std::string PyIterWrap;
 extern CODON_API const std::string PyObject;
 extern CODON_API const std::string RTTIType;
 extern CODON_API const std::string Super;

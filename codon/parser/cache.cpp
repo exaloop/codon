@@ -276,8 +276,6 @@ Cache::mergeC3(std::vector<std::vector<types::TypePtr>> &seqs) {
 void Cache::populatePythonModule() {
   using namespace ast;
 
-  const std::string CYTHON_ITER = "_PyWrap.IterWrap";
-
   if (!compiler->getOptions()->pyext)
     return;
   if (!pyModule)
@@ -293,9 +291,9 @@ void Cache::populatePythonModule() {
   }
 
   // Handle __iternext__ wrappers
-  for (const auto &cn : classes[CYTHON_ITER].realizations | std::views::keys) {
-    auto py = tv.cythonizeIterator(cn);
-    pyModule->types.push_back(py);
+  if (auto *iter = in(classes, StdlibTypes::PyIterWrap)) {
+    for (const auto &cn : iter->realizations | std::views::keys)
+      pyModule->types.push_back(tv.cythonizeIterator(cn));
   }
 
   auto fns = functions; // needs copy as below fns can mutate this
@@ -379,6 +377,8 @@ const std::string NTuple = ".__NTuple__";
 const std::string Overload = ".overload";
 const std::string Partial = ".Partial";
 const std::string PtrOf = ".__ptr__";
+const std::string PyIterWrap =
+    getMangledClass("std.internal.python", "_PyWrap") + ".IterWrap";
 const std::string PyObject = ".pyobj";
 const std::string RTTIType = ".RTTIType";
 const std::string Super = ".super";
