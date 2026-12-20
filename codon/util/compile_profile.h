@@ -29,6 +29,7 @@ public:
     std::string kind;
     uint64_t runs = 0;
     double ms = 0.0;
+    double selfMs = 0.0;
   };
 
   struct TranslateEntry {
@@ -60,6 +61,7 @@ public:
     std::string llvmName;
     uint64_t runs = 0;
     double ms = 0.0;
+    double selfMs = 0.0;
   };
 
   struct LLVMCodeGenFuncEntry {
@@ -202,8 +204,8 @@ public:
   IRToLLVMFuncSnapshot snapshotIRToLLVM() const;
   void recordIRToLLVMFunc(const IRToLLVMFuncEntry &entry);
 
-  void recordLLVMOptPass(const std::string &name, double ms);
-  void recordLLVMOptFunc(const std::string &llvmName, double ms);
+  void recordLLVMOptPass(const std::string &name, double ms, double selfMs);
+  void recordLLVMOptFunc(const std::string &llvmName, double ms, double selfMs);
   void recordLLVMCodeGenFunc(const std::string &llvmName, double ms, uint64_t bbs,
                              uint64_t insts);
   void setLLVMCodeGenPassesReport(std::string report);

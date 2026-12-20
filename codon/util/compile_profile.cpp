@@ -178,7 +178,8 @@ void CompileProfiler::recordIRToLLVMFunc(const IRToLLVMFuncEntry &entry) {
   irToLLVMFuncs.push_back(entry);
 }
 
-void CompileProfiler::recordLLVMOptPass(const std::string &name, double ms) {
+void CompileProfiler::recordLLVMOptPass(const std::string &name, double ms,
+                                       double selfMs) {
   if (!isEnabled)
     return;
   auto &entry = llvmOptPasses[name];
@@ -188,9 +189,11 @@ void CompileProfiler::recordLLVMOptPass(const std::string &name, double ms) {
   }
   entry.runs += 1;
   entry.ms += ms;
+  entry.selfMs += selfMs;
 }
 
-void CompileProfiler::recordLLVMOptFunc(const std::string &llvmName, double ms) {
+void CompileProfiler::recordLLVMOptFunc(const std::string &llvmName, double ms,
+                                       double selfMs) {
   if (!isEnabled)
     return;
   auto &entry = llvmOptFuncs[llvmName];
@@ -198,6 +201,7 @@ void CompileProfiler::recordLLVMOptFunc(const std::string &llvmName, double ms) 
     entry.llvmName = llvmName;
   entry.runs += 1;
   entry.ms += ms;
+  entry.selfMs += selfMs;
 }
 
 void CompileProfiler::recordLLVMCodeGenFunc(const std::string &llvmName, double ms,
@@ -336,6 +340,7 @@ void CompileProfiler::finishAndWrite() {
     o["name"] = e.name;
     o["runs"] = static_cast<int64_t>(e.runs);
     o["ms"] = e.ms;
+    o["self_ms"] = e.selfMs;
     optPassArr.push_back(std::move(o));
   }
   root["llvm_opt_passes"] = std::move(optPassArr);
@@ -346,6 +351,7 @@ void CompileProfiler::finishAndWrite() {
     o["llvm_name"] = e.llvmName;
     o["runs"] = static_cast<int64_t>(e.runs);
     o["ms"] = e.ms;
+    o["self_ms"] = e.selfMs;
     optFuncArr.push_back(std::move(o));
   }
   root["llvm_opt_functions"] = std::move(optFuncArr);

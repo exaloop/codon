@@ -1644,6 +1644,7 @@ void runLLVMOptimizationPasses(llvm::Module *module, PluginManager *plugins,
     std::string passName;
     std::string funcName;
     CompileProfiler::Clock::time_point start;
+    CompileProfiler::Clock::duration children{};
   };
   std::vector<OptPassFrame> optPassStack;
   if (profiling) {
@@ -1662,18 +1663,29 @@ void runLLVMOptimizationPasses(llvm::Module *module, PluginManager *plugins,
           optPassStack.push_back(
               {passID.str(), std::move(fn), CompileProfiler::Clock::now()});
         });
+    // An invalidated IR unit gets the invalidated callback instead of after-pass.
+    auto finishPass = [&](llvm::StringRef passID) {
+      seqassertn(!optPassStack.empty() && optPassStack.back().passName == passID,
+                 "unbalanced LLVM pass profiling stack");
+      auto frame = std::move(optPassStack.back());
+      optPassStack.pop_back();
+      auto elapsed = CompileProfiler::Clock::now() - frame.start;
+      if (!optPassStack.empty())
+        optPassStack.back().children += elapsed;
+      using Milliseconds = std::chrono::duration<double, std::milli>;
+      double ms = Milliseconds(elapsed).count();
+      double selfMs = Milliseconds(elapsed - frame.children).count();
+      CompileProfiler::get().recordLLVMOptPass(frame.passName, ms, selfMs);
+      if (!frame.funcName.empty())
+        CompileProfiler::get().recordLLVMOptFunc(frame.funcName, ms, selfMs);
+    };
     callbacks.registerAfterPassCallback(
-        [&](llvm::StringRef, llvm::Any, const llvm::PreservedAnalyses &) {
-          if (optPassStack.empty())
-            return;
-          auto frame = std::move(optPassStack.back());
-          optPassStack.pop_back();
-          double ms = std::chrono::duration<double, std::milli>(
-                          CompileProfiler::Clock::now() - frame.start)
-                          .count();
-          CompileProfiler::get().recordLLVMOptPass(frame.passName, ms);
-          if (!frame.funcName.empty())
-            CompileProfiler::get().recordLLVMOptFunc(frame.funcName, ms);
+        [finishPass](llvm::StringRef id, llvm::Any, const llvm::PreservedAnalyses &) {
+          finishPass(id);
+        });
+    callbacks.registerAfterPassInvalidatedCallback(
+        [finishPass](llvm::StringRef id, const llvm::PreservedAnalyses &) {
+          finishPass(id);
         });
   }
   llvm::PassBuilder pb(machine.get(), {}, std::nullopt,

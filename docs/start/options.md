@@ -26,6 +26,13 @@ folding group once and uses one host LLVM O2 pipeline instead of two O3
 pipelines. Generated code may be slower. Use `-release` for final benchmarks.
 
 
+## `-compile-profile`
+
+`codon build -release -compile-profile=profile.json main.py` writes compiler
+timings and counters as JSON. In `llvm_opt_passes` and `llvm_opt_functions`,
+`ms` includes nested passes and `self_ms` excludes them. Use `self_ms` when
+summing entries to avoid counting nested work twice.
+
 ## `-compile-trace` (build only)
 
 `codon build -release -compile-trace -o app main.py` writes `app.trace.json`
