@@ -672,20 +672,32 @@ void ScopingVisitor::visit(GlobalStmt *stmt) {
 }
 
 void ScopingVisitor::visit(YieldStmt *stmt) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   if (ctx->functionScope)
     ctx->functionScope->setAttribute(Attr::IsGenerator);
   CHECK(transform(stmt->getExpr()));
 }
 
 void ScopingVisitor::visit(YieldFromStmt *stmt) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   if (ctx->functionScope)
     ctx->functionScope->setAttribute(Attr::IsGenerator);
   CHECK(transform(stmt->getExpr()));
 }
 
 void ScopingVisitor::visit(YieldExpr *expr) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
   if (ctx->functionScope)
     ctx->functionScope->setAttribute(Attr::IsGenerator);
+}
+
+void ScopingVisitor::visit(AwaitExpr *expr) {
+  if (!ctx->loopMutations.empty())
+    ctx->loopMutations.back().hasCalls = true;
+  CallbackASTVisitor<bool, bool>::visit(expr);
 }
 
 void ScopingVisitor::visit(FunctionStmt *stmt) {

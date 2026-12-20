@@ -62,6 +62,7 @@ void TypecheckVisitor::visit(YieldExpr *expr) {
 
   unify(ctx->getBase()->returnType.get(),
         instantiateType(getStdLibType(StdlibTypes::Generator), {expr->getType()}));
+  downgradeNarrowingsOnCall();
   if (realize(expr->getType()))
     expr->setDone();
 }
@@ -103,6 +104,7 @@ void TypecheckVisitor::visit(AwaitExpr *expr) {
   if (expr->getExpr()->getType()->getClass())
     unify(expr->getType(), extractClassGeneric(expr->getExpr()->getType()));
 
+  downgradeNarrowingsOnCall();
   if (expr->getExpr()->isDone())
     expr->setDone();
 }
@@ -196,6 +198,8 @@ void TypecheckVisitor::visit(YieldStmt *stmt) {
                                                : StdlibTypes::AsyncGenerator),
                         {stmt->getExpr()->getType()}));
 
+  // On resumption the caller may have changed any shared object.
+  downgradeNarrowingsOnCall();
   if (stmt->getExpr()->isDone())
     stmt->setDone();
 }

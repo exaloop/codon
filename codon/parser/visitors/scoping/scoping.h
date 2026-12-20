@@ -210,6 +210,7 @@ public:
   void visit(BinaryExpr *) override;
   void visit(LambdaExpr *) override;
   void visit(YieldExpr *) override;
+  void visit(AwaitExpr *) override;
   void visit(AssignExpr *) override;
 
   void visit(AssignStmt *) override;
