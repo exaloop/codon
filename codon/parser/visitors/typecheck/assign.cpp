@@ -346,6 +346,7 @@ Stmt *TypecheckVisitor::transformAssignment(AssignStmt *stmt, bool mustExist) {
       canonical, ctx->getBaseName(), ctx->getModule(),
       assign->getLhs()->getType()->shared_from_this(), ctx->state.blockLevel);
   val->time = getTime();
+  val->conditionalPlaceholder = !stmt->getRhs() && !stmt->getTypeExpr();
   val->setSrcInfo(getSrcInfo());
   ctx->add(e->getValue(), val);
   ctx->addAlwaysVisible(val);

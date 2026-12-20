@@ -156,6 +156,15 @@ from type_cycle.cache import Cache
 from type_cycle.node import Node
 print(read(Node[int, 2]([Cache[int, 2](42, [])])).value)  #: 42
 
+#%% type_only_runtime_shadow
+from typing import TYPE_CHECKING
+from math import sqrt
+import math as runtime
+if TYPE_CHECKING:
+    from math import sqrt
+    import math as runtime
+print(sqrt(4.0), runtime.sqrt(9.0))  #: 2.0 3.0
+
 #%% type_only_function_err
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:

@@ -167,7 +167,7 @@ TypeContext::Item TypeContext::addAlwaysVisible(const TypeContext::Item &item,
 
 TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
                                     const char *inBase) const {
-  Item forward = nullptr;
+  Item forward = nullptr, typeOnly = nullptr;
   auto it = map.find(name);
   bool isMangled = in(name, ".");
   if (it != map.end()) {
@@ -182,6 +182,15 @@ TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
         continue; // avoid middle realizations
       }
       if (sameBase && time && i->moduleName == getModule() && i->getTime() > time)
+        continue;
+      // Look past annotation-only imports, but don't expose the placeholder
+      // introduced by scoping for a conditional declaration as a runtime value.
+      if (i->typeOnlyImport && !state.inAnnotation && !state.typeOnlyImports) {
+        if (!typeOnly)
+          typeOnly = i;
+        continue;
+      }
+      if (typeOnly && i->conditionalPlaceholder)
         continue;
       // Forward names are for annotations and should not shadow existing items
       if (!state.deferTypeRealization && !inBase && name != i->getName() &&
@@ -205,7 +214,7 @@ TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
   if (!t && cache->typeCtx.get() != this)
     t = cache->typeCtx->findLocal(name);
 
-  return t ? t : forward;
+  return t ? t : (forward ? forward : typeOnly);
 }
 
 TypeContext::Item TypeContext::forceFind(const std::string &name) const {

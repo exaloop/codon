@@ -44,6 +44,7 @@ struct TypecheckItem : public SrcObject {
   /// Set if an identifier is a class or a function generic
   bool generic = false;
   bool typeOnlyImport = false;
+  bool conditionalPlaceholder = false;
 
   TypecheckItem(std::string, InternedString, InternedString, types::TypePtr, int = 0);
   TypecheckItem(std::string, std::string_view, InternedString, types::TypePtr, int = 0);
