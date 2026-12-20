@@ -58,9 +58,11 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
   ctx->state.blockLevel--;
   auto afterTry = scope.leave();
 
-  // Make everything potentialy stale stale
-  // (any mutation/call in try may have occurred before the exception was raised).
-  auto exceptBase = scope.base;
+  // A handler can observe any prefix of the body, even if a later assignment
+  // restores the original type before the normal exit.
+  scope.enter(scope.base);
+  killLoopMutations(stmt->getSuite());
+  auto exceptBase = scope.leave();
   intersectNarrowings(exceptBase, afterTry);
   auto joinedPost = exceptBase;
 
@@ -192,6 +194,8 @@ void TypecheckVisitor::visit(TryStmt *stmt) {
   scope.commit(std::move(joinedPost));
 
   if (stmt->getFinally()) {
+    // A propagating exception can also leave a handler or the else suite early.
+    killLoopMutations(stmt);
     ctx->state.blockLevel++;
     stmt->finally = SuiteStmt::wrap(transform(stmt->getFinally()));
     ctx->state.blockLevel--;

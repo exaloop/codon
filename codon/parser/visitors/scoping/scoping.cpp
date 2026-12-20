@@ -613,7 +613,11 @@ void ScopingVisitor::visit(ImportStmt *stmt) {
 }
 
 void ScopingVisitor::visit(TryStmt *stmt) {
-  CHECK(transformScope(stmt->getSuite()));
+  LoopMutationScope protectedRegion(ctx.get(), stmt);
+  {
+    LoopMutationScope body(ctx.get(), stmt->getSuite());
+    CHECK(transformScope(stmt->getSuite()));
+  }
   for (auto *a : *stmt) {
     CHECK(transform(a->getException()));
     ConditionalBlock c(ctx.get(), a->getSuite());
