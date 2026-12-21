@@ -743,12 +743,12 @@ class FormatVisitor : public util::ConstVisitor {
   EMIT(PointerType, F("base", v->getBase()))
   EMIT(OptionalType, F("base", v->getBase()))
   EMIT(GeneratorType, F("base", v->getBase()))
-      EMIT(VectorType, F("count", v->getCount()), F("base", v->getBase()))
-          EMIT(UnionType, field("types", sequence(v->begin(), v->end(), childLevel())))
+  EMIT(VectorType, F("count", v->getCount()), F("base", v->getBase()))
+  EMIT(UnionType, field("types", sequence(v->begin(), v->end(), childLevel())))
 #undef EMIT
 #undef F
 
-              static const char *intrinsicName(InternalFunc::Intrinsic kind) {
+  static const char *intrinsicName(InternalFunc::Intrinsic kind) {
     static const char *names[]{"NONE",
                                "ALLOCATE",
                                "ALLOCATION_SIZE",

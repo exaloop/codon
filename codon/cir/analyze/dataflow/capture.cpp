@@ -48,6 +48,8 @@ struct OrderCache {
   CFGraph *cfg;
   std::unordered_map<id_t, std::unordered_map<id_t, size_t>> positions;
   std::unordered_map<id_t, std::unordered_map<id_t, bool>> blockOrder;
+  llvm::DenseSet<CFBlock *> seen;
+  llvm::SmallVector<CFBlock *, 16> pending;
 
   explicit OrderCache(CFGraph *cfg) : cfg(cfg) {}
 
@@ -79,9 +81,10 @@ struct OrderCache {
     if (found != answers.end())
       return found->second;
     bool answer = true;
-    std::unordered_set<CFBlock *> seen;
-    std::vector<CFBlock *> pending(afterBlock->successors_begin(),
-                                   afterBlock->successors_end());
+    // Reuse traversal storage across queries, but start at the successors:
+    // reaching the starting block itself requires a nonempty cycle.
+    seen.clear();
+    pending.assign(afterBlock->successors_begin(), afterBlock->successors_end());
     while (!pending.empty()) {
       auto *block = pending.back();
       pending.pop_back();
@@ -91,7 +94,7 @@ struct OrderCache {
       }
       if (!seen.insert(block).second)
         continue;
-      pending.insert(pending.end(), block->successors_begin(), block->successors_end());
+      pending.append(block->successors_begin(), block->successors_end());
     }
     answers.emplace(afterBlock->getId(), answer);
     return answer;

@@ -457,10 +457,13 @@ TypecheckVisitor::getImport(const std::vector<std::string> &chain) {
       auto key = join(chain, ".", importEnd, i + 1);
       // check only globals for imports!
       val = ictx->find(key, 0, importName.empty() ? nullptr : "");
-      if (val &&
-          !(val->typeOnlyImport && !ctx->state.inAnnotation &&
-            !ctx->state.typeOnlyImports) &&
-          i + 1 != chain.size() && val->getType()->is(StdlibTypes::Import) &&
+      if (val && val->typeOnlyImport && !ctx->state.inAnnotation &&
+          !ctx->state.typeOnlyImports) {
+        if (i == importEnd)
+          E(Error::ID_NOT_FOUND, getSrcInfo(), key);
+        continue;
+      }
+      if (val && i + 1 != chain.size() && val->getType()->is(StdlibTypes::Import) &&
           startswith(val->getName(), "%_import_")) {
         importName = getStrLiteral(val->getType());
         importEnd = i + 1;
