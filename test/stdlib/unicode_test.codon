@@ -5091,6 +5091,28 @@ def test_brace_regressions_baseline():
 
 
 @test
+def test_default_alignment():
+    # Strings are left-aligned by default, with or without the "s" type.
+    text = "é1"
+    width = 5
+    assert format("ab", "5") == "ab   "
+    assert format("ab", "5s") == "ab   "
+    assert format("abcdef", "5.3") == "abc  "
+    assert format("abcdef", "5") == "abcdef"
+    assert format("", "3") == "   "
+    assert "{:5}|{:>5}|{:^5}".format(text, text, text) == "é1   |   é1| é1  "
+    assert "{:{}}|".format(text, width) == "é1   |"
+    assert f"{text:5}|{text!s:5}|{text!r:5}|" == "é1   |é1   |'é1' |"
+    assert f"{text:{width}}|" == "é1   |"
+
+    # Numbers are right-aligned by default.
+    assert format(42, "5") == "   42"
+    assert format(1.5, "5") == "  1.5"
+    assert format(1234, "7,") == "  1,234"
+    assert f"{42:{width}}|{1.5:5}|" == "   42|  1.5|"
+
+
+@test
 def test_invalid_string_specs():
     for spec in ("=5", "-5", "+5", "z", "#5", ",5"):
         try:
@@ -5112,6 +5134,7 @@ test_zero_padding_with_grouping()
 test_unicode_fill_and_character_width()
 test_percent_regressions_baseline()
 test_brace_regressions_baseline()
+test_default_alignment()
 test_invalid_string_specs()
 
 
