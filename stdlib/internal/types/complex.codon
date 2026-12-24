@@ -1,5 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
+import internal.static as static
 from internal.numeric.float_dtoa import (
     _float32_dtoa_shortest,
     _float_dtoa_shortest,
@@ -27,7 +28,7 @@ class complex:
     @overload
     def __new__(what):
         # do not overload! (needed to avoid pyobj conversion)
-        if isinstance(what, str) or isinstance(what, Optional[str]):
+        if static.isinstance(what, (str, Optional[str])):
             return complex._from_str(what)
         else:
             return what.__complex__()

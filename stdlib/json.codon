@@ -41,6 +41,7 @@ print(json.dumps(value, indent=2))
 """
 
 import internal.gc as gc
+import internal.static as static
 from internal.types.str import _UnicodeCodecBuffer, _make_meta, _kind_width, KIND_ASCII
 from algorithms.pdqsort import pdq_sort_array
 import math
@@ -140,29 +141,29 @@ class JSON:
         return JSON(_KIND_NULL, cobj())
 
     def __new__(value):
-        if isinstance(value, JSON):
+        if static.isinstance(value, JSON):
             return value
-        elif isinstance(value, NoneType):
+        elif static.isinstance(value, NoneType):
             return JSON()
-        elif isinstance(value, Optional):
+        elif static.isinstance(value, Optional):
             return JSON(value.__val__()) if value.__has__() else JSON()
-        elif isinstance(value, bool):
+        elif static.isinstance(value, bool):
             return JSON(_KIND_BOOL, _bits_pointer(int(value)))
-        elif isinstance(value, int):
+        elif static.isinstance(value, int):
             return JSON(_KIND_INT, _bits_pointer(value))
-        elif isinstance(value, float):
+        elif static.isinstance(value, float):
             return JSON(_KIND_FLOAT, _bits_pointer(_float_bits(value)))
-        elif isinstance(value, str):
+        elif static.isinstance(value, str):
             return JSON((value._meta << _TAG_BITS) | _KIND_STR, value._ptr)
-        elif isinstance(value, dict) or isinstance(value, FixedDict):
+        elif static.isinstance(value, dict) or static.isinstance(value, FixedDict):
             result = JSON.object()
             for key, item in value.items():
-                if isinstance(key, str):
+                if static.isinstance(key, str):
                     result[key] = item
                 else:
                     compile_error("JSON object keys must be strings")
             return result
-        elif isinstance(value, list) or isinstance(value, tuple) or isinstance(value, DynamicTuple):
+        elif static.isinstance(value, list) or static.isinstance(value, tuple) or static.isinstance(value, DynamicTuple):
             result = JSON.array()
             for item in value:
                 result.append(item)
@@ -643,13 +644,13 @@ def load(fp, *, strict: bool = True, max_depth: int = 512) -> JSON:
     return loads(fp.read(), strict=strict, max_depth=max_depth)
 
 def _indent_option(value) -> Tuple[bool, str]:
-    if isinstance(value, NoneType):
+    if static.isinstance(value, NoneType):
         return False, ""
-    elif isinstance(value, Optional):
+    elif static.isinstance(value, Optional):
         return _indent_option(value.__val__()) if value.__has__() else (False, "")
-    elif isinstance(value, str):
+    elif static.isinstance(value, str):
         return True, value
-    elif isinstance(value, int):
+    elif static.isinstance(value, int):
         return True, " " * max(0, value)
     else:
         compile_error("JSON indent must be None, int or str")

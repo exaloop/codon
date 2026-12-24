@@ -5,10 +5,6 @@ import internal.static as static
 
 @extend
 class Union:
-    @__generated__
-    def _tag(u, tag: Literal[int]):  # compiler-generated
-        pass
-
     @llvm
     def _set_tag(tag: u8, U: type) -> U:
         %0 = insertvalue {=U} undef, i8 %tag, 0
@@ -48,18 +44,26 @@ class Union:
 
     def _get(union, T: type) -> T:
         for tag, TU in static.vars_types(union, with_index=True):
-            if isinstance(TU, T):
+            if static.isinstance(TU, T):
                 if Union._get_tag(union) == tag:
                     return Union._get_data(union, TU)
+            elif static.has_rtti(TU) and static.has_rtti(T):
+                if Union._get_tag(union) == tag:
+                    member = Union._get_data(union, TU)
+                    if RTTIType._isinstance(member, T):
+                        return RTTIType._getinstance(member, T)
             elif TU is Optional:
                 if Union._get_tag(union) == tag:
                     member = Union._get_data(union, TU)
                     if T is NoneType:
                         if member is None:
                             return NoneType()
-                    elif isinstance(TU.T, T):
+                    elif static.isinstance(TU.T, T):
                         if member is not None:
                             return member.__val__()
+                    elif TU.T is not NoneType and static.has_rtti(TU.T) and static.has_rtti(T):
+                        if member is not None and RTTIType._isinstance(member.__val__(), T):
+                            return RTTIType._getinstance(member.__val__(), T)
         raise TypeError(f"invalid union getter for type '{T.__name__}'")
 
     def _isinstance(union, T: type) -> bool:
@@ -74,13 +78,6 @@ class Union:
                     return isinstance(member.__val__(), T)
                 return isinstance(member, T)
         return False
-
-    def _member_helper(union, member: Literal[str]):
-        for tag, T in static.vars_types(union, with_index=True):
-            if hasattr(T, member):
-                if Union._get_tag(union) == tag:
-                    return _getattr(Union._get_data(union, T), member)
-        raise TypeError(f"invalid union call '{member}'")
 
     @__generated__
     def _dispatch(union, member: Literal[str], args, kwargs):
@@ -137,6 +134,12 @@ class Union:
             if Union._get_tag(self) == tag:
                 return repr(Union._get_data(self, T))
         return ''
+
+    def __bool__(self) -> bool:
+        for tag, T in static.vars_types(self, with_index=True):
+            if Union._get_tag(self) == tag:
+                return bool(Union._get_data(self, T))
+        return False
 
     def __format__(self, format_spec: str) -> str:
         for tag, T in static.vars_types(self, with_index=True):

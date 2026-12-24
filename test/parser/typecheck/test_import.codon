@@ -14,8 +14,13 @@ def log(x: float) -> float:
 print log(5.5)  #: 1.7047480922384253
 
 from C import seq_flags: Int[32] as e
-# debug | standalone == 5
-print e  #: 5
+# Standalone (4) plus the debug flag (1) in debug mode.
+print e == (5 if __debug__ else 4)  #: True
+
+#%% function_read_before_assignment,barebones
+def read_before_assignment():
+    print List  #! local variable 'List' referenced before assignment
+    List = 1
 
 #%% import_c_shadow_error,barebones
 # Issue #45
@@ -109,11 +114,68 @@ from a.b.rec1 import bar
 bar()
 #: rec1.bar
 
+List: type = List
+print List[int]([1, 2])  #: [1, 2]
+
 #%% import_rec_err,barebones
 from a.b.rec1_err import bar
 #! cannot import name 'bar' from 'a.b.rec1_err'
 #! during the realization of <import a.b.rec2_err>
 #! during the realization of <import a.b.rec1_err>
+
+#%% import_recursive_types
+from type_cycle.cache import Cache
+#: node initialized
+#: cache initialized
+from type_cycle.node import Node
+
+cache = Cache[int, 2](42, [])
+node = Node[int, 2]([cache])
+cache.nodes.append(node)
+print(cache.nodes[0].caches[0].value)  #: 42
+print(node.entry().value)  #: 42
+
+#%% import_type_checking
+from typing import TYPE_CHECKING as checking
+import typing as typing_module
+
+if checking:
+    if typing_module.TYPE_CHECKING:
+        import type_cycle.cache as types
+    from type_cycle.node import Node
+    print("not executed")
+else:
+    print("runtime else")  #: runtime else
+
+def read(node: Node[int, 2]) -> types.Cache[int, 2]:
+    return node.caches[0]
+
+from type_cycle.cache import Cache
+#: node initialized
+#: cache initialized
+from type_cycle.node import Node
+print(read(Node[int, 2]([Cache[int, 2](42, [])])).value)  #: 42
+
+#%% type_only_runtime_shadow
+from typing import TYPE_CHECKING
+from math import sqrt
+import math as runtime
+if TYPE_CHECKING:
+    from math import sqrt
+    import math as runtime
+print(sqrt(4.0), runtime.sqrt(9.0))  #: 2.0 3.0
+
+#%% type_only_function_err
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from math import sqrt as root
+print(root(4.0))  #! name 'root' is not defined
+
+#%% type_only_module_err
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import type_cycle.cache as types
+types.Cache[int, 2](42, [])  #! name 'types' is not defined
 
 #%% import_err_1,barebones
 class Foo:
@@ -164,7 +226,8 @@ xa.sub.foo()  #: a.sub.foo
 from a.b.relative import result, run
 #: a
 #: a.sub
-print(result)  #: (42, 42, 5)
+#: a.sub.nodes
+print(result)  #: (42, 42, 5, 7, 7)
 run()
 #: a.sub.foo
 #: a.sub.foo

@@ -59,6 +59,7 @@ int main(int argc, const char **argv) {
 #include "codon/compiler/options.h"
 #include "codon/parser/common.h"
 #include "codon/util/common.h"
+#include "codon/util/compile_profile.h"
 #ifndef CODON_CLI_IN_COMPILER
 #include "codon/util/jupyter.h"
 #endif
@@ -249,6 +250,15 @@ std::unique_ptr<codon::Compiler> processSource(const char *argv0,
   options->standalone = standalone;
   options->pyext = pyExtension;
   initLogFlags(options->log);
+  if (!options->compileProfile.empty()) {
+    std::string modeName =
+        options->debug ? "debug" : (options->quick ? "release-quick" : "release");
+    std::string logFlags = options->log;
+    if (const char *d = getenv("CODON_DEBUG"))
+      logFlags += d;
+    codon::CompileProfiler::get().start(options->compileProfile, input, modeName,
+                                        logFlags);
+  }
 
   std::unordered_map<std::string, std::string> defmap;
   for (const auto &define : options->defines) {
@@ -314,6 +324,8 @@ int runMode(const std::vector<const char *> &args) {
   llvm::cl::ParseCommandLineOptions(args.size(), args.data());
   auto compiler =
       processSource(args[0], input, /*standalone=*/false, /*pyExtension=*/false);
+  auto profileCleanup =
+      llvm::make_scope_exit([&] { codon::CompileProfiler::get().finishAndWrite(); });
   if (!compiler)
     return EXIT_FAILURE;
   std::vector<std::string> libsVec(libs);
@@ -368,6 +380,15 @@ int jitMode(const std::vector<const char *> &args) {
   auto options = codon::Options::getFromCommandLine(args[0]);
   options->jit = true;
   initLogFlags(options->log);
+  if (!options->compileProfile.empty()) {
+    std::string modeName =
+        options->debug ? "debug" : (options->quick ? "release-quick" : "release");
+    std::string logFlags = options->log;
+    if (const char *d = getenv("CODON_DEBUG"))
+      logFlags += d;
+    codon::CompileProfiler::get().start(options->compileProfile, input, modeName,
+                                        logFlags);
+  }
   codon::jit::JIT jit(*options);
 
   // load plugins
@@ -436,6 +457,7 @@ int buildMode(const std::vector<const char *> &args, const std::string &argv0) {
   if (trace)
     llvm::timeTraceProfilerInitialize(/*TimeTraceGranularity=*/500, "codon");
   auto cleanup = llvm::make_scope_exit([&] {
+    codon::CompileProfiler::get().finishAndWrite();
     if (trace)
       llvm::timeTraceProfilerCleanup();
   });
@@ -517,7 +539,7 @@ int buildMode(const std::vector<const char *> &args, const std::string &argv0) {
     break;
   case BuildKind::CIR: {
     std::ofstream out(filename);
-    codon::ir::util::format(out, compiler->getModule());
+    codon::ir::util::format(out, compiler->getModule(), true, true, 2, true);
     break;
   }
   case BuildKind::Detect:

@@ -2,7 +2,10 @@
 
 #pragma once
 
+#include <deque>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -12,7 +15,6 @@
 
 #include "codon/parser/cache.h"
 #include "codon/parser/common.h"
-#include "codon/parser/ctx.h"
 
 namespace codon::ast {
 
@@ -41,10 +43,8 @@ struct TypecheckItem : public SrcObject {
 
   /// Set if an identifier is a class or a function generic
   bool generic = false;
-
-  /// Points to another type in case this type is not useful
-  /// [used within isinstance blocks].
-  std::shared_ptr<TypecheckItem> alternative = nullptr;
+  bool typeOnlyImport = false;
+  bool conditionalPlaceholder = false;
 
   TypecheckItem(std::string, InternedString, InternedString, types::TypePtr, int = 0);
   TypecheckItem(std::string, std::string_view, InternedString, types::TypePtr, int = 0);
@@ -70,9 +70,15 @@ struct TypecheckItem : public SrcObject {
 };
 
 /** Context class that tracks identifiers during the typechecking. **/
-struct TypeContext : public Context<TypecheckItem> {
+struct TypeContext {
+  using Item = std::shared_ptr<TypecheckItem>;
+  using BindingStack = llvm::SmallVector<Item, 2>;
+  using Map = std::unordered_map<std::string, BindingStack>;
+
   /// A pointer to the shared cache.
   Cache *cache;
+  /// Maps an identifier to a stack of bindings (top is the current block).
+  Map map;
 
   /// Holds the information about current base.
   /// A base is defined as a function or a class block.
@@ -92,27 +98,6 @@ struct TypeContext : public Context<TypecheckItem> {
     bool inferReturnType = false;
     /// Reached returns and whether each was originally bare, for nullable joining.
     std::vector<std::pair<ReturnStmt *, bool>> returnStatements;
-    /// Index of the parent base
-    int parent = 0;
-
-    struct {
-      /// Set if the base is class base and if class is marked with @deduce.
-      /// Stores the list of class fields in the order of traversal.
-      std::shared_ptr<std::vector<std::string>> deducedMembers = nullptr;
-      /// Canonical name of `self` parameter that is used to deduce class fields
-      /// (e.g., self in self.foo).
-      std::string selfName;
-    } deduce;
-
-    /// Map of captured identifiers (i.e., identifiers not defined in a function).
-    /// Captured (canonical) identifiers are mapped to the new canonical names
-    /// (representing the canonical function argument names that are appended to the
-    /// function after processing) and their types (indicating if they are a type, a
-    /// static or a variable).
-    // std::unordered_set<std::string> captures;
-
-    /// Map of identifiers that are to be fetched from Python.
-    std::unordered_set<std::string> *pyCaptures = nullptr;
 
     /// A stack of nested loops enclosing the current statement used for transforming
     /// "break" statement in loop-else constructs. Each loop is defined by a "break"
@@ -130,6 +115,8 @@ struct TypeContext : public Context<TypecheckItem> {
     static constexpr int NONE_ARGUMENT_DEFAULT_PRIORITY = -1;
     std::map<int, std::set<types::TypePtr>> pendingDefaults;
     std::set<types::TypePtr> recursiveDependencies;
+    /// True if a deferred realization is waiting on this base's return type.
+    bool hasDependents = false;
 
   public:
     Base() = default;
@@ -139,66 +126,238 @@ struct TypeContext : public Context<TypecheckItem> {
     Loop *getLoop() { return loops.empty() ? nullptr : &(loops.back()); }
     bool isType() const { return func == nullptr; }
   };
-  /// Current base stack (the last enclosing base is the last base in the stack).
-  std::vector<Base> bases;
 
   struct BaseGuard {
     TypeContext *holder;
     BaseGuard(TypeContext *holder, const std::string &name) : holder(holder) {
-      holder->bases.emplace_back();
-      holder->bases.back().name = name;
+      holder->state.bases.emplace_back();
+      holder->state.bases.back().name = name;
       holder->addBlock();
     }
     ~BaseGuard() {
-      holder->bases.pop_back();
+      holder->state.bases.pop_back();
       holder->popBlock();
     }
   };
 
+  struct NarrowingPath {
+    std::string root;
+    std::vector<std::string> fields;
+
+    auto operator<=>(const NarrowingPath &other) const = default;
+    bool isPrefixOf(const NarrowingPath &other) const {
+      if (root != other.root || fields.size() > other.fields.size())
+        return false;
+      for (size_t i = 0; i < fields.size(); i++)
+        if (fields[i] != other.fields[i])
+          return false;
+      return true;
+    }
+    bool hasField(const std::string &field) const {
+      for (const auto &f : fields)
+        if (f == field)
+          return true;
+      return false;
+    }
+  };
+  struct NarrowingFact {
+    types::TypePtr targetType;
+    bool stale = false;
+    bool immutablePath = false;
+
+    bool sameTarget(const NarrowingFact &other) const {
+      return targetType && other.targetType &&
+             (targetType == other.targetType ||
+              (targetType->canRealize() && other.targetType->canRealize() &&
+               targetType->realizedName() == other.targetType->realizedName()));
+    }
+  };
+  // A path and all its descendants form one contiguous range.
+  using NarrowingMap = std::map<NarrowingPath, NarrowingFact>;
+  struct ConditionFacts {
+    NarrowingMap onTrue;
+    NarrowingMap onFalse;
+    bool empty() const { return onTrue.empty() && onFalse.empty(); }
+  };
+  struct StmtNarrowingEffect {
+    NarrowingMap added;
+    std::vector<NarrowingPath> killed;
+    std::vector<std::string> killedFields;
+    bool callsOccurred = false;
+    bool empty() const {
+      return added.empty() && killed.empty() && killedFields.empty() && !callsOccurred;
+    }
+    void mergeFrom(const StmtNarrowingEffect &other) {
+      killed.insert(killed.end(), other.killed.begin(), other.killed.end());
+      killedFields.insert(killedFields.end(), other.killedFields.begin(),
+                          other.killedFields.end());
+      callsOccurred |= other.callsOccurred;
+      for (const auto &[p, f] : other.added)
+        added[p] = f;
+    }
+  };
+
+  /// Mutable inference state saved and restored together on speculative rollback.
+  struct InferenceState {
+    /// Stack of blocks and their corresponding identifiers. Top of the stack is the
+    /// current block.
+    std::deque<std::vector<std::string>> stack;
+    /// The absolute path of the current module.
+    std::string filename;
+    /// SrcInfo stack used for obtaining source information of the current expression.
+    std::vector<ASTNode *> nodeStack;
+    /// Current base stack (the last enclosing base is the last base in the stack).
+    std::vector<Base> bases;
+    /// Module information and its normalized identifier are assigned together.
+    ImportFile moduleInfo = {ImportFile::PACKAGE, "", ""};
+    InternedString moduleIdentifier;
+    /// Set if the standard library is currently being loaded.
+    bool isStdlibLoading = false;
+    /// Resolve imports in a TYPE_CHECKING block without emitting initializer calls.
+    bool typeOnlyImports = false;
+    /// The current type-checking level (for type instantiation and generalization).
+    int typecheckLevel = 0;
+    int changedNodes = 0;
+    /// Number of nested blocks (0 for toplevel)
+    int blockLevel = 0;
+    /// True if an early return is found (anything afterwards won't be typechecked)
+    bool returnEarly = false;
+    /// Stack of static loop control variables (used to emulate goto statements).
+    std::vector<std::string> staticLoops = {};
+    /// Current statement time.
+    int64_t time = 0;
+    bool autoPython = false;
+    /// True if no side-effects allowed
+    bool simpleTypes = false;
+
+    NarrowingMap narrowings;
+    // An exiting guard only needs to restore the paths it changed.
+    NarrowingMap *guardUndo = nullptr;
+    void rememberPath(const NarrowingPath &path) {
+      if (guardUndo) {
+        auto it = narrowings.find(path);
+        guardUndo->try_emplace(path,
+                               it == narrowings.end() ? NarrowingFact{} : it->second);
+      }
+    }
+    std::unordered_map<const Expr *, ConditionFacts> condFacts;
+    std::unordered_map<const Stmt *, StmtNarrowingEffect> stmtEffects;
+    StmtNarrowingEffect *activeStmtEffect = nullptr;
+    bool suppressNarrowing = false;
+    /// Resolving an annotation without evaluating its types as class values.
+    bool deferTypeRealization = false;
+    bool inAnnotation = false;
+    std::unordered_map<std::string, size_t> globalShadows;
+  } state;
+
+  /// Record bindings and inference state changed during a speculative realization.
+  class BindingCheckpoint {
+    TypeContext *context;
+    BindingCheckpoint *previous;
+    std::unordered_map<std::string, std::optional<BindingStack>> bindings;
+    std::optional<InferenceState> savedState;
+    friend struct TypeContext;
+
+  public:
+    explicit BindingCheckpoint(TypeContext *context)
+        : context(context), previous(context->activeCheckpoint) {
+      context->activeCheckpoint = this;
+    }
+    BindingCheckpoint(const BindingCheckpoint &) = delete;
+    void prepare() {
+      if (!savedState)
+        savedState = context->state;
+    }
+    ~BindingCheckpoint() { context->activeCheckpoint = previous; }
+    template <typename Preserve> void rollback(Preserve preserve) {
+      if (!savedState)
+        return;
+      for (auto &[name, saved] : bindings) {
+        if (saved) {
+          context->map[name] = std::move(*saved);
+        } else {
+          auto current = context->map.find(name);
+          if (current != context->map.end() && !current->second.empty() &&
+              preserve(current->second.back())) {
+            auto item = current->second.back();
+            current->second.clear();
+            current->second.push_back(std::move(item));
+          } else {
+            context->map.erase(name);
+          }
+        }
+      }
+      context->state = std::move(*savedState);
+      savedState.reset();
+    }
+  };
+
 private:
-  /// Module information and its normalized identifier are assigned together.
-  ImportFile moduleInfo = {ImportFile::PACKAGE, "", ""};
-  InternedString moduleIdentifier;
-
-public:
-  /// Set if the standard library is currently being loaded.
-  bool isStdlibLoading = false;
-
-  /// The current type-checking level (for type instantiation and generalization).
-  int typecheckLevel = 0;
-  int changedNodes = 0;
-
-  /// Number of nested realizations. Used to prevent infinite instantiations.
-  int realizationDepth = 0;
-
-  /// Number of nested blocks (0 for toplevel)
-  int blockLevel = 0;
-  /// True if an early return is found (anything afterwards won't be typechecked)
-  bool returnEarly = false;
-  /// Stack of static loop control variables (used to emulate goto statements).
-  std::vector<std::string> staticLoops = {};
-
-  /// Current statement time.
-  int64_t time = 0;
-
-  /// @brief  Type to be expected upon completed typechecking.
-  types::TypePtr expectedType = nullptr;
-
-  bool autoPython = false;
-  /// True if no side-effects allowed
-  bool simpleTypes = false;
-
-  std::unordered_map<std::string, size_t> globalShadows;
-
-  std::unordered_map<std::string, double> _itime;
+  BindingCheckpoint *activeCheckpoint = nullptr;
+  void recordBinding(const std::string &name);
+  void removeFromMap(const std::string &name);
 
 public:
   explicit TypeContext(Cache *cache, std::string filename = "");
+  TypeContext(const TypeContext &other)
+      : cache(other.cache), map(other.map), state(other.state) {}
+  TypeContext &operator=(const TypeContext &other) {
+    if (this != &other) {
+      cache = other.cache;
+      map = other.map;
+      state = other.state;
+      activeCheckpoint = nullptr;
+    }
+    return *this;
+  }
+  TypeContext(TypeContext &&other) noexcept
+      : cache(other.cache), map(std::move(other.map)), state(std::move(other.state)) {}
+  TypeContext &operator=(TypeContext &&other) noexcept {
+    if (this != &other) {
+      cache = other.cache;
+      map = std::move(other.map);
+      state = std::move(other.state);
+      activeCheckpoint = nullptr;
+    }
+    return *this;
+  }
 
-  TypeContext saveInferenceState();
-  void restoreInferenceState(TypeContext &&saved);
+  void prepareCheckpoint();
 
-  void add(const std::string &name, const Item &var) override;
+  /// Add an object to the top of the stack.
+  void add(const std::string &name, const Item &var);
+  /// Remove the top-most object with a given identifier.
+  void remove(const std::string &name);
+  /// Return a top-most local object with a given identifier or nullptr if it does not
+  /// exist.
+  Item findLocal(const std::string &name) const {
+    auto it = map.find(name);
+    return it != map.end() ? it->second.front() : nullptr;
+  }
+  /// Add a new block (i.e. adds a stack level).
+  void addBlock();
+  /// Remove the top-most block and all variables it holds.
+  void popBlock();
+  const std::vector<std::string> &getBlock() const { return state.stack.front(); }
+
+  /// The absolute path of a current module.
+  std::string getFilename() const { return state.filename; }
+  /// Sets the absolute path of a current module.
+  void setFilename(std::string file) { state.filename = std::move(file); }
+
+  /// Convenience functions to allow range-based for loops over a context.
+  Map::iterator begin() { return map.begin(); }
+  Map::iterator end() { return map.end(); }
+
+  /* SrcInfo helpers */
+  void pushNode(ASTNode *n) { state.nodeStack.emplace_back(n); }
+  void popNode() { state.nodeStack.pop_back(); }
+  ASTNode *getParentNode() const {
+    assert(state.nodeStack.size() > 1);
+    return state.nodeStack[state.nodeStack.size() - 2];
+  }
+  SrcInfo getSrcInfo() const { return state.nodeStack.back()->getSrcInfo(); }
+
   /// Convenience method for adding an object to the context.
   Item addVar(const std::string &name, const std::string &canonicalName,
               const types::TypePtr &type, int64_t time = 0,
@@ -222,14 +381,14 @@ public:
   /// An empty string represents the toplevel base.
   InternedString getBaseName() const;
   /// Return the current module.
-  InternedString getModule() const { return moduleIdentifier; }
+  InternedString getModule() const { return state.moduleIdentifier; }
   /// Assign module information and compute its normalized identifier once.
   void setModule(ImportFile module);
-  const ImportFile &getModuleInfo() const { return moduleInfo; }
+  const ImportFile &getModuleInfo() const { return state.moduleInfo; }
   /// Return the current module path.
   std::string getModulePath() const;
   /// Pretty-print the current context state.
-  void dump() override;
+  void dump();
 
   /// Generate a unique identifier (name) for a given string.
   std::string generateCanonicalName(const std::string &name, bool includeBase = false,
@@ -246,8 +405,6 @@ public:
   bool inClass() const;
   /// True if an item is defined outside of the current base or a module.
   bool isOuter(const Item &val) const;
-  /// Get the enclosing class base (or nullptr if such does not exist).
-  Base *getClassBase();
 
   /// Convenience method for adding an object to the context.
   std::shared_ptr<TypecheckItem>
@@ -267,11 +424,6 @@ public:
 private:
   /// Pretty-print the current context state.
   void dump(int pad);
-  /// Pretty-print the current realization context.
-  std::string debugInfo();
-
-protected:
-  void removeFromMap(const std::string &name) override;
 };
 
 } // namespace codon::ast

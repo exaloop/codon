@@ -1,5 +1,6 @@
 # Copyright (C) 2022-2026 Exaloop Inc. <https://exaloop.io>
 
+import internal.static as static
 from internal.attributes import commutative, associative, distributive
 from internal.ops import _int_to_float
 
@@ -65,9 +66,9 @@ class Int:
     @overload
     def __new__(what, /) -> Int[N]:
         # do not overload! (needed to avoid pyobj conversion)
-        if isinstance(what, str) or isinstance(what, Optional[str]):
+        if static.isinstance(what, (str, Optional[str])):
             return Int[N](what, 10)
-        elif isinstance(what, Int) or isinstance(what, UInt):
+        elif static.isinstance(what, (Int, UInt)):
             return superf(what)
         else:
             return Int[N](what.__int__())
@@ -81,7 +82,7 @@ class Int:
     def __copy__(self) -> Int[N]:
         return self
 
-    def __deepcopy__(self) -> Int[N]:
+    def __deepcopy__(self, memo=None) -> Int[N]:
         return self
 
     def __hash__(self, /) -> int:
@@ -525,7 +526,7 @@ class UInt:
     def __copy__(self) -> UInt[N]:
         return self
 
-    def __deepcopy__(self) -> UInt[N]:
+    def __deepcopy__(self, memo=None) -> UInt[N]:
         return self
 
     def __hash__(self) -> int:

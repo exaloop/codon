@@ -46,7 +46,7 @@ void TypecheckVisitor::visit(EllipsisExpr *expr) {
   if (expr->isPipe() && realize(expr->getType())) {
     expr->setDone();
   } else if (expr->isStandalone()) {
-    resultExpr = transform(N<CallExpr>(N<IdExpr>("ellipsis")));
+    resultExpr = transform(N<CallExpr>(N<IdExpr>(StdlibTypes::Ellipsis)));
     unify(expr->getType(), resultExpr->getType());
   }
 }
@@ -58,13 +58,21 @@ void TypecheckVisitor::visit(EllipsisExpr *expr) {
 /// See @c transformCallArgs , @c getCalleeFn , @c callReorderArguments ,
 ///     @c typecheckCallArgs , @c transformSpecialCall and @c wrapExpr for more details.
 void TypecheckVisitor::visit(CallExpr *expr) {
-  if (ctx->simpleTypes)
+  if (ctx->state.simpleTypes)
     E(Error::CALL_NO_TYPE, expr);
   if (match(expr->getExpr(), M<IdExpr>("tuple")) && expr->size() == 1) {
     expr->setAttribute(Attr::TupleCall);
   }
 
   validateCall(expr);
+
+  // Later statements can finish in this inference pass even if this call
+  // cannot. Never let them commit an unchecked read past a deferred call.
+  auto deferred = llvm::make_scope_exit([&] {
+    if (!expr->isDone() && (!resultExpr || !resultExpr->isDone()) &&
+        !ctx->state.narrowings.empty())
+      downgradeNarrowingsOnCall();
+  });
 
   // Check if this call is partial call
   PartialCallData part;
@@ -112,12 +120,36 @@ void TypecheckVisitor::visit(CallExpr *expr) {
     return;
   }
 
+  if (!part.isPartial && !expr->empty() && expr->begin()->getExpr()) {
+    // Don't narrow stuff for fns that do narrowing
+    const auto &fnName = calleeFn->getFuncName();
+    auto *ei = cast<IdExpr>(getHeadExpr(expr->getExpr()));
+    const bool isNoNarrowTarget =
+        (ei && (ei->getValue() == getMangledFunc("", StdlibTypes::IsInstance) ||
+                ei->getValue() == getMangledFunc("", StdlibTypes::PtrOf))) ||
+        isNarrowingExtractor(fnName, /*includeRTTI=*/false) ||
+        isNarrowingCheck(fnName, /*includeRTTI=*/false);
+    if (isNoNarrowTarget) {
+      expr->begin()->getExpr()->setAttribute(Attr::ExprNoNarrow);
+    }
+  }
+
   if (!withClassGenerics(
           calleeFn.get(), [&]() { return transformCallArgs(expr, part); }, true, true))
     return;
+  // Calls emitted directly by operator lowering have not bound Self yet.
+  // Like method lookup, bind the built-in Tuple methods to the runtime tuple.
+  if (!expr->empty() && startswith(calleeFn->getFuncName(), StdlibTypes::Tuple + ".") &&
+      !calleeFn->ast->empty() &&
+      getUnmangledName(calleeFn->ast->front().getName()) == "self") {
+    auto &receiver = expr->front().value;
+    if (auto *tuple = receiver->getClassType(); tuple && tuple->literalTuple)
+      receiver = transform(
+          castTupleRepresentation(receiver, getTupleStorageType(tuple).get()));
+  }
   // Early dispatch modifier
   if (isDispatch(calleeFn.get())) {
-    if (startswith(calleeFn->getFuncName(), "Tuple.__new__")) {
+    if (startswith(calleeFn->getFuncName(), StdlibTypes::Tuple + ".__new__")) {
       generateTuple(expr->size());
     }
     std::unique_ptr<std::vector<FuncType *>> m = nullptr;
@@ -207,6 +239,11 @@ void TypecheckVisitor::visit(CallExpr *expr) {
     }
   }
 
+  // Keep the call site's self before argument coercion to an explicit self type
+  auto *dispatch = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
+  ClassType *selfTyp = nullptr;
+  if (dispatch && dispatch->value == -1 && !expr->empty())
+    selfTyp = getUnderlyingStaticType(expr->front().getExpr()->getType())->getClass();
   // Typecheck arguments with the function signature
   bool done = typecheckCallArgs(calleeFn.get(), expr->items, part);
   if (!part.isPartial && calleeFn->canRealize()) {
@@ -259,16 +296,21 @@ void TypecheckVisitor::visit(CallExpr *expr) {
   } else {
     // Case: normal function call
     unify(expr->getType(), calleeFn->getRetType());
+    if (!ctx->state.narrowings.empty() && !isPureNarrowingCall(calleeFn.get())) {
+      downgradeNarrowingsOnCall();
+    }
     if (done) {
-      if (auto *thunk = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual);
-          thunk && thunk->value != -1) {
-        ctx->cache->superCallSignatures[thunk->value] = calleeFn;
+      if (dispatch && dispatch->value != -1) {
+        ctx->cache->superCallSignatures[dispatch->value] = calleeFn;
       } else if (!expr->hasAttribute(Attr::Internal) &&
                  getUnmangledName(calleeFn->getFuncName()) == "__init__") {
         if (auto realization =
                 in(getFunction(calleeFn.get())->realizations, calleeFn->realizedName()))
           (*realization)->checkInitialization = true;
       }
+      if (selfTyp && calleeFn->canRealize())
+        if (auto id = registerVirtualCall(calleeFn, selfTyp))
+          expr->setAttribute(Attr::ExprVirtual, static_cast<int64_t>(id));
       expr->setDone();
     }
   }
@@ -309,7 +351,7 @@ bool TypecheckVisitor::transformCallArgs(CallExpr *expr, PartialCallData &part) 
       }
       if (!typ) // Process later
         return false;
-      bool fixed = typ->is(getMangledClass("", "FixedDict"));
+      bool fixed = typ->is(StdlibTypes::FixedDict);
       if (fixed) {
         star->expr = transform(N<CallExpr>(N<DotExpr>(star->getExpr(), "keys")));
         typ = star->getExpr()->getClassType();
@@ -319,20 +361,27 @@ bool TypecheckVisitor::transformCallArgs(CallExpr *expr, PartialCallData &part) 
       if (!typ->isRecord())
         E(Error::CALL_BAD_UNPACK, (*expr)[ai], typ->prettyString());
       auto fields = getClassFields(typ);
-      if (fields.empty() && hasSideEffect(star->getExpr()))
-        emptyExpansions.emplace_back(ai, star->getExpr());
-
       Expr *head = star->getExpr(), *lead = nullptr;
       if (hasSideEffect(head)) {
-        auto var = getTemporaryVar("star");
-        lead = N<AssignExpr>(N<IdExpr>(var), head);
-        head = N<IdExpr>(var);
+        // Keep the evaluation even if there are no runtime fields to read.
+        if (fields.empty() ||
+            (typ->literalTuple && std::ranges::all_of(typ->generics, [](const auto &g) {
+               return g.getType()->getStatic();
+             }))) {
+          emptyExpansions.emplace_back(ai, head);
+        } else {
+          auto var = getTemporaryVar("star");
+          lead = N<AssignExpr>(N<IdExpr>(var), head);
+          head = N<IdExpr>(var);
+        }
       }
       for (size_t i = 0; i < fields.size(); i++, ai++) {
-        expr->items.insert(
-            expr->items.begin() + ai,
-            CallArg{"", transform(N<DotExpr>(clone(lead && i == 0 ? lead : head),
-                                             fields[i].name))});
+        auto *literal = typ->literalTuple ? (*typ)[i]->getStatic() : nullptr;
+        auto *value = literal ? literal->getStaticExpr()
+                              : N<DotExpr>(clone(lead ? lead : head), fields[i].name);
+        if (!literal)
+          lead = nullptr;
+        expr->items.insert(expr->items.begin() + ai, CallArg{"", transform(value)});
       }
       expr->items.erase(expr->items.begin() + ai);
     } else if (const auto kwstar = cast<KeywordStarExpr>((*expr)[ai].getExpr())) {
@@ -352,7 +401,7 @@ bool TypecheckVisitor::transformCallArgs(CallExpr *expr, PartialCallData &part) 
         lead = N<AssignExpr>(N<IdExpr>(var), head);
         head = N<IdExpr>(var);
       }
-      bool fixed = typ->is(getMangledClass("", "FixedDict"));
+      bool fixed = typ->is(StdlibTypes::FixedDict);
       if (typ->isRecord()) {
         const auto fields = getRecordFields(typ);
         if (fields.empty() && lead)
@@ -527,8 +576,8 @@ TypecheckVisitor::getCalleeFn(CallExpr *expr, PartialCallData &part) {
       // class_custom_new: a factory may return another type, in which case its
       // result must not be initialized as T.
       stmts.push_back(customNew ? static_cast<Stmt *>(N<IfStmt>(
-                                      N<CallExpr>(N<IdExpr>("isinstance"), clone(var),
-                                                  clone(expr->getExpr())),
+                                      N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance),
+                                                  clone(var), clone(expr->getExpr())),
                                       init))
                                 : init);
     }
@@ -597,7 +646,6 @@ TypecheckVisitor::getCalleeFn(CallExpr *expr, PartialCallData &part) {
 ///   `foo(1, 2, baz=3, baf=4)` -> `foo(a=1, baz=2, args=(3, ), kwargs={'baf': 4})`
 Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
                                              PartialCallData &part) {
-  const bool noReorder = calleeFn->ast->hasAttribute(Attr::NoArgReorder);
   const bool pendingDicts = std::ranges::any_of(expr->items, [](const auto &argument) {
     return cast<DictExpr>(argument.getExpr()) != nullptr;
   });
@@ -617,6 +665,7 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
   std::vector<CallArg> args;    // stores ordered and processed arguments
   std::vector<Expr *> typeArgs; // stores type and static arguments (e.g., `T: type`)
   int64_t starIdx = -1;         // for *args
+  bool literalTuple = false;
   std::vector<Expr *> starArgs;
   int64_t kwStarIdx = -1; // for **kwargs
   std::vector<std::string> kwStarNames;
@@ -708,6 +757,7 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
                          (*expr)[slots[si][0]].getExpr()->hasAttribute(
                              Attr::ExprStarArgument))) {
               // Case: *args. Build the tuple that holds them all
+              literalTuple = isLiteralTupleParam((*calleeFn->ast)[si]);
               if (!part.known.empty()) {
                 starArgs.push_back(N<StarExpr>(getPartialArg(-1)));
               }
@@ -836,10 +886,7 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
 
   // Reorder arguments if needed
   part.args = part.kwArgs = nullptr; // Stores partial *args/**kwargs expression
-  if (noReorder) {
-    for (auto &argument : *expr)
-      expandDict(argument);
-  } else if (expr->hasAttribute(Attr::ExprOrderedCall)) {
+  if (expr->hasAttribute(Attr::ExprOrderedCall)) {
     args = expr->items;
   } else {
     reorderNamedArgs(
@@ -851,35 +898,8 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
         part.known);
   }
 
-  if (!part.emptyExpansions.empty()) {
-    auto call = clone(expr);
-    std::vector<Stmt *> statements;
-    while (auto suite = cast<StmtExpr>(call->getExpr())) {
-      statements.insert(statements.end(), suite->items.begin(), suite->items.end());
-      call->expr = suite->getExpr();
-    }
-    // Preserve the saved partial's captures when retrying argument expansion.
-    if (!part.var.empty())
-      call->expr = N<IdExpr>(part.var);
-    if (hasSideEffect(call->getExpr())) {
-      auto temporary = getTemporaryVar("fixed.callee");
-      statements.push_back(N<AssignStmt>(N<IdExpr>(temporary), call->getExpr()));
-      call->expr = N<IdExpr>(temporary);
-    }
-    int previous = 0;
-    for (const auto &[position, value] : part.emptyExpansions) {
-      for (; previous < position; ++previous) {
-        auto temporary = getTemporaryVar("fixed.argument");
-        auto *argument = (*call)[previous].getExpr();
-        // Preserve Literal annotations
-        statements.push_back(N<AssignStmt>(N<IdExpr>(temporary), argument,
-                                           getParamType(argument->getType())));
-        (*call)[previous].value = N<IdExpr>(temporary);
-      }
-      statements.push_back(N<ExprStmt>(value));
-    }
-    return transform(N<StmtExpr>(statements, call));
-  }
+  if (!part.emptyExpansions.empty())
+    return emitEmptyExpansionPreamble(expr, part);
   if (retryDispatch && expandedDicts) {
     if (std::ranges::any_of(expr->items, [](const auto &argument) {
           return cast<DictExpr>(argument.getExpr()) != nullptr;
@@ -887,8 +907,6 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
       return expr; // still need inference.
     return transform(expr);
   }
-  if (noReorder)
-    return nullptr;
 
   // Do reordering
   if (!inOrder) {
@@ -917,10 +935,9 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
 
   // Handle *args
   if (starIdx != -1) {
-    Expr *se = N<TupleExpr>(starArgs);
-    se->setAttribute(Attr::ExprStarArgument);
-    if (!match(expr->getExpr(), M<IdExpr>("hasattr")))
-      se = transform(se);
+    Expr *se = packStarArguments(starArgs, literalTuple);
+    if (!se)
+      return expr;
     if (partial) {
       part.args = se;
       args[starIdx].value = transform(N<EllipsisExpr>(EllipsisExpr::PARTIAL));
@@ -961,32 +978,110 @@ Expr *TypecheckVisitor::callReorderArguments(FuncType *calleeFn, CallExpr *expr,
                 (!expr->hasAttribute(Attr::ExprOrderedCall) &&
                  typeArgs.size() == calleeFn->funcGenerics.size()),
             "bad vector sizes");
-  if (!calleeFn->funcGenerics.empty()) {
-    const auto &niGenerics = calleeFn->ast->getNonInferrableGenerics();
-    for (size_t si = 0; !expr->hasAttribute(Attr::ExprOrderedCall) &&
-                        si < calleeFn->funcGenerics.size();
-         si++) {
-      const auto &gen = calleeFn->funcGenerics[si];
-      if (typeArgs[si]) {
-        auto typ = extractType(typeArgs[si]);
-        if (gen.staticKind && !typ->getStaticKind()) {
-          E(Error::EXPECTED_STATIC, typeArgs[si]);
-        }
-        unify(typ, gen.getType());
-      } else {
-        if (isUnbound(gen.getType()) && !(*calleeFn->ast)[si].getDefault() &&
-            !partial && in(niGenerics, gen.name)) {
-          E(Error::CUSTOM, getSrcInfo(), "generic '{}' not provided",
-            getUnmangledName(gen.name));
-        }
-      }
-    }
-  }
+  if (!expr->hasAttribute(Attr::ExprOrderedCall))
+    unifyCallGenerics(calleeFn, typeArgs, partial);
 
   expr->items = args;
   expr->setAttribute(Attr::ExprOrderedCall);
   part.known = newMask;
   return nullptr;
+}
+
+Expr *TypecheckVisitor::emitEmptyExpansionPreamble(CallExpr *expr,
+                                                   const PartialCallData &part) {
+  auto call = clone(expr);
+  std::vector<Stmt *> statements;
+  while (auto suite = cast<StmtExpr>(call->getExpr())) {
+    statements.insert(statements.end(), suite->items.begin(), suite->items.end());
+    call->expr = suite->getExpr();
+  }
+  // Preserve the saved partial's captures when retrying argument expansion.
+  if (!part.var.empty())
+    call->expr = N<IdExpr>(part.var);
+  if (hasSideEffect(call->getExpr())) {
+    auto temporary = getTemporaryVar("fixed.callee");
+    statements.push_back(N<AssignStmt>(N<IdExpr>(temporary), call->getExpr()));
+    call->expr = N<IdExpr>(temporary);
+  }
+  int previous = 0;
+  for (const auto &[position, value] : part.emptyExpansions) {
+    for (; previous < position; ++previous) {
+      auto temporary = getTemporaryVar("fixed.argument");
+      auto *argument = (*call)[previous].getExpr();
+      // Preserve Literal annotations
+      statements.push_back(N<AssignStmt>(N<IdExpr>(temporary), argument,
+                                         getParamType(argument->getType())));
+      (*call)[previous].value = N<IdExpr>(temporary);
+    }
+    statements.push_back(N<ExprStmt>(value));
+  }
+  return transform(N<StmtExpr>(statements, call));
+}
+
+Expr *TypecheckVisitor::packStarArguments(const std::vector<Expr *> &starArgs,
+                                          bool literalTuple) {
+  Expr *se;
+  if (literalTuple) {
+    // Expand any saved partial pack before an ordinary tuple constructor erases
+    // the static types. The saved pack is always the first input.
+    PartialCallData expansion;
+    auto *packed = N<CallExpr>(N<IdExpr>(StdlibTypes::Tuple), starArgs);
+    if (!transformCallArgs(packed, expansion))
+      return nullptr;
+    std::vector<Expr *> values;
+    std::vector<Type *> types;
+    std::vector<TypePtr> originalTypes;
+    for (const auto &argument : *packed) {
+      auto *value = argument.getExpr();
+      auto *type = value->getType();
+      if (!type || (type->getStaticKind() && !type->getStatic()))
+        return nullptr;
+      values.push_back(value);
+      types.push_back(type);
+      originalTypes.push_back(type->shared_from_this());
+    }
+    auto *tuple = transform(N<TupleExpr>(values));
+    if (!tuple->getClassType())
+      return nullptr;
+    auto packType = makeLiteralTupleType(types, tuple->getClassType());
+    se = castTupleRepresentation(tuple, packType.get());
+    if (!expansion.emptyExpansions.empty()) {
+      std::vector<Stmt *> preamble;
+      for (auto &[_, value] : expansion.emptyExpansions)
+        preamble.push_back(N<ExprStmt>(value));
+      se = N<StmtExpr>(preamble, se);
+    }
+    se = transform(se);
+    se->setAttribute(Attr::ExprStarArgument);
+  } else {
+    se = N<TupleExpr>(starArgs);
+    se->setAttribute(Attr::ExprStarArgument);
+    se = transform(se);
+  }
+  return se;
+}
+
+void TypecheckVisitor::unifyCallGenerics(FuncType *calleeFn,
+                                         const std::vector<Expr *> &typeArgs,
+                                         bool partial) {
+  if (calleeFn->funcGenerics.empty())
+    return;
+  const auto &niGenerics = calleeFn->ast->getNonInferrableGenerics();
+  for (size_t si = 0; si < calleeFn->funcGenerics.size(); si++) {
+    const auto &gen = calleeFn->funcGenerics[si];
+    if (typeArgs[si]) {
+      auto typ = extractType(typeArgs[si]);
+      if (gen.staticKind && !typ->getStaticKind()) {
+        E(Error::EXPECTED_STATIC, typeArgs[si]);
+      }
+      unify(typ, gen.getType());
+    } else {
+      if (isUnbound(gen.getType()) && !partial && in(niGenerics, gen.name)) {
+        E(Error::CUSTOM, getSrcInfo(), "generic '{}' not provided",
+          getUnmangledName(gen.name));
+      }
+    }
+  }
 }
 
 /// Unify the call arguments' types with the function declaration signatures.
@@ -1024,7 +1119,9 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
           if (startswith((*calleeFn->ast)[i].getName(), "*") &&
               (*calleeFn->ast)[i].getType()) {
             // Special case: `*args: type` and `**kwargs: type`
-            if (auto callExpr = cast<CallExpr>(args[si].getExpr())) {
+            // Ignore for LiteralTuple
+            if (auto callExpr = cast<CallExpr>(args[si].getExpr());
+                callExpr && !isLiteralTupleParam((*calleeFn->ast)[i])) {
               auto typ = extractType(transform(clone((*calleeFn->ast)[i].getType())));
               if (startswith((*calleeFn->ast)[i].getName(), "**"))
                 callExpr = cast<CallExpr>(callExpr->front().getExpr());
@@ -1039,7 +1136,8 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
               auto tup = transform(N<CallExpr>(N<IdExpr>(name), callExpr->items));
               if (startswith((*calleeFn->ast)[i].getName(), "**")) {
                 args[si].value = transform(N<CallExpr>(
-                    N<IdExpr>(getMangledMethod("", "FixedDict", "__new__")), tup,
+                    N<IdExpr>(getMangledMethod("", StdlibTypes::FixedDict, "__new__")),
+                    tup,
                     N<IntExpr>(extractClassGeneric(args[si].getExpr()->getType())
                                    ->getIntStatic()
                                    ->value)));
@@ -1047,10 +1145,17 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
                 args[si].value = tup;
               }
             }
+            if (auto *parent = calleeFn->getParentType();
+                parent && getUnmangledName(calleeFn->getFuncName()) == "__init__" &&
+                in(getClass(parent)->deducedInitGenerics,
+                   getUnmangledName((*calleeFn->ast)[i].getNameWithStars().second))) {
+              // Fix deduced class generic for *args
+              unify(extractFuncArgType(calleeFn, si), args[si].getExpr()->getType());
+            }
             replacements.push_back(args[si].getExpr()->getType()->shared_from_this());
             // else this is empty and is a partial call; leave it for later
           } else if (partial.isPartial && !partial.known.empty() &&
-                     partial.known[si] == ClassType::PartialFlag::Default) {
+                     partial.known[i] == ClassType::PartialFlag::Default) {
             // Defaults should not be unified (yet)!
             replacements.push_back(
                 extractFuncArgType(calleeFn, si)->shared_from_this());
@@ -1117,7 +1222,7 @@ bool TypecheckVisitor::typecheckCallArgs(FuncType *calleeFn, std::vector<CallArg
 
   calleeFn->replaceArgTypes(replacements);
 
-  return done;
+  return done && wrappingDone;
 }
 
 /// Transform and typecheck the following special call expressions:
@@ -1139,89 +1244,154 @@ std::pair<bool, Expr *> TypecheckVisitor::transformSpecialCall(CallExpr *expr) {
   auto ei = cast<IdExpr>(expr->getExpr());
   if (!ei)
     return {false, nullptr};
-  auto isF = [](const IdExpr *val, const std::string &module, const std::string &cls,
-                const std::string &name = "") {
-    if (name.empty())
-      return val->getValue() == getMangledFunc(module, cls);
-    else
-      return val->getValue() == getMangledMethod(module, cls, name);
-  };
-  if (isF(ei, "", "superf")) {
-    return {true, transformSuperF(expr)};
-  } else if (isF(ei, "", "FixedDict", "_index")) {
-    auto *function = ei->getType()->getFunc();
-    auto *shape = extractFuncGeneric(function, 0);
-    auto *key = extractFuncGeneric(function, 1);
-    if (!shape->canRealize() || !key->canRealize())
-      return {true, nullptr};
-    const auto &names = ctx->cache->generatedTupleNames.at(getIntLiteral(shape));
-    auto name = getStrLiteral(key);
-    auto position = std::find(names.begin(), names.end(), name);
-    auto index = position == names.end() ? -1 : std::distance(names.begin(), position);
-    return {true, transform(N<IntExpr>(index))};
-  } else if (isF(ei, "", "super") && expr->empty()) {
-    return {true, transformSuper()};
-  } else if (isF(ei, "", "__ptr__")) {
-    return {true, transformPtr(expr)};
-  } else if (isF(ei, "", "__array__", "__new__")) {
-    return {true, transformArray(expr)};
-  } else if (isF(ei, "", "isinstance")) { // static
-    return {true, transformIsInstance(expr)};
-  } else if (isF(ei, "std.internal.static", "len")) { // static
-    return {true, transformStaticLen(expr)};
-  } else if (isF(ei, "", "hasattr")) {
-    return {true, transformHasAttr(expr)};
-  } else if (isF(ei, "", "hasattr_dynamic")) { // static
-    return {true, transformHasAttr(expr, true)};
-  } else if (isF(ei, "", "_getattr")) {
-    return {true, transformGetAttr(expr)};
-  } else if (isF(ei, "", "setattr")) {
-    return {true, transformSetAttr(expr)};
-  } else if (isF(ei, "", "type", "__new__")) {
-    return {true, transformTypeFn(expr)};
-  } else if (isF(ei, "", "compile_error")) {
-    return {true, transformCompileError(expr)};
-  } else if (isF(ei, "std.internal.static", "print")) {
+
+  static const auto kSuper = getMangledFunc("", StdlibTypes::Super);
+  static const auto kStaticPrint = getMangledFunc("std.internal.static", "print");
+  if (ei->getValue() == kSuper)
+    return expr->empty() ? std::pair<bool, Expr *>{true, transformSuper()}
+                         : std::pair<bool, Expr *>{false, nullptr};
+  if (ei->getValue() == kStaticPrint)
     return {false, transformStaticPrintFn(expr)};
-  } else if (isF(ei, "std.collections", "namedtuple")) {
-    return {true, transformNamedTuple(expr)};
-  } else if (isF(ei, "std.internal.static", "has_rtti")) { // static
-    return {true, transformHasRttiFn(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "realized")) {
-    return {true, transformRealizedFn(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "can_call")) { // static
-    return {true, transformStaticFnCanCall(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "has_type")) { // static
-    return {true, transformStaticFnArgHasType(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "get_type")) {
-    return {true, transformStaticFnArgGetType(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "args")) {
-    return {true, transformStaticFnArgs(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "arg_kind")) {
-    return {true, transformStaticFnArgKind(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "has_default")) { // static
-    return {true, transformStaticFnHasDefault(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "get_default")) {
-    return {true, transformStaticFnGetDefault(expr)};
-  } else if (isF(ei, "std.internal.static", "function", "wrap_args")) {
-    return {true, transformStaticFnWrapCallArgs(expr)};
-  } else if (isF(ei, "std.internal.static", "vars")) {
-    return {true, transformStaticVars(expr)};
-  } else if (isF(ei, "std.internal.static", "children")) {
-    return {true, transformStaticChildren(expr)};
-  } else if (isF(ei, "std.internal.static", "tuple_type")) {
-    return {true, transformStaticTupleType(expr)};
-  } else if (isF(ei, "std.internal.static", "format")) { // static
-    return {true, transformStaticFormat(expr)};
-  } else if (isF(ei, "std.internal.static", "int_to_string")) { // static
-    return {true, transformStaticIntToStr(expr)};
-  } else if (isF(ei, "std.internal.static", "platform")) { // static
-    return {true, transformStaticPlatform(expr)};
-  } else if (isF(ei, "std.internal.static", "contains")) { // static
-    return {true, transformStaticContains(expr)};
-  } else {
-    return {false, nullptr};
-  }
+
+  using Handler = Expr *(*)(TypecheckVisitor *, CallExpr *);
+  static const std::unordered_map<std::string, Handler> dispatch = {
+      {getMangledFunc("", StdlibTypes::SuperF),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformSuperF(e);
+       }},
+      {getMangledMethod("", StdlibTypes::FixedDict, "_index"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         auto *function = cast<IdExpr>(e->getExpr())->getType()->getFunc();
+         auto *shape = tv->extractFuncGeneric(function, 0);
+         auto *key = tv->extractFuncGeneric(function, 1);
+         if (!shape->canRealize() || !key->canRealize())
+           return nullptr;
+         const auto &names =
+             tv->ctx->cache->generatedTupleNames.at(tv->getIntLiteral(shape));
+         auto name = tv->getStrLiteral(key);
+         auto position = std::find(names.begin(), names.end(), name);
+         auto index =
+             position == names.end() ? -1 : std::distance(names.begin(), position);
+         return tv->transform(tv->N<IntExpr>(index));
+       }},
+      {getMangledFunc("", StdlibTypes::PtrOf),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * { return tv->transformPtr(e); }},
+      {getMangledMethod("", StdlibTypes::InternalArray, "__new__"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformArray(e);
+       }},
+      {getMangledFunc("", StdlibTypes::IsInstance),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformIsInstance(e, true);
+       }},
+      {getMangledFunc("std.internal.static", "isinstance"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformIsInstance(e, false);
+       }},
+      {getMangledFunc("", StdlibTypes::IsSubclass),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformIsSubclass(e);
+       }},
+      {getMangledFunc("std.internal.static", "len"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticLen(e);
+       }},
+      {getMangledFunc("", StdlibTypes::HasAttr),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformHasAttr(e);
+       }},
+      {getMangledFunc("", StdlibTypes::HasAttrDynamic),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformHasAttr(e, true);
+       }},
+      {getMangledFunc("", StdlibTypes::GetAttr),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformGetAttr(e);
+       }},
+      {getMangledFunc("", StdlibTypes::SetAttr),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformSetAttr(e);
+       }},
+      {getMangledMethod("", StdlibTypes::Type, "__new__"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformTypeFn(e);
+       }},
+      {getMangledFunc("", StdlibTypes::CompileError),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformCompileError(e);
+       }},
+      {getMangledFunc("std.collections", "namedtuple"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformNamedTuple(e);
+       }},
+      {getMangledFunc("std.internal.static", "has_rtti"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformHasRttiFn(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "realized"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformRealizedFn(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "can_call"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnCanCall(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "has_type"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnArgHasType(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "get_type"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnArgGetType(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "args"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnArgs(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "arg_kind"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnArgKind(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "has_default"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnHasDefault(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "get_default"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnGetDefault(e);
+       }},
+      {getMangledMethod("std.internal.static", "function", "wrap_args"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFnWrapCallArgs(e);
+       }},
+      {getMangledFunc("std.internal.static", "vars"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticVars(e);
+       }},
+      {getMangledFunc("std.internal.static", "children"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticChildren(e);
+       }},
+      {getMangledFunc("std.internal.static", "tuple_type"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticTupleType(e);
+       }},
+      {getMangledFunc("std.internal.static", "format"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticFormat(e);
+       }},
+      {getMangledFunc("std.internal.static", "int_to_string"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticIntToStr(e);
+       }},
+      {getMangledFunc("std.internal.static", "platform"),
+       [](TypecheckVisitor *tv, CallExpr *e) -> Expr * {
+         return tv->transformStaticPlatform(e);
+       }},
+  };
+  if (auto *handler = in(dispatch, ei->getValue()))
+    return {true, (*handler)(this, expr)};
+  return {false, nullptr};
 }
 
 /// Get the list that describes the inheritance hierarchy of a given type.
@@ -1239,6 +1409,45 @@ std::vector<TypePtr> TypecheckVisitor::getMRO(ClassType *cls) {
     result.push_back(mt);
   }
   return result;
+}
+
+bool TypecheckVisitor::isSubtypeMRO(ClassType *sub, Type *base) {
+  if (!sub || !base)
+    return false;
+  auto *c = getClass(sub);
+  if (!c)
+    return false;
+  for (const auto &umt : c->mro) {
+    auto mt = instantiateType(umt.get(), sub);
+    if (canUnify(mt.get(), base))
+      return true;
+  }
+  return false;
+}
+
+bool TypecheckVisitor::canUnify(Type *a, Type *b) {
+  // Not same as a->unify(b, nullptr)
+  // Example: Pair[int, str]->unify(Pair[?T1, ?T1]) is OK since it does not propagate!
+  // but canUnify() is not OK
+  // TODO: get rid of unify(self, nullptr)?
+  if (!a || !b)
+    return false;
+  Type::Unification us;
+  int s = a->unify(b, &us);
+  us.undo();
+  return s >= 0;
+}
+
+std::optional<bool> TypecheckVisitor::evalStaticTrue(Type *t) {
+  if (!t || !t->getStaticKind() || !t->canRealize())
+    return std::nullopt;
+  if (auto *as = t->getStrStatic())
+    return !as->value.empty();
+  if (auto *ai = t->getIntStatic())
+    return ai->value != 0;
+  if (auto *ab = t->getBoolStatic())
+    return ab->value;
+  return std::nullopt;
 }
 
 /// Return a partial type call `Partial(args, kwargs, fn, mask)` for a given function
@@ -1259,7 +1468,7 @@ Expr *TypecheckVisitor::generatePartialCall(const std::string &mask,
                                std::vector<types::Type *>{fn->getFunc()}));
   efn->setDone();
   Expr *call = N<CallExpr>(
-      N<IdExpr>("Partial"),
+      N<IdExpr>(StdlibTypes::Partial),
       std::vector<CallArg>{CallArg{"args", args}, CallArg{"kwargs", kwargs},
                            CallArg{"M", N<StringExpr>(mask)}, CallArg{"F", efn}});
   return call;

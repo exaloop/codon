@@ -141,12 +141,13 @@ class FieldInitializationVisitor : public CallbackASTVisitor<void, void> {
     if (identifier)
       return state.aliases.count(identifier->getValue());
     if (auto member = cast<DotExpr>(expr)) {
-      if (member->getMember() == "_obj" && member->getExpr()->getType()->is("Super"))
+      if (member->getMember() == "_obj" &&
+          member->getExpr()->getType()->is(StdlibTypes::SuperType))
         return isInstance(member->getExpr());
       if (auto arguments = cast<DotExpr>(member->getExpr());
           arguments && member->getMember() == "item1" &&
           arguments->getMember() == "args" &&
-          arguments->getExpr()->getType()->is("Partial"))
+          arguments->getExpr()->getType()->is(StdlibTypes::Partial))
         return isInstance(arguments->getExpr());
     }
     if (auto call = cast<CallExpr>(expr); call && !call->empty()) {
@@ -156,10 +157,10 @@ class FieldInitializationVisitor : public CallbackASTVisitor<void, void> {
         return false;
       auto name = function->getFuncName();
       if (startswith(name, getMangledFunc("std.internal.types.rtti", "force_cast")) ||
-          startswith(name, getMangledMethod("", "type", "_force_cast")) ||
-          startswith(name, getMangledMethod("", "Super", "__getattr__")))
+          startswith(name, getMangledMethod("", StdlibTypes::Type, "_force_cast")) ||
+          startswith(name, getMangledMethod("", StdlibTypes::SuperType, "__getattr__")))
         return isInstance(call->front().getExpr());
-      if (startswith(name, getMangledMethod("", "Super", "__new__")))
+      if (startswith(name, getMangledMethod("", StdlibTypes::SuperType, "__new__")))
         for (const auto &argument : *call)
           if (isInstance(argument.getExpr()))
             return true;
@@ -243,27 +244,13 @@ public:
     auto function = type ? type->getFunc() : nullptr;
     if (!function)
       return;
-    if (auto dispatch = expr->getAttribute<ir::IntValueAttribute>(Attr::ExprVirtual)) {
-      size_t thunk = 0;
-      if (dispatch->value >= 0) {
-        thunk = dispatch->value;
-      } else {
-        TypecheckVisitor visitor(cache->typeCtx);
-        if (visitor.isPolymorphic(function)) {
-          auto key = in(cache->thunkIds, visitor.vTableSignature(function));
-          if (!key)
-            return;
-          thunk = *key;
-        }
-      }
-      if (thunk) {
-        if (expr->empty() || !isInstance(expr->front().getExpr()))
-          return;
-        auto target = in(receiver->vtable, thunk);
-        if (!target)
-          return;
-        function = target->get();
-      }
+    if (auto thunk = TypecheckVisitor(cache->typeCtx).getVirtualCallId(expr)) {
+      if (expr->empty() || !isInstance(expr->front().getExpr()))
+        return;
+      auto target = in(receiver->vtable, thunk);
+      if (!target)
+        return;
+      function = target->get();
     }
     auto cached = in(cache->functions, function->getFuncName());
     if (!cached)
@@ -422,7 +409,105 @@ void TypecheckVisitor::checkFieldInitialization(types::FuncType *type,
   }
 }
 
-/// Parse a class (type) declaration and add a (generic) type to the context.
+/// Register class types and explicit generic parameters, without checking their bodies.
+TypeContext::Item
+TypecheckVisitor::preregisterClasses(Stmt *stmt, std::vector<Param> *localParams) {
+  auto preregister = [&](ClassStmt *cls, const std::string &qualifiedName,
+                         const std::string &parent, std::vector<Param> &args) {
+    const bool internal = cls->hasAttribute(Attr::Internal);
+    std::string name;
+    if (parent.empty()) {
+      name = ctx->generateCanonicalName(qualifiedName, !internal, internal);
+    } else {
+      // Keep source names for lookup, but distinguish identical names in other modules.
+      name = parent + "." + qualifiedName.substr(qualifiedName.rfind('.') + 1);
+      ctx->cache->reverseIdentifierLookup[name] = qualifiedName;
+    }
+    auto type = name == StdlibTypes::Union
+                    ? std::make_shared<UnionType>(ctx->cache)
+                    : std::make_shared<ClassType>(ctx->cache, name);
+    if (cls->isRecord())
+      type->isTuple = true;
+    type->setSrcInfo(cls->getSrcInfo());
+    auto item = std::make_shared<TypecheckItem>(
+        name, "", ctx->getModule(),
+        name == StdlibTypes::Type ? type : instantiateTypeVar(type.get()),
+        ctx->state.blockLevel);
+    item->setSrcInfo(cls->getSrcInfo());
+
+    if (cls->hasAttribute(Attr::ClassDeduce) &&
+        !autoDeduceMembers(cls, ctx->cache->classes[name]))
+      cls->eraseAttribute(Attr::ClassDeduce);
+
+    TypeContext::BaseGuard base(ctx.get(), name);
+    ctx->getBase()->type = type;
+    for (auto &arg : *cls) {
+      if (!arg.isGeneric())
+        continue;
+      auto varName = ctx->generateCanonicalName(arg.getName());
+      auto generic = instantiateUnbound();
+      generic->genericName = varName;
+      auto def =
+          localParams ? transformType(clone(arg.getDefault())) : arg.getDefault();
+      if (localParams && def)
+        generic->defaultType = extractType(def)->shared_from_this();
+      generic->staticKind = getStaticGeneric(arg.getType());
+      type->generics.emplace_back(varName,
+                                  generic->generalize(ctx->state.typecheckLevel),
+                                  generic->id, generic->staticKind);
+      if (generic->getStaticKind()) {
+        ctx->addVar(arg.getName(), varName, generic)->generic = true;
+      } else {
+        // Bootstrap the type[T] wrapper from its own header before publishing it.
+        auto wrapped = name == StdlibTypes::Type
+                           ? instantiateType(type.get(), {generic.get()})
+                           : instantiateTypeVar(generic.get());
+        ctx->addType(arg.getName(), varName, wrapped)->generic = true;
+      }
+      args.emplace_back(varName, arg.getType(), def, arg.status);
+    }
+    for (const auto &arg : args)
+      extractType(arg.name)->getLink()->kind = LinkType::Generic;
+    return item;
+  };
+
+  if (localParams) {
+    auto *cls = cast<ClassStmt>(stmt);
+    return preregister(cls, cls->getName(),
+                       ctx->inClass() ? ctx->getBaseName().str() : "", *localParams);
+  }
+
+  auto &headers = getImport(ctx->getModulePath())->classHeaders;
+  std::unordered_set<std::string> names;
+  auto scan = [&](auto &&self, Stmt *node, const std::string &prefix,
+                  const std::string &parent) -> void {
+    if (auto *suite = cast<SuiteStmt>(node)) {
+      for (auto *child : *suite)
+        self(self, child, prefix, parent);
+      return;
+    }
+    auto *cls = cast<ClassStmt>(node);
+    if (!cls || cls->hasAttribute(Attr::Extend))
+      return;
+
+    auto name = prefix + cls->getName();
+    std::vector<Param> args;
+    auto item = preregister(cls, name, parent, args);
+    ctx->cache->classes[item->getName()].headerParams = std::move(args);
+    headers.emplace(cls->getSrcInfo().id, item);
+    ctx->cache->incompleteClasses.insert(item->getName());
+    ctx->addAlwaysVisible(item);
+    // Let local classes shadow stdlib names
+    if (names.insert(name).second && !ctx->findLocal(name))
+      ctx->add(name, item);
+    // Handle nested classes
+    self(self, cls->getSuite(), name + ".", item->getName());
+  };
+  scan(scan, stmt, "", "");
+  return nullptr;
+}
+
+/// Complete the predeclared type, or create one for a class in a local scope.
 void TypecheckVisitor::visit(ClassStmt *stmt) {
   // Get root name
   std::string name = stmt->getName();
@@ -430,40 +515,33 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
   // Generate/find class' canonical name (unique ID) and AST
   std::string canonicalName;
   std::vector<Param> &argsToParse = stmt->items;
+  std::vector<Param> args;
 
   // classItem will be added later when the scope is different
-  auto classItem = std::make_shared<TypecheckItem>("", "", ctx->getModule(), nullptr,
-                                                   ctx->blockLevel);
-  classItem->setSrcInfo(stmt->getSrcInfo());
+  TypeContext::Item classItem;
   std::shared_ptr<TypecheckItem> timedItem = nullptr;
   types::ClassType *typ = nullptr;
+  bool predeclared = false;
   if (!stmt->hasAttribute(Attr::Extend)) {
-    classItem->canonicalName = canonicalName =
-        ctx->generateCanonicalName(name, !stmt->hasAttribute(Attr::Internal),
-                                   /* noSuffix*/ stmt->hasAttribute(Attr::Internal));
-
-    if (canonicalName == StdlibTypes::Union)
-      classItem->type = std::make_shared<types::UnionType>(ctx->cache);
+    if ((ctx->isGlobal() || ctx->inClass()) && !ctx->isConditional()) {
+      if (auto *module = in(ctx->cache->imports, ctx->getModulePath()))
+        if (auto *header = in(module->classHeaders, stmt->getSrcInfo().id);
+            header && getUnmangledNameRef((*header)->getName()) == name)
+          classItem = *header;
+    }
+    predeclared = bool(classItem);
+    if (predeclared)
+      args = std::move(getClass(classItem->getName())->headerParams);
     else
-      classItem->type = std::make_shared<types::ClassType>(ctx->cache, canonicalName);
-    if (stmt->isRecord())
-      classItem->type->getClass()->isTuple = true;
-    classItem->type->setSrcInfo(stmt->getSrcInfo());
-
-    typ = classItem->getType()->getClass();
-    if (canonicalName != StdlibTypes::Type)
-      classItem->type = instantiateTypeVar(classItem->getType());
+      classItem = preregisterClasses(stmt, &args);
+    canonicalName = classItem->getName();
+    typ = canonicalName == StdlibTypes::Type ? classItem->getType()->getClass()
+                                             : extractClassType(classItem->getType());
 
     timedItem = std::make_shared<TypecheckItem>(*classItem);
-    // timedItem->time = getTime();
-
-    // Reference types are added to the context here.
-    // Tuple types are added after class contents are parsed to prevent
-    // recursive record types (note: these are allowed for reference types)
-    if (!stmt->hasAttribute(Attr::Tuple)) {
-      ctx->add(name, timedItem);
+    ctx->add(name, timedItem);
+    if (!predeclared)
       ctx->addAlwaysVisible(classItem);
-    }
   } else {
     // Find the canonical name and AST of the class that is to be extended
     if (!ctx->isGlobal() || ctx->isConditional())
@@ -473,8 +551,10 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       E(Error::CLASS_ID_NOT_FOUND, getSrcInfo(), name);
     typ = val->getName() == StdlibTypes::Type ? val->getType()->getClass()
                                               : extractClassType(val->getType());
+    if (!getClass(typ)->ast)
+      E(Error::CLASS_ID_NOT_FOUND, getSrcInfo(), name);
     if (getClass(typ)->ast->hasAttribute(Attr::NoExtend))
-      if (!ctx->isStdlibLoading && !stmt->hasAttribute(Attr::AutoGenerated))
+      if (!ctx->state.isStdlibLoading && !stmt->hasAttribute(Attr::AutoGenerated))
         E(Error::CLASS_NO_EXTEND, getSrcInfo(), name);
     canonicalName = typ->name;
     argsToParse = getClass(typ)->ast->items;
@@ -482,6 +562,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
   auto &cls = ctx->cache->classes[canonicalName];
 
   std::vector<Stmt *> clsStmts; // Will be filled later!
+  std::vector<Stmt *> nestedInit;
   std::vector<Stmt *> varStmts; // Will be filled later!
   std::vector<Stmt *> fnStmts;  // Will be filled later!
   std::vector<Stmt *> enumInit;
@@ -492,60 +573,7 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     ctx->getBase()->type = typ->shared_from_this();
 
     // Parse and add class generics
-    std::vector<Param> args;
-    if (stmt->hasAttribute(Attr::Extend)) {
-      for (auto &a : argsToParse) {
-        if (!a.isGeneric())
-          continue;
-        auto val = ctx->forceFind(a.name);
-        val->type->getLink()->kind = LinkType::Unbound;
-        ctx->add(getUnmangledName(val->canonicalName), val);
-        args.emplace_back(val->canonicalName, nullptr, nullptr, a.status);
-      }
-    } else {
-      if (stmt->hasAttribute(Attr::ClassDeduce)) {
-        if (!autoDeduceMembers(stmt, argsToParse))
-          stmt->eraseAttribute(Attr::ClassDeduce);
-      }
-
-      // Add all generics before parent classes, fields and methods
-      for (auto &a : argsToParse) {
-        if (!a.isGeneric())
-          continue;
-
-        auto varName = ctx->generateCanonicalName(a.getName());
-        auto generic = instantiateUnbound();
-        auto typId = generic->id;
-        generic->getLink()->genericName = varName;
-        auto defType = transformType(clone(a.getDefault()));
-        if (defType)
-          generic->defaultType = extractType(defType)->shared_from_this();
-        if (auto st = getStaticGeneric(a.getType())) {
-          if (st == LiteralKind::Runtime)
-            a.type = transform(a.getType()); // trigger error
-          generic->staticKind = st;
-          auto val = ctx->addVar(a.getName(), varName, generic);
-          val->generic = true;
-        } else {
-          if (cast<IndexExpr>(a.getType())) { // Parse TraitVar
-            a.type = transform(a.getType());
-            auto ti = cast<InstantiateExpr>(a.getType());
-            seqassert(ti && isId(ti->getExpr(), StdlibTypes::TypeTrait),
-                      "not a TypeTrait instantiation: {}", *(a.getType()));
-            auto l = extractType(ti->front());
-            if (l->getLink() && l->getLink()->trait)
-              generic->getLink()->trait = l->getLink()->trait;
-            else
-              generic->getLink()->trait =
-                  std::make_shared<types::TypeTrait>(l->shared_from_this());
-          }
-          ctx->addType(a.getName(), varName, generic)->generic = true;
-        }
-        typ->generics.emplace_back(varName, generic->generalize(ctx->typecheckLevel),
-                                   typId, generic->staticKind);
-        args.emplace_back(varName, a.getType(), defType, a.status);
-      }
-    }
+    bindClassGenerics(stmt, typ, args, argsToParse, predeclared);
 
     enumInit = prepareEnum(stmt, typ, varStmts);
 
@@ -567,37 +595,10 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
 
     // A ClassStmt will be separated into class variable assignments, method-free
     // ClassStmts (that include nested classes) and method FunctionStmts
-    transformNestedClasses(stmt, clsStmts, varStmts, fnStmts);
+    transformNestedClasses(stmt, clsStmts, nestedInit, fnStmts);
 
     // Collect class fields
-    for (auto &a : argsToParse) {
-      if (a.isValue()) {
-        if (ClassStmt::isClassVar(a)) {
-          // Handle class variables. Transform them later to allow self-references
-          auto varName = fmt::format("{}.{}", canonicalName, a.getName());
-          auto h = transform(N<AssignStmt>(N<IdExpr>(varName), nullptr, nullptr));
-          preamble->addStmt(h);
-          auto val = ctx->forceFind(varName);
-          val->baseName = "";
-          val->blockLevel = 0;
-          registerGlobal(val->canonicalName);
-          if (a.getDefault()) {
-            auto assign = N<AssignStmt>(
-                N<IdExpr>(varName), transform(a.getDefault()),
-                a.getType() ? cast<IndexExpr>(a.getType())->getIndex() : nullptr);
-            assign->setUpdate();
-            varStmts.push_back(assign);
-          }
-          cls.classVars[a.getName()] = varName;
-          ctx->add(a.getName(), val);
-        } else if (!stmt->hasAttribute(Attr::Extend)) {
-          std::string varName = a.getName();
-          auto ta = transformType(clean_clone(a.getType()), true);
-          args.emplace_back(varName, ta, transform(clone(a.getDefault()), true));
-          cls.fields.emplace_back(varName, nullptr, canonicalName);
-        }
-      }
-    }
+    collectClassFields(stmt, cls, canonicalName, args, argsToParse, varStmts);
 
     // Handle RTTI inheritance. Must come after other arguments are handled.
     if (!stmt->hasAttribute(Attr::Extend)) {
@@ -617,39 +618,11 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
 
     // Handle class members
     if (!stmt->hasAttribute(Attr::Extend)) {
-      ctx->typecheckLevel++; // to avoid unifying generics early
-      if (canonicalName == StdlibTypes::Tuple) {
-        // Special tuple handling!
-        for (auto aj = 0; aj < MAX_TUPLE; aj++) {
-          auto genName = fmt::format("T{}", aj + 1);
-          auto genCanName = ctx->generateCanonicalName(genName);
-          auto generic = instantiateUnbound();
-          generic->getLink()->genericName = genName;
-          Expr *te = N<IdExpr>(genCanName);
-          cls.fields.emplace_back(fmt::format("item{}", aj + 1),
-                                  generic->generalize(ctx->typecheckLevel), "", te);
-        }
-      } else {
-        for (auto ai = 0, aj = 0; ai < args.size(); ai++) {
-          if (args[ai].isValue() && !ClassStmt::isClassVar(args[ai])) {
-            cls.fields[aj].typeExpr = clean_clone(args[ai].getType());
-            cls.fields[aj].type =
-                extractType(args[ai].getType())->generalize(ctx->typecheckLevel - 1);
-            cls.fields[aj].type->setSrcInfo(args[ai].getType()->getSrcInfo());
-            aj++;
-          }
-        }
-      }
-      ctx->typecheckLevel--;
+      populateClassMemberTypes(cls, canonicalName, args);
     }
 
     // Parse class members (arguments) and methods
     if (!stmt->hasAttribute(Attr::Extend)) {
-      // Now that we are done with arguments, add record type to the context
-      if (stmt->hasAttribute(Attr::Tuple)) {
-        ctx->add(name, timedItem);
-        ctx->addAlwaysVisible(classItem);
-      }
       // Create a cached AST.
       stmt->setAttribute(Attr::Module, ctx->getModuleInfo().status == ImportFile::STDLIB
                                            ? STDLIB_IMPORT
@@ -659,45 +632,14 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       cls.ast->baseClasses = stmt->baseClasses;
       cls.module = ctx->getModuleInfo().path;
       cls.jitCell = ctx->cache->jitCell;
-
-      // Codegen default magic methods
-      // __new__ must be the first
-      auto methods = getClassMethods(stmt->getSuite());
-      bool customNew = std::ranges::any_of(methods, [](auto *s) {
-        auto f = cast<FunctionStmt>(s);
-        return f && f->getName() == "__new__";
-      });
-      if (auto aa = stmt->getAttribute<ir::StringListAttribute>(Attr::ClassMagic))
-        for (const auto &m : aa->values) {
-          // class_custom_new_err: a custom allocator must not silently fall back
-          // to the generated zero-argument allocator on an invalid call.
-          if (m == "new" && customNew && !stmt->isRecord())
-            continue;
-          fnStmts.push_back(transform(codegenMagic(m, transformedTypeAst, memberArgs,
-                                                   stmt->hasAttribute(Attr::Tuple))));
-        }
-    }
-
-    // Add class methods
-    for (const auto &sp : getClassMethods(stmt->getSuite())) {
-      if (auto fp = cast<FunctionStmt>(sp)) {
-        for (auto *&dc : fp->decorators) {
-          // Handle @setter setters
-          if (match(dc, M<DotExpr>(M<IdExpr>(fp->getName()), "setter")) &&
-              std::ranges::count_if(*fp, [](const Param &p) { return p.isValue(); }) ==
-                  2) {
-            fp->name = fmt::format("{}{}", FN_SETTER_SUFFIX, fp->getName());
-            dc = nullptr;
-            break;
-          }
-        }
-        // All tuple methods are marked with AutoGenerated for later convenience
-        // (e.g. heterogenous tuple processing).
-        if (canonicalName == StdlibTypes::Tuple)
-          sp->setAttribute(Attr::AutoGenerated);
-        fnStmts.emplace_back(transform(sp));
+      if (predeclared) {
+        getImport(ctx->getModulePath())->classHeaders.erase(stmt->getSrcInfo().id);
+        ctx->cache->incompleteClasses.erase(canonicalName);
       }
     }
+
+    // Codegen default magic methods and transform user-defined class methods
+    generateClassMethods(stmt, canonicalName, transformedTypeAst, memberArgs, fnStmts);
 
     // After popping context block, record types and nested classes will disappear.
     // Store their references and re-add them to the context after popping
@@ -707,33 +649,11 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     if (stmt->hasAttribute(Attr::Tuple))
       addLater.emplace_back(ctx->forceFind(name));
 
-    // Mark functions as virtual
-    auto banned = std::set<std::string>{"__init__", "__new__", "__raw__",
-                                        "__tuplesize__", "__repr_default__"};
-    for (const auto &[method, root] : sorted_view(cls.methods)) {
-      for (size_t mi = 1; mi < cls.mro.size(); mi++) {
-        // ... in the current class
-        auto b = cls.mro[mi]->name;
-        if (in(getClass(b)->methods, method) && !in(banned, method)) {
-          cls.virtuals.insert(method);
-        }
-      }
-      for (const auto &v : sorted_view(cls.virtuals)) {
-        for (size_t mi = 1; mi < cls.mro.size(); mi++) {
-          // ... and in parent classes
-          auto b = cls.mro[mi]->name;
-          getClass(b)->virtuals.insert(v);
-        }
-      }
-    }
-
     // Generalize generics and remove them from the context
     for (const auto &g : args)
       if (!g.isValue()) {
-        auto generic = ctx->forceFind(g.name)->type;
+        auto generic = extractType(g.name);
         if (g.status == Param::Generic) {
-          // Generalize generics. Hidden generics are linked to the class generics so
-          // ignore them
           seqassert(generic && generic->getLink() &&
                         generic->getLink()->kind != types::LinkType::Link,
                     "generic has been unified");
@@ -743,19 +663,23 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
       }
 
     // Debug information
-    if (!startswith(canonicalName, "Tuple")) {
+    if (!startswith(canonicalName, StdlibTypes::Tuple)) {
       LOG_REALIZE("[class] {} -> {:c} / {}", canonicalName, *typ, cls.fields.size());
       for (auto &m : cls.fields)
-        LOG_REALIZE("       - member: {}: {:c}", m.name, *(m.type));
+        LOG_REALIZE("       - member: {}: {}", m.name,
+                    m.type ? m.type->debugString(2) : "<deduced>");
       for (const auto &m : sorted_view(cls.methods))
         LOG_REALIZE("       - method: {}: {}", m.first, m.second);
       for (auto &m : cls.mro)
         LOG_REALIZE("       - mro: {:c}", *m);
     }
   } catch (const exc::ParserException &) {
-    if (!stmt->hasAttribute(Attr::Tuple))
-      ctx->remove(name);
-    ctx->cache->classes.erase(name);
+    if (!stmt->hasAttribute(Attr::Extend)) {
+      if (!stmt->hasAttribute(Attr::Tuple))
+        ctx->remove(name);
+      ctx->cache->classes.erase(canonicalName);
+      ctx->cache->incompleteClasses.erase(canonicalName);
+    }
     throw;
   }
   for (auto &i : addLater)
@@ -768,15 +692,14 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     c->setDone();
     clsStmts.push_back(c);
 
-    if (canonicalName == "Int") {
+    if (canonicalName == StdlibTypes::Int) {
       // Auto-realize int64
       auto rt = instantiateType(typ);
-      auto rn = "Int[64]";
+      auto rn = StdlibTypes::Int + "[64]";
       auto val = std::make_shared<TypecheckItem>(rn, "", ctx->getModule(), rt);
       val->type = instantiateTypeVar(rt.get());
       ctx->addAlwaysVisible(val, true);
       ctx->cache->typeCtx->add("int", val);
-
       unify(extractClassGeneric(rt.get()), instantiateStatic(int64_t(64)));
 
       auto realization = getClass(canonicalName)->realizations[rn] =
@@ -787,6 +710,10 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
     }
   }
 
+  // Method defaults are evaluated at class definition time. For example,
+  // `def f(self, mode: Mode = Mode.Read)` must see the nested enum's singleton.
+  for (auto *s : nestedInit)
+    clsStmts.push_back(transform(s));
   clsStmts.insert(clsStmts.end(), fnStmts.begin(), fnStmts.end());
   for (auto &a : varStmts) {
     // Transform class variables here to allow self-references
@@ -796,6 +723,171 @@ void TypecheckVisitor::visit(ClassStmt *stmt) {
   for (auto *s : enumInit)
     clsStmts.push_back(transform(s));
   resultStmt = N<SuiteStmt>(clsStmts);
+}
+
+void TypecheckVisitor::bindClassGenerics(ClassStmt *stmt, types::ClassType *typ,
+                                         std::vector<Param> &args,
+                                         const std::vector<Param> &argsToParse,
+                                         bool predeclared) {
+  if (stmt->hasAttribute(Attr::Extend)) {
+    for (const auto &a : argsToParse) {
+      if (!a.isGeneric())
+        continue;
+      auto val = ctx->forceFind(a.name);
+      extractType(val->getType())->getLink()->kind = LinkType::Unbound;
+      ctx->add(getUnmangledName(val->canonicalName), val);
+      args.emplace_back(val->canonicalName, nullptr, nullptr, a.status);
+    }
+  } else {
+    for (size_t i = 0; i < args.size(); ++i) {
+      auto &param = args[i];
+      auto val = ctx->forceFind(param.name);
+      auto *generic = extractType(val->getType())->getLink();
+      if (predeclared && param.getDefault()) {
+        // Defaults can refer to names imported before the class declaration.
+        param.defaultValue = transformType(clone(param.getDefault()));
+        auto *def = extractType(param.getDefault());
+        generic->defaultType = def->shared_from_this();
+        typ->generics[i].getType()->getLink()->defaultType =
+            def->generalize(ctx->state.typecheckLevel);
+      }
+      generic->kind = LinkType::Unbound;
+      generic->level = ctx->state.typecheckLevel;
+      if (!generic->getStaticKind()) {
+        // Resolve traits
+        if (cast<IndexExpr>(param.type)) {
+          param.type = transform(param.type);
+          auto ti = cast<InstantiateExpr>(param.type);
+          seqassert(ti && isId(ti->getExpr(), StdlibTypes::TypeTrait),
+                    "not a TypeTrait instantiation: {}", *(param.type));
+          auto l = extractType(ti->front());
+          if (l->getLink() && l->getLink()->trait)
+            generic->trait = l->getLink()->trait;
+          else
+            generic->trait = std::make_shared<TypeTrait>(l->shared_from_this());
+          typ->generics[i].getType()->getLink()->trait =
+              std::static_pointer_cast<Trait>(
+                  generic->trait->generalize(ctx->state.typecheckLevel));
+        }
+      }
+      ctx->add(getUnmangledNameRef(param.name), val);
+      ctx->add(param.name, val);
+    }
+  }
+}
+
+void TypecheckVisitor::collectClassFields(ClassStmt *stmt, Cache::Class &cls,
+                                          const std::string &canonicalName,
+                                          std::vector<Param> &args,
+                                          const std::vector<Param> &argsToParse,
+                                          std::vector<Stmt *> &varStmts) {
+  for (const auto &a : argsToParse) {
+    if (a.isValue()) {
+      if (ClassStmt::isClassVar(a)) {
+        // Handle class variables. Transform them later to allow self-references
+        auto varName = fmt::format("{}.{}", canonicalName, a.getName());
+        auto h = transform(N<AssignStmt>(N<IdExpr>(varName), nullptr, nullptr));
+        preamble->addStmt(h);
+        auto val = ctx->forceFind(varName);
+        val->baseName = "";
+        val->blockLevel = 0;
+        registerGlobal(val->canonicalName);
+        if (a.getDefault()) {
+          auto assign = N<AssignStmt>(
+              N<IdExpr>(varName), transform(a.getDefault()),
+              a.getType() ? cast<IndexExpr>(a.getType())->getIndex() : nullptr);
+          assign->setUpdate();
+          varStmts.push_back(assign);
+        }
+        cls.classVars[a.getName()] = varName;
+        ctx->add(a.getName(), val);
+      } else if (!stmt->hasAttribute(Attr::Extend)) {
+        std::string varName = a.getName();
+        auto ta = transformType(clean_clone(a.getType()), true);
+        args.emplace_back(varName, ta, transform(clone(a.getDefault()), true));
+        cls.fields.emplace_back(varName, nullptr, canonicalName);
+        cls.fields.back().autoDeduced =
+            stmt->hasAttribute(Attr::ClassDeduce) && !a.getType() && !a.getDefault();
+      }
+    }
+  }
+}
+
+void TypecheckVisitor::populateClassMemberTypes(Cache::Class &cls,
+                                                const std::string &canonicalName,
+                                                const std::vector<Param> &args) {
+  ctx->state.typecheckLevel++; // to avoid unifying generics early
+  if (canonicalName == StdlibTypes::Tuple) {
+    // Special tuple handling!
+    for (auto aj = 0; aj < MAX_TUPLE; aj++) {
+      auto genName = fmt::format("T{}", aj + 1);
+      auto genCanName = ctx->generateCanonicalName(genName);
+      auto generic = instantiateUnbound();
+      generic->getLink()->genericName = genName;
+      Expr *te = N<IdExpr>(genCanName);
+      cls.fields.emplace_back(fmt::format("item{}", aj + 1),
+                              generic->generalize(ctx->state.typecheckLevel), "", te);
+    }
+  } else {
+    for (auto ai = 0, aj = 0; ai < args.size(); ai++) {
+      if (args[ai].isValue() && !ClassStmt::isClassVar(args[ai])) {
+        if (auto *typAnn = args[ai].getType()) {
+          cls.fields[aj].typeExpr = clean_clone(typAnn);
+          cls.fields[aj].type =
+              extractType(typAnn)->generalize(ctx->state.typecheckLevel - 1);
+          cls.fields[aj].type->setSrcInfo(typAnn->getSrcInfo());
+        }
+        aj++;
+      }
+    }
+  }
+  ctx->state.typecheckLevel--;
+}
+
+void TypecheckVisitor::generateClassMethods(ClassStmt *stmt,
+                                            const std::string &canonicalName,
+                                            Expr *transformedTypeAst,
+                                            const std::vector<Param> &memberArgs,
+                                            std::vector<Stmt *> &fnStmts) {
+  if (!stmt->hasAttribute(Attr::Extend)) {
+    // Codegen default magic methods
+    // __new__ must be the first
+    auto methods = getClassMethods(stmt->getSuite());
+    bool customNew = std::ranges::any_of(methods, [](auto *s) {
+      auto f = cast<FunctionStmt>(s);
+      return f && f->getName() == "__new__";
+    });
+    if (auto aa = stmt->getAttribute<ir::StringListAttribute>(Attr::ClassMagic))
+      for (const auto &m : aa->values) {
+        // class_custom_new_err: a custom allocator must not silently fall back
+        // to the generated zero-argument allocator on an invalid call.
+        if (m == "new" && customNew && !stmt->isRecord())
+          continue;
+        fnStmts.push_back(transform(codegenMagic(m, transformedTypeAst, memberArgs,
+                                                 stmt->hasAttribute(Attr::Tuple))));
+      }
+  }
+
+  // Add class methods
+  for (const auto &sp : getClassMethods(stmt->getSuite())) {
+    if (auto fp = cast<FunctionStmt>(sp)) {
+      for (auto *&dc : fp->decorators) {
+        // Handle @setter setters
+        if (match(dc, M<DotExpr>(M<IdExpr>(fp->getName()), "setter")) &&
+            std::ranges::count_if(*fp, [](const Param &p) { return p.isValue(); }) ==
+                2) {
+          fp->name = fmt::format("{}{}", FN_SETTER_SUFFIX, fp->getName());
+          dc = nullptr;
+          break;
+        }
+      }
+      // All tuple methods are marked with AutoGenerated for later convenience
+      // (e.g. heterogenous tuple processing).
+      if (canonicalName == StdlibTypes::Tuple)
+        sp->setAttribute(Attr::AutoGenerated);
+      fnStmts.emplace_back(transform(sp));
+    }
+  }
 }
 
 bool TypecheckVisitor::isEnum(ClassType *typ) const {
@@ -843,7 +935,9 @@ std::vector<Stmt *> TypecheckVisitor::prepareEnum(ClassStmt *stmt, ClassType *ty
   auto helper = [&](const std::string &name) {
     return N<IdExpr>(getMangledFunc("std.enum", name));
   };
-  auto classVar = [&]() { return N<IndexExpr>(N<IdExpr>("ClassVar"), self()); };
+  auto classVar = [&]() {
+    return N<IndexExpr>(N<IdExpr>(StdlibTypes::ClassVar), self());
+  };
 
   // enum_test: class-body references use raw values (B = A + 1), and each
   // initializer runs once. Bindings are replaced by members later in visit(ClassStmt).
@@ -923,17 +1017,18 @@ std::vector<Stmt *> TypecheckVisitor::prepareEnum(ClassStmt *stmt, ClassType *ty
         N<IdExpr>(getMangledClass("std.enum", "_ValueIndex")),
         N<TupleExpr>(std::vector<Expr *>{N<IdExpr>(realized->realizedName()), self()}));
     stmt->items.emplace_back("__value_index__",
-                             N<IndexExpr>(N<IdExpr>("ClassVar"), indexType));
-    init.insert(init.begin(),
-                N<AssignStmt>(N<IdExpr>(memberBuffer),
-                              N<CallExpr>(N<IndexExpr>(N<IdExpr>("Ptr"), self()),
-                                          N<IntExpr>(members.size()))));
+                             N<IndexExpr>(N<IdExpr>(StdlibTypes::ClassVar), indexType));
+    init.insert(
+        init.begin(),
+        N<AssignStmt>(N<IdExpr>(memberBuffer),
+                      N<CallExpr>(N<IndexExpr>(N<IdExpr>(StdlibTypes::Ptr), self()),
+                                  N<IntExpr>(members.size()))));
   }
   auto mappingType = N<IndexExpr>(
       N<IdExpr>(getMangledClass("std.internal.types.collections.dict", "OrderedDict")),
       N<TupleExpr>(std::vector<Expr *>{N<IdExpr>(StdlibTypes::String), self()}));
-  stmt->items.emplace_back("__members__",
-                           N<IndexExpr>(N<IdExpr>("ClassVar"), clone(mappingType)));
+  stmt->items.emplace_back("__members__", N<IndexExpr>(N<IdExpr>(StdlibTypes::ClassVar),
+                                                       clone(mappingType)));
   std::vector<Expr *> entries;
   for (size_t i = 0; i < names.size(); ++i)
     entries.push_back(
@@ -958,7 +1053,7 @@ std::vector<Stmt *> TypecheckVisitor::prepareEnum(ClassStmt *stmt, ClassType *ty
   return init;
 }
 
-/// Parse statically inherited classes.
+/// Parse base classes and their generics.
 /// Returns a list of their ASTs. Also updates the class fields.
 /// @param args Class fields that are to be updated with base classes' fields.
 std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
@@ -1024,17 +1119,6 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
       rootMro.push_back(instantiateType(t.get(), clsTyp));
     mro.push_back(rootMro);
     asts.push_back(std::static_pointer_cast<ClassType>(clsTyp->shared_from_this()));
-
-    // Add hidden generics
-    addClassGenerics(clsTyp);
-    for (auto &g : clsTyp->generics) {
-      g.type = g.getType()->generalize(ctx->typecheckLevel);
-      typ->hiddenGenerics.push_back(g);
-    }
-    for (auto &g : clsTyp->hiddenGenerics) {
-      g.type = g.getType()->generalize(ctx->typecheckLevel);
-      typ->hiddenGenerics.push_back(g);
-    }
   }
 
   auto cls = getClass(canonicalName);
@@ -1062,11 +1146,7 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
       if (varCanonicalName != fmt::format("{}.{}", base->name, varName) ||
           in(cls->classVars, varName))
         continue;
-      auto newName = fmt::format("{}.{}", canonicalName, varName);
-      auto newCanonicalName = ctx->generateCanonicalName(newName);
       cls->classVars[varName] = varCanonicalName;
-      ctx->add(newName, ctx->forceFind(varCanonicalName));
-      ctx->add(newCanonicalName, ctx->forceFind(varCanonicalName));
     }
   }
 
@@ -1083,15 +1163,23 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
         if (a.isValue() && !ClassStmt::isClassVar(a)) {
           if (acls->fields[ai].baseClass == acls->ast->getName()) {
             auto name = a.getName();
-            for (auto &aa : args) {
-              if (aa.getName() == name)
+            if (auto arg = std::ranges::find(args, name, &Param::name);
+                arg != args.end()) {
+              auto deduced = std::ranges::find_if(cls->fields, [&](const auto &field) {
+                return field.name == name && field.autoDeduced;
+              });
+              if (!arg->isValue() || deduced == cls->fields.end())
                 E(Error::CUSTOM, getSrcInfo(), "field '{}' already defined",
-                  getUnmangledName(a.getName()));
+                  getUnmangledName(name));
+              // An assignment to an inherited field does not declare a new field.
+              args.erase(arg);
+              cls->fields.erase(deduced);
             }
             args.emplace_back(name, transformType(clean_clone(a.getType()), true),
                               transform(clean_clone(a.getDefault())));
+            auto *type = args.back().getType();
             cls->fields.emplace_back(
-                name, extractType(args.back().getType())->shared_from_this(),
+                name, type ? extractType(type)->shared_from_this() : nullptr,
                 acls->fields[ai].baseClass);
           }
           ai++;
@@ -1103,42 +1191,67 @@ std::vector<std::shared_ptr<ClassType>> TypecheckVisitor::parseBaseClasses(
   return asts;
 }
 
-/// Find the first __init__ with self parameter and use it to deduce class members.
-/// Each deduced member will be treated as generic.
-/// @example
-///   ```@deduce
-///      class Foo:
-///        def __init__(self):
-///          self.x, self.y = 1, 2```
-///   will result in
-///   ```class Foo[T1, T2]:
-///        x: T1
-///        y: T2```
-/// @return the transformed init and the pointer to the original function.
-bool TypecheckVisitor::autoDeduceMembers(ClassStmt *stmt, std::vector<Param> &args) {
+/// Collect deduced fields and promote the constructor's generics to the class.
+/// The field types themselves are inferred when a specialization is realized.
+bool TypecheckVisitor::autoDeduceMembers(ClassStmt *stmt, Cache::Class &cls) {
   std::set<std::string> members;
+  std::vector<FunctionStmt *> inits;
   for (const auto &sp : getClassMethods(stmt->suite))
-    if (auto f = cast<FunctionStmt>(sp)) {
-      if (f->name == "__init__")
-        if (const auto b =
-                f->getAttribute<ir::StringListAttribute>(Attr::ClassDeduce)) {
-          for (const auto &m : b->values)
-            members.insert(m);
-        }
+    if (auto *f = cast<FunctionStmt>(sp); f && f->name == "__init__") {
+      inits.push_back(f);
+      if (!f->empty() && f->front().getName() == "self" &&
+          !f->hasAttribute(Attr::StaticMethod))
+        if (auto *deduced = f->getAttribute<ir::StringListAttribute>(Attr::ClassDeduce))
+          members.insert(deduced->values.begin(), deduced->values.end());
     }
-  if (!members.empty()) {
-    // log("auto-deducing {}: {}", stmt->name, members);
-    if (auto aa = stmt->getAttribute<ir::StringListAttribute>(Attr::ClassMagic))
-      std::erase(aa->values, "init");
-    for (auto m : members) {
-      auto genericName = fmt::format("T_{}", m);
-      args.emplace_back(genericName, N<IdExpr>(StdlibTypes::Type),
-                        N<IdExpr>(StdlibTypes::NoneType), Param::Generic);
-      args.emplace_back(m, N<IdExpr>(genericName));
+  if (members.empty())
+    return false;
+  if (inits.size() != 1)
+    E(Error::CUSTOM, inits[1],
+      "class '{}' with deduced fields must have a single __init__", stmt->getName());
+
+  if (auto *magic = stmt->getAttribute<ir::StringListAttribute>(Attr::ClassMagic))
+    std::erase(magic->values, "init");
+
+  // Constructor generics can shadow class generics. Rename only their promoted
+  // copies so both slots survive, including references in later constraints.
+  struct RenameGenerics : public CallbackASTVisitor<void, void> {
+    std::unordered_map<std::string, std::string> names;
+    void transform(Expr *expr) override {
+      if (expr)
+        expr->accept(*this);
     }
-    return true;
+    void transform(Stmt *) override {}
+    void visit(IdExpr *expr) override {
+      if (auto *name = in(names, expr->getValue()))
+        expr->setValue(*name);
+    }
+  } rename;
+  for (size_t i = 1; i < inits.front()->size(); ++i) {
+    const auto &param = (*inits.front())[i];
+    auto [stars, name] = param.getNameWithStars();
+    if (param.isGeneric() && name != "Self") {
+      auto arg = clone(param);
+      if (!rename.names.empty()) {
+        rename.transform(arg.getType());
+        rename.transform(arg.getDefault());
+      }
+      if (std::ranges::any_of(*stmt, [&](const Param &p) { return p.name == name; })) {
+        arg.name = getTemporaryVar("init_type");
+        rename.names.emplace(name, arg.name);
+      }
+      cls.deducedInitGenerics.emplace(name, arg.name);
+      stmt->items.push_back(std::move(arg));
+    } else if (param.isValue() && (!param.getType() || stars)) {
+      auto generic = getTemporaryVar("init_type");
+      cls.deducedInitGenerics.emplace(name, generic);
+      stmt->items.emplace_back(generic, N<IdExpr>(StdlibTypes::Type), nullptr,
+                               Param::Generic);
+    }
   }
-  return false;
+  for (const auto &member : members)
+    stmt->items.emplace_back(member);
+  return true;
 }
 
 /// Return a list of all statements within a given class suite.
@@ -1202,7 +1315,7 @@ void TypecheckVisitor::transformNestedClasses(const ClassStmt *stmt,
 Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
                                      const std::vector<Param> &allArgs, bool isRecord) {
 #define I(s) N<IdExpr>(s)
-#define NS(x) N<DotExpr>(N<IdExpr>("__magic__"), (x))
+#define NS(x) N<DotExpr>(N<IdExpr>(StdlibTypes::Magic), (x))
   seqassert(typExpr, "typExpr is null");
   Expr *ret = nullptr;
   std::vector<Param> fargs;
@@ -1234,9 +1347,10 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
     stmts.push_back(N<IfStmt>(
         N<CallExpr>(N<IdExpr>(getMangledFunc("std.internal.static", "has_rtti")),
                     clone(typExpr)),
-        N<ExprStmt>(N<CallExpr>(N<DotExpr>(N<CallExpr>(N<IdExpr>("super")), "__init__"),
-                                N<StarExpr>(N<IdExpr>("_args")),
-                                N<KeywordStarExpr>(N<IdExpr>("_kwargs"))))));
+        N<ExprStmt>(N<CallExpr>(
+            N<DotExpr>(N<CallExpr>(N<IdExpr>(StdlibTypes::Super)), "__init__"),
+            N<StarExpr>(N<IdExpr>("_args")),
+            N<KeywordStarExpr>(N<IdExpr>("_kwargs"))))));
     for (auto &a : args) {
       fargs.emplace_back(a.getName(), clean_clone(a.getType()), clone(a.getDefault()));
       stmts.push_back(
@@ -1251,12 +1365,12 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"))));
   } else if (op == "tuplesize") {
     // def __tuplesize__() -> int
-    ret = I("int");
+    ret = I(StdlibTypes::Int64);
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op))));
   } else if (op == "getitem") {
     // Tuples: def __getitem__(self: T, index: int)
     fargs.emplace_back("self", clone(typExpr));
-    fargs.emplace_back("index", I("int"));
+    fargs.emplace_back("index", I(StdlibTypes::Int64));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"), I("index"))));
   } else if (op == "iter") {
     // Tuples: def __iter__(self: T)
@@ -1278,22 +1392,23 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
   } else if (op == "hash" || op == "len") {
     // def __hash__(self: T) -> int
     fargs.emplace_back("self", clone(typExpr));
-    ret = I("int");
+    ret = I(StdlibTypes::Int64);
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"))));
   } else if (op == "pickle") {
     // def __pickle__(self: T, dest: Ptr[u8])
     fargs.emplace_back("self", clone(typExpr));
-    fargs.emplace_back("dest", N<IndexExpr>(I(StdlibTypes::Ptr), I("u8")));
+    fargs.emplace_back("dest",
+                       N<IndexExpr>(I(StdlibTypes::Ptr), I(StdlibTypes::UInt8)));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"), I("dest"))));
   } else if (op == "unpickle" || op == "from_py") {
     // def __unpickle__(src: Ptr[u8]) -> T
-    fargs.emplace_back("src", N<IndexExpr>(I(StdlibTypes::Ptr), I("u8")));
+    fargs.emplace_back("src", N<IndexExpr>(I(StdlibTypes::Ptr), I(StdlibTypes::UInt8)));
     ret = clone(typExpr);
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("src"), clone(typExpr))));
   } else if (op == "to_py") {
     // def __to_py__(self: T) -> Ptr[u8]
     fargs.emplace_back("self", clone(typExpr));
-    ret = N<IndexExpr>(I(StdlibTypes::Ptr), I("u8"));
+    ret = N<IndexExpr>(I(StdlibTypes::Ptr), I(StdlibTypes::UInt8));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"))));
   } else if (op == "to_gpu") {
     // def __to_gpu__(self: T, cache) -> T
@@ -1329,7 +1444,7 @@ Stmt *TypecheckVisitor::codegenMagic(const std::string &op, Expr *typExpr,
   } else if (op == "mul") {
     // def __mul__(self, i: Literal[int])
     fargs.emplace_back("self", clone(typExpr));
-    fargs.emplace_back("i", N<IndexExpr>(I("Literal"), I("int")));
+    fargs.emplace_back("i", I(StdlibTypes::LiteralInt));
     stmts.emplace_back(N<ReturnStmt>(N<CallExpr>(NS(op), I("self"), I("i"))));
   } else {
     seqassert(false, "invalid magic {}", op);
@@ -1407,15 +1522,15 @@ types::ClassType *TypecheckVisitor::generateTuple(size_t n, bool generateNew) {
     llvm::cantFail(ScopingVisitor::apply(ctx->cache, ext));
     auto rctx = getImport(STDLIB_IMPORT)->ctx;
     rctx->prepareCheckpoint();
-    auto oldBases = rctx->bases;
-    rctx->bases.clear();
-    rctx->bases.push_back(oldBases[0]);
+    auto oldBases = rctx->state.bases;
+    rctx->state.bases.clear();
+    rctx->state.bases.push_back(oldBases[0]);
     auto oldBlockLevel = 0;
-    std::swap(oldBlockLevel, rctx->blockLevel);
+    std::swap(oldBlockLevel, rctx->state.blockLevel);
     ext =
         TypecheckVisitor::apply(rctx, ext, "<internal>", /* sweepForceRealize */ false);
-    std::swap(oldBlockLevel, rctx->blockLevel);
-    rctx->bases = oldBases;
+    std::swap(oldBlockLevel, rctx->state.blockLevel);
+    rctx->state.bases = oldBases;
     preamble->addStmt(ext);
   }
   return t;

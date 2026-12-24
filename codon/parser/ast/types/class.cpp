@@ -9,6 +9,10 @@
 
 namespace codon::ast::types {
 
+ClassType *ClassType::getPartial() {
+  return name == StdlibTypes::Partial ? getClass() : nullptr;
+}
+
 std::string ClassType::Generic::debugString(char mode) const {
   if (!staticKind && type->getStatic() && mode != 2)
     return type->getStatic()->getNonStaticType()->debugString(mode);
@@ -41,17 +45,13 @@ ClassType::Generic ClassType::Generic::instantiate(int atLevel, int *unboundCoun
   return {name, t, id, staticKind};
 }
 
-ClassType::ClassType(Cache *cache, std::string_view name, std::vector<Generic> generics,
-                     std::vector<Generic> hiddenGenerics)
-    : ClassType(cache, InternedString(name), std::move(generics),
-                std::move(hiddenGenerics)) {}
-ClassType::ClassType(Cache *cache, InternedString name, std::vector<Generic> generics,
-                     std::vector<Generic> hiddenGenerics)
-    : Type(cache), name(name), generics(std::move(generics)),
-      hiddenGenerics(std::move(hiddenGenerics)) {}
+ClassType::ClassType(Cache *cache, std::string_view name, std::vector<Generic> generics)
+    : ClassType(cache, InternedString(name), std::move(generics)) {}
+ClassType::ClassType(Cache *cache, InternedString name, std::vector<Generic> generics)
+    : Type(cache), name(name), generics(std::move(generics)) {}
 ClassType::ClassType(const ClassType *base)
-    : Type(*base), name(base->name), generics(base->generics),
-      hiddenGenerics(base->hiddenGenerics), isTuple(base->isTuple) {}
+    : Type(*base), name(base->name), generics(base->generics), isTuple(base->isTuple),
+      literalTuple(base->literalTuple) {}
 
 bool ClassType::freeze() {
   if (immutable)
@@ -59,7 +59,7 @@ bool ClassType::freeze() {
   // Do not freeze mutable function signatures, unions, NTuple expansion, or
   // stored templates.
   if (typeid(*this) != typeid(ClassType) || name == StdlibTypes::UnrealizedType ||
-      name == "__NTuple__")
+      name == StdlibTypes::NTuple)
     return false;
   auto stable = [](const Generic &generic) {
     if (!generic.type)
@@ -73,9 +73,6 @@ bool ClassType::freeze() {
     return child && child->freeze();
   };
   for (const auto &generic : generics)
-    if (!stable(generic))
-      return false;
-  for (const auto &generic : hiddenGenerics)
     if (!stable(generic))
       return false;
   immutable = true;
@@ -105,7 +102,9 @@ int ClassType::unify(Type *typ, Unification *us) {
     }
 
     int s1 = 3, s = 0;
-    if (name == "__NTuple__" && tc->name == name) {
+    if (literalTuple != tc->literalTuple)
+      return -1;
+    if (name == StdlibTypes::NTuple && tc->name == name) {
       auto n1 = generics[0].getType()->getIntStatic();
       auto n2 = tc->generics[0].getType()->getIntStatic();
       if (n1 && n2) {
@@ -122,9 +121,9 @@ int ClassType::unify(Type *typ, Unification *us) {
         }
         return s1;
       }
-    } else if (tc->name == "__NTuple__") {
+    } else if (tc->name == StdlibTypes::NTuple) {
       return tc->unify(this, us);
-    } else if (name == "__NTuple__" && tc->name == StdlibTypes::Tuple) {
+    } else if (name == StdlibTypes::NTuple && tc->name == StdlibTypes::Tuple) {
       auto n1 = generics[0].getType()->getIntStatic();
       if (!n1) {
         auto n = tc->generics.size();
@@ -173,14 +172,9 @@ int ClassType::unify(Type *typ, Unification *us) {
     if (generics.size() != tc->generics.size())
       return -1;
     for (int i = 0; i < generics.size(); i++) {
-      if ((s = generics[i].type->unify(tc->generics[i].type.get(), us)) == -1) {
+      if (literalTuple && generics[i].staticKind != tc->generics[i].staticKind)
         return -1;
-      }
-      s1 += s;
-    }
-    for (int i = 0; i < hiddenGenerics.size(); i++) {
-      if ((s = hiddenGenerics[i].type->unify(tc->hiddenGenerics[i].type.get(), us)) ==
-          -1) {
+      if ((s = generics[i].type->unify(tc->generics[i].type.get(), us)) == -1) {
         return -1;
       }
       s1 += s;
@@ -198,21 +192,19 @@ TypePtr ClassType::generalize(int atLevel) const {
     return const_cast<ClassType *>(this)->shared_from_this();
   // A plain monomorphic leaf has no inference variables or generic slots to
   // substitute. Derived function/union types must retain their own behavior.
-  if (generics.empty() && hiddenGenerics.empty() && typeid(*this) == typeid(ClassType))
+  if (generics.empty() && typeid(*this) == typeid(ClassType))
     return const_cast<ClassType *>(this)->shared_from_this();
   // UnrealizedType needs this to avoid recursive references.
   if (name == StdlibTypes::UnrealizedType && !generics.empty() && generics[0].type &&
       generics[0].type->getClass())
     return const_cast<ClassType *>(this)->shared_from_this();
-  std::vector<Generic> g, hg;
+  std::vector<Generic> g;
   g.reserve(generics.size());
-  hg.reserve(hiddenGenerics.size());
   for (auto &t : generics)
     g.push_back(t.generalize(atLevel));
-  for (auto &t : hiddenGenerics)
-    hg.push_back(t.generalize(atLevel));
-  auto c = std::make_shared<ClassType>(cache, name, std::move(g), std::move(hg));
+  auto c = std::make_shared<ClassType>(cache, name, std::move(g));
   c->isTuple = isTuple;
+  c->literalTuple = literalTuple;
   c->setSrcInfo(getSrcInfo());
   return c;
 }
@@ -221,21 +213,19 @@ TypePtr ClassType::instantiate(int atLevel, int *unboundCount,
                                InstantiationCache *cache) const {
   if (immutable)
     return const_cast<ClassType *>(this)->shared_from_this();
-  if (generics.empty() && hiddenGenerics.empty() && typeid(*this) == typeid(ClassType))
+  if (generics.empty() && typeid(*this) == typeid(ClassType))
     return const_cast<ClassType *>(this)->shared_from_this();
   // Share stored templates as in generalize(), rather than copying their graphs.
   if (name == StdlibTypes::UnrealizedType && !generics.empty() && generics[0].type &&
       generics[0].type->getClass())
     return const_cast<ClassType *>(this)->shared_from_this();
-  std::vector<Generic> g, hg;
+  std::vector<Generic> g;
   g.reserve(generics.size());
-  hg.reserve(hiddenGenerics.size());
   for (auto &t : generics)
     g.push_back(t.instantiate(atLevel, unboundCount, cache));
-  for (auto &t : hiddenGenerics)
-    hg.push_back(t.instantiate(atLevel, unboundCount, cache));
-  auto c = std::make_shared<ClassType>(this->cache, name, std::move(g), std::move(hg));
+  auto c = std::make_shared<ClassType>(this->cache, name, std::move(g));
   c->isTuple = isTuple;
+  c->literalTuple = literalTuple;
   c->setSrcInfo(getSrcInfo());
   return c;
 }
@@ -246,8 +236,7 @@ bool ClassType::hasUnbounds(bool includeGenerics) const {
   auto pred = [includeGenerics](const auto &t) {
     return t.type && t.type->hasUnbounds(includeGenerics);
   };
-  return std::ranges::any_of(generics.begin(), generics.end(), pred) ||
-         std::ranges::any_of(hiddenGenerics.begin(), hiddenGenerics.end(), pred);
+  return std::ranges::any_of(generics.begin(), generics.end(), pred);
 }
 
 std::vector<Type *> ClassType::getUnbounds(bool includeGenerics) const {
@@ -259,15 +248,12 @@ std::vector<Type *> ClassType::getUnbounds(bool includeGenerics) const {
       auto tu = t.type->getUnbounds(includeGenerics);
       u.insert(u.begin(), tu.begin(), tu.end());
     }
-  for (auto &t : hiddenGenerics)
-    if (t.type) {
-      auto tu = t.type->getUnbounds(includeGenerics);
-      u.insert(u.begin(), tu.begin(), tu.end());
-    }
   return u;
 }
 
 bool ClassType::canRealize() const {
+  if (cache->incompleteClasses.contains(name.str()))
+    return false;
   if (name == StdlibTypes::Type) {
     if (!hasUnbounds(false))
       return true; // always true!
@@ -275,22 +261,20 @@ bool ClassType::canRealize() const {
   if (name == StdlibTypes::UnrealizedType)
     return generics[0].type->getClass() != nullptr;
   auto pred = [](auto &t) { return !t.type || t.type->canRealize(); };
-  return std::ranges::all_of(generics.begin(), generics.end(), pred) &&
-         std::ranges::all_of(hiddenGenerics.begin(), hiddenGenerics.end(), pred);
+  return std::ranges::all_of(generics.begin(), generics.end(), pred);
 }
 
 bool ClassType::isInstantiated() const {
   if (name == StdlibTypes::UnrealizedType)
     return generics[0].type->getClass() != nullptr;
   auto pred = [](auto &t) { return !t.type || t.type->isInstantiated(); };
-  return std::ranges::all_of(generics.begin(), generics.end(), pred) &&
-         std::ranges::all_of(hiddenGenerics.begin(), hiddenGenerics.end(), pred);
+  return std::ranges::all_of(generics.begin(), generics.end(), pred);
 }
 
 std::string ClassType::debugString(char mode) const {
   if (auto canonical = canonicalOptional())
     return canonical->debugString(mode);
-  if (name == "Partial" && generics[3].type->getClass() && mode != 2) {
+  if (name == StdlibTypes::Partial && generics[3].type->getClass() && mode != 2) {
     // Name: function[full_args](instantiated_args...)
     std::vector<std::string> as;
     auto known = getPartialMask();
@@ -317,7 +301,11 @@ std::string ClassType::debugString(char mode) const {
         gi++;
       }
     }
-    if (!args.empty() && args.back() != StdlibTypes::Tuple) {
+    auto *lastArg =
+        args.empty() ? nullptr
+                     : generics[1].type->getClass()->generics.back().type->getClass();
+    if (!args.empty() &&
+        !(lastArg && lastArg->is(StdlibTypes::Tuple) && lastArg->generics.empty())) {
       // unused *args (by default always 0 in mask)
       as.push_back(args.back());
     }
@@ -344,14 +332,10 @@ std::string ClassType::debugString(char mode) const {
   std::vector<std::string> gs;
   for (auto &a : generics)
     if (!a.name.empty())
-      gs.push_back(a.debugString(mode));
-  if ((mode == 2) && !hiddenGenerics.empty()) {
-    for (auto &a : hiddenGenerics)
-      if (!a.name.empty())
-        gs.push_back("-" + a.debugString(mode));
-  }
+      gs.push_back(a.debugString(literalTuple && a.staticKind ? 2 : mode));
   // Special formatting for Functions and Tuples
-  auto n = mode == 0 ? cache->rev(name) : name;
+  auto n = literalTuple ? (mode == 0 ? "LiteralTuple" : StdlibTypes::LiteralTuple)
+                        : (mode == 0 ? cache->rev(name) : name.str());
   auto s = n + (gs.empty() ? "" : ("[" + join(gs, ",") + "]"));
   if (s == "Int[64]")
     return "int";
@@ -365,7 +349,7 @@ std::string ClassType::realizedName() const {
     return _rn;
 
   std::string s;
-  if (name == "Partial") {
+  if (name == StdlibTypes::Partial) {
     s = debugString(1);
   } else {
     std::vector<std::string> gs;
@@ -377,10 +361,15 @@ std::string ClassType::realizedName() const {
     } else {
       for (auto &a : generics)
         if (!a.name.empty())
-          gs.push_back(a.realizedName());
+          // A bool and an int can have the same untyped static spelling.
+          gs.push_back(literalTuple && a.staticKind ? a.debugString(2)
+                                                    : a.realizedName());
     }
     s = join(gs, ",");
-    s = name + (s.empty() ? "" : ("[" + s + "]"));
+    if (literalTuple)
+      s = StdlibTypes::LiteralTuple + "[" + s + "]";
+    else
+      s = name + (s.empty() ? "" : ("[" + s + "]"));
   }
   if (canRealize())
     const_cast<ClassType *>(this)->_rn = s;
@@ -406,20 +395,20 @@ ClassType *ClassType::getClass() {
 }
 
 FuncType *ClassType::getPartialFunc() const {
-  seqassert(name == "Partial", "not a partial");
+  seqassert(name == StdlibTypes::Partial, "not a partial");
   auto n = generics[3].type->getClass()->generics[0].type;
   seqassert(n->getFunc(), "not a partial func");
   return n->getFunc();
 }
 
 std::string ClassType::getPartialMask() const {
-  seqassert(name == "Partial", "not a partial");
+  seqassert(name == StdlibTypes::Partial, "not a partial");
   auto n = generics[0].type->getStrStatic()->value;
   return isPartialVirtual() ? n.substr(1) : n;
 }
 
 bool ClassType::isPartialVirtual() const {
-  seqassert(name == "Partial", "not a partial");
+  seqassert(name == StdlibTypes::Partial, "not a partial");
   return generics[0].type->getStrStatic()->value.starts_with("v");
 }
 

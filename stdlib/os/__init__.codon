@@ -281,11 +281,11 @@ class _Environ:
             compile_error("update expected at most one positional argument")
         elif static.len(args) == 1:
             other = args[0]
-            if isinstance(other, Optional[NoneType]):
+            if static.isinstance(other, Optional[NoneType]):
                 compile_error("'NoneType' object is not iterable")
             elif other is None:
                 raise TypeError("'NoneType' object is not iterable")
-            elif isinstance(other, Optional):
+            elif static.isinstance(other, Optional):
                 self.update(unwrap(other))
             elif hasattr(other, "keys"):
                 # Snapshot keys so update(self) remains well-defined.

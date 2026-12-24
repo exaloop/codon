@@ -10,6 +10,7 @@
 #include "codon/parser/visitors/format/format.h"
 #include "codon/parser/visitors/translate/translate.h"
 #include "codon/parser/visitors/typecheck/typecheck.h"
+#include "codon/util/compile_profile.h"
 
 extern double totalPeg;
 
@@ -78,10 +79,14 @@ Compiler::parse(bool isCode, const std::string &file, const std::string &code,
     t2.logged = true;
     auto typechecked = ast::TypecheckVisitor::apply(
         cache.get(), codeStmt, abspath, defines, getEarlyDefines(), (testFlags > 1));
+    double tcTotal = t2.elapsed();
     LOG_TIME("[T] parse = {:.1f}", totalPeg);
-    LOG_TIME("[T] typecheck = {:.1f}", t2.elapsed() - totalPeg);
+    LOG_TIME("[T] typecheck = {:.1f}", tcTotal - totalPeg);
+    CompileProfiler::get().setStageMs("parse", totalPeg * 1000.0);
+    CompileProfiler::get().setStageMs("typecheck", (tcTotal - totalPeg) * 1000.0);
 
     if (codon::getLogger().flags & codon::Logger::FLAG_USER) {
+      CompileProfiler::StageScope dumpTcScope("dump_typecheck");
       auto fo = fopen("_dump_typecheck.sexp", "w");
       fmt::print(fo, "{}\n", typechecked->toString(0));
       for (auto &f : cache->functions)
@@ -96,14 +101,18 @@ Compiler::parse(bool isCode, const std::string &file, const std::string &code,
       fclose(fo);
     }
 
-    Timer t4("translate");
-    ast::TranslateVisitor::apply(cache.get(), std::move(typechecked));
-    t4.log();
+    {
+      CompileProfiler::StageScope trScope("translate");
+      Timer t4("translate");
+      ast::TranslateVisitor::apply(cache.get(), std::move(typechecked));
+      t4.log();
+    }
   } catch (const exc::ParserException &exc) {
     return llvm::make_error<error::ParserErrorInfo>(exc.getErrors());
   }
   module->setSrcInfo({abspath, 0, 0, 0});
   if (codon::getLogger().flags & codon::Logger::FLAG_USER) {
+    CompileProfiler::StageScope dumpIrScope("dump_ir");
     auto fo = fopen("_dump_ir.sexp", "w");
     fmt::print(fo, "{}\n", *module);
     fclose(fo);
@@ -126,21 +135,28 @@ Compiler::parseCode(const std::string &file, const std::string &code, int startL
 }
 
 llvm::Error Compiler::compile() {
-  pm->run(module.get());
+  {
+    CompileProfiler::StageScope cirScope("cir_passes");
+    pm->run(module.get());
+  }
   if (codon::getLogger().flags & codon::Logger::FLAG_USER) {
+    CompileProfiler::StageScope dumpIrOptScope("dump_ir_opt");
     auto fo = fopen("_dump_ir_opt.sexp", "w");
     fmt::print(fo, "{}\n", *module);
     fclose(fo);
   }
-  llvisitor->visit(module.get());
+  {
+    CompileProfiler::StageScope llvScope("llvisitor_total");
+    llvisitor->visit(module.get());
+  }
   if (codon::getLogger().flags & codon::Logger::FLAG_USER) {
-    auto fo = fopen("_dump_llvm.ll", "w");
-    std::string str;
-    llvm::raw_string_ostream os(str);
-    os << *(llvisitor->getModule());
-    os.flush();
-    fmt::print(fo, "{}\n", str);
-    fclose(fo);
+    CompileProfiler::StageScope dumpLlvmScope("dump_llvm");
+    std::error_code ec;
+    llvm::raw_fd_ostream os("_dump_llvm.ll", ec, llvm::sys::fs::OF_Text);
+    if (!ec) {
+      os << *(llvisitor->getModule()) << "\n";
+      os.close();
+    }
   }
   return llvm::Error::success();
 }

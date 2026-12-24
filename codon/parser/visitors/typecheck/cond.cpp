@@ -14,18 +14,9 @@ using namespace types;
 template <typename TT, typename TF>
 auto evaluateStaticCondition(Expr *cond, TT ready, TF notReady) {
   seqassertn(cond->getType()->getStaticKind(), "not a static condition");
-  if (cond->getType()->canRealize()) {
-    bool isTrue = false;
-    if (auto as = cond->getType()->getStrStatic())
-      isTrue = !as->value.empty();
-    else if (auto ai = cond->getType()->getIntStatic())
-      isTrue = ai->value;
-    else if (auto ab = cond->getType()->getBoolStatic())
-      isTrue = ab->value;
-    return ready(isTrue);
-  } else {
-    return notReady();
-  }
+  if (auto truth = TypecheckVisitor::evalStaticTrue(cond->getType()))
+    return ready(*truth);
+  return notReady();
 }
 
 /// Only allowed in @c MatchStmt
@@ -60,8 +51,19 @@ void TypecheckVisitor::visit(IfExpr *expr) {
     return;
   }
 
-  expr->ifexpr = transform(expr->getIf());
-  expr->elsexpr = transform(expr->getElse());
+  auto cf = extractConditionFacts(expr->getCond());
+  {
+    NarrowingScope scope(ctx.get());
+    scope.enter(&cf.onTrue);
+    expr->ifexpr = transform(expr->getIf());
+    auto afterIf = scope.leave();
+
+    scope.enter(&cf.onFalse);
+    expr->elsexpr = transform(expr->getElse());
+    auto afterElse = scope.leave();
+
+    scope.commit(mergeBranchNarrowings(scope.base, afterIf, false, afterElse, false));
+  }
 
   wrapExpr(&expr->cond, getStdLibType(StdlibTypes::Bool));
   // Add wrappers and unify both sides
@@ -110,61 +112,6 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
   stmt->getCond()->setExpectedType(getStdLibType(StdlibTypes::Bool));
   stmt->cond = transform(stmt->getCond());
 
-  if (auto ci = cast<CallExpr>(stmt->getCond())) {
-    if (auto ei = cast<IdExpr>(ci->getExpr());
-        ei && ei->getType() && ei->getType()->getFunc() &&
-        (startswith(ei->getType()->getFunc()->getFuncName(),
-                    getMangledMethod("", "RTTIType", "_isinstance")) ||
-         startswith(ei->getType()->getFunc()->getFuncName(),
-                    getMangledMethod("", "Any", "_isinstance")))) {
-      // Argument reordering removes the type operand from the call and binds
-      // it to the callee's first generic, leaving only the object at runtime.
-      Expr *target = nullptr;
-      if (ci->size() == 1 && ci->hasAttribute(Attr::ExprOrderedCall)) {
-        auto *fn = ei->getType()->getFunc();
-        if (!fn->funcGenerics.empty() && fn->funcGenerics.front().type->canRealize())
-          target = N<IdExpr>(fn->funcGenerics.front().type->realizedName());
-      } else if (ci->size() == 2) {
-        target = (*ci)[1].getExpr();
-      }
-      if (auto arg = target ? cast<IdExpr>((*ci)[0]) : nullptr) {
-        // isinstance(a, T) ->
-        // { if (c := isinstance(a, T)): i = getinstance(a, T)) } ; c
-        std::string tmpName =
-            ctx->generateCanonicalName(getUnmangledName(arg->getValue()));
-        std::string condName = getTemporaryVar("cond");
-        std::unordered_map<std::string, std::string> renames;
-        if (auto aliases =
-                stmt->getIf()->getAttribute<ir::KeyValueAttribute>(Attr::LocalRenames))
-          renames = aliases->attributes;
-        // Previous aliases of an Optional-unwrapped match subject must be
-        // narrowed along with that subject before accessing subclass fields.
-        auto name = getUnmangledName(arg->getValue());
-        for (auto &[_, target] : renames)
-          if (target == name || target == arg->getValue())
-            target = tmpName;
-        renames[name] = tmpName;
-        stmt->getIf()->setAttribute(
-            Attr::LocalRenames,
-            std::make_unique<ir::KeyValueAttribute>(std::move(renames)));
-        auto s = N<SuiteStmt>(
-            N<AssignStmt>(N<IdExpr>(condName), stmt->getCond()),
-            N<IfStmt>(N<IdExpr>(condName),
-                      N<SuiteStmt>(
-                          N<AssignStmt>(
-                              N<IdExpr>(tmpName),
-                              N<CallExpr>(N<IdExpr>(replace(
-                                              ei->getType()->getFunc()->getFuncName(),
-                                              "_isinstance", "_getinstance")),
-                                          (*ci)[0].getExpr(), target)),
-                          stmt->getIf()),
-                      stmt->getElse()));
-        resultStmt = transform(s);
-        return;
-      }
-    }
-  }
-
   // Static if evaluation
   if (stmt->getCond()->getType()->getStaticKind()) {
     resultStmt = evaluateStaticCondition(
@@ -181,11 +128,66 @@ void TypecheckVisitor::visit(IfStmt *stmt) {
     return;
   }
 
+  auto cf = extractConditionFacts(stmt->getCond());
+  // Resolve the binding rather than guessing the canonical name, which can
+  // be renamed when typing is imported through an alias.
+  bool typeChecking = false;
+  if (auto *id = cast<IdExpr>(stmt->getCond())) {
+    if (auto item = ctx->find(id->getValue(), getTime()))
+      typeChecking = item->getModule() == "std.typing" &&
+                     getUnmangledName(item->getName()) == "TYPE_CHECKING";
+  }
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
-  ctx->blockLevel++;
-  stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
-  stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
-  ctx->blockLevel--;
+  // Only the false edge survives an early exit. Roll back the terminating
+  // branch's writes instead of copying every fact accumulated by prior guards.
+  if (!stmt->getElse() && stmtAlwaysExits(stmt->getIf())) {
+    TypeContext::NarrowingMap undo;
+    {
+      SetInScope saveUndo(&ctx->state.guardUndo, &undo);
+      SetInScope<TypeContext::StmtNarrowingEffect *> saveEffect(
+          &ctx->state.activeStmtEffect, nullptr);
+      SetInScope level(&ctx->state.blockLevel, ctx->state.blockLevel + 1);
+      SetInScope typeOnly(&ctx->state.typeOnlyImports,
+                          ctx->state.typeOnlyImports || typeChecking);
+      applyNarrowingFacts(cf.onTrue);
+      stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+    }
+    for (const auto &[path, old] : undo) {
+      if (old.targetType)
+        ctx->state.narrowings[path] = old;
+      else
+        ctx->state.narrowings.erase(path);
+    }
+    applyNarrowingFacts(cf.onFalse);
+    auto *effect = ctx->state.activeStmtEffect;
+    if (!cf.onFalse.empty()) {
+      auto &added = (effect ? *effect : ctx->state.stmtEffects[stmt]).added;
+      for (const auto &[path, fact] : cf.onFalse)
+        added[path] = fact;
+    }
+  } else {
+    NarrowingScope scope(ctx.get());
+    ctx->state.blockLevel++;
+    scope.enter(&cf.onTrue);
+    if (typeChecking) {
+      SetInScope typeOnly(&ctx->state.typeOnlyImports, true);
+      SetInScope returnEarly(&ctx->state.returnEarly, false);
+      stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+    } else {
+      stmt->ifSuite = SuiteStmt::wrap(transform(stmt->getIf()));
+    }
+    auto afterIf = scope.leave();
+
+    scope.enter(&cf.onFalse);
+    stmt->elseSuite = SuiteStmt::wrap(transform(stmt->getElse()));
+    auto afterElse = scope.leave();
+    ctx->state.blockLevel--;
+
+    scope.commit(mergeBranchNarrowings(scope.base, afterIf,
+                                       stmtAlwaysExits(stmt->getIf()), afterElse,
+                                       stmtAlwaysExits(stmt->getElse())),
+                 stmt);
+  }
 
   if (stmt->cond->isDone() && (!stmt->getIf() || stmt->getIf()->isDone()) &&
       (!stmt->getElse() || stmt->getElse()->isDone()))
@@ -251,7 +253,7 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
 
   // Convenience function to generate `isinstance(e, typ)` calls
   auto isinstance = [&](Expr *e, const std::string &typ) -> Expr * {
-    return N<CallExpr>(N<IdExpr>("isinstance"), clone(e), N<IdExpr>(typ));
+    return N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), clone(e), N<IdExpr>(typ));
   };
   // Keep ellipsis gaps and also accept the *_ spelling
   auto findWildcard = [&](const std::vector<Expr *> &items) {
@@ -275,12 +277,12 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
   } else if (cast<IntExpr>(pattern) || cast<BoolExpr>(pattern)) {
     // Bool and int patterns
     return N<IfStmt>(
-        isinstance(var, cast<BoolExpr>(pattern) ? StdlibTypes::Bool : "int"),
+        isinstance(var, cast<BoolExpr>(pattern) ? StdlibTypes::Bool : StdlibTypes::Int),
         N<IfStmt>(N<BinaryExpr>(var, "==", pattern), suite));
   } else if (auto er = cast<RangeExpr>(pattern)) {
     // Range pattern
     return N<IfStmt>(
-        isinstance(var, "int"),
+        isinstance(var, StdlibTypes::Int),
         N<IfStmt>(N<BinaryExpr>(var, ">=", er->start),
                   N<IfStmt>(N<BinaryExpr>(clone(var), "<=", er->stop), suite)));
   } else if (cast<TupleExpr>(pattern) || cast<ListExpr>(pattern)) {
@@ -343,7 +345,8 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
           E(Error::CUSTOM, arg.getExpr(), "expected a keyword class pattern");
         auto attribute = getTemporaryVar("match_attr");
         suite = N<IfStmt>(
-            N<CallExpr>(N<IdExpr>("hasattr"), clone(var), N<StringExpr>(arg.getName())),
+            N<CallExpr>(N<IdExpr>(StdlibTypes::HasAttr), clone(var),
+                        N<StringExpr>(arg.getName())),
             N<TryStmt>(N<AssignStmt>(N<IdExpr>(attribute),
                                      N<DotExpr>(clone(var), arg.getName())),
                        std::vector<ExceptStmt *>{N<ExceptStmt>(
@@ -353,39 +356,21 @@ Stmt *TypecheckVisitor::transformPattern(Expr *var, Expr *pattern, Stmt *suite) 
                            N<SuiteStmt>())},
                        transformPattern(N<IdExpr>(attribute), arg.getExpr(), suite)));
       }
-      // Param.type and other AST fields are optional.
-      // Unwrap only a non-None optional and keep Any subjects on their RTTI path.
-      auto temporary = getTemporaryVar("match");
-      auto optionalSuite = SuiteStmt::wrap(clone(suite));
-      optionalSuite->setAttribute(
-          Attr::LocalRenames,
-          std::make_unique<ir::KeyValueAttribute>(
-              std::unordered_map<std::string, std::string>{
-                  {getUnmangledName(cast<IdExpr>(var)->getValue()), temporary}}));
-      return N<IfStmt>(
-          isinstance(var, StdlibTypes::Optional),
-          N<IfStmt>(
-              N<BinaryExpr>(clone(var), "is not", N<NoneExpr>()),
-              N<SuiteStmt>(N<AssignStmt>(N<IdExpr>(temporary),
-                                         N<CallExpr>(N<IdExpr>("unwrap"), clone(var))),
-                           N<IfStmt>(N<CallExpr>(N<IdExpr>("isinstance"),
-                                                 N<IdExpr>(temporary), clone(head)),
-                                     optionalSuite))),
-          N<IfStmt>(N<CallExpr>(N<IdExpr>("isinstance"), var, head), suite));
+      return N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), var, head),
+                       suite);
     }
   }
 
   pattern = transform(pattern); // transform to check for pattern errors
   if (cast<EllipsisExpr>(pattern))
-    pattern = N<CallExpr>(N<IdExpr>("ellipsis"));
+    pattern = N<CallExpr>(N<IdExpr>(StdlibTypes::Ellipsis));
   // Fallback (`__match__`) pattern
   auto p = N<IfStmt>(
-      N<CallExpr>(N<IdExpr>("hasattr"), clone(var), N<StringExpr>("__match__"),
-                  clone(pattern)),
+      N<CallExpr>(N<IdExpr>(StdlibTypes::HasAttr), clone(var),
+                  N<StringExpr>("__match__"), clone(pattern)),
       N<IfStmt>(N<CallExpr>(N<DotExpr>(clone(var), "__match__"), clone(pattern)),
                 clone(suite)),
-      N<IfStmt>(N<CallExpr>(N<IdExpr>("isinstance"),
-                            N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(var)),
+      N<IfStmt>(N<CallExpr>(N<IdExpr>(StdlibTypes::IsInstance), clone(var),
                             N<CallExpr>(N<IdExpr>(StdlibTypes::Type), clone(pattern))),
                 N<IfStmt>(N<BinaryExpr>(var, "==", pattern), suite)));
   return p;

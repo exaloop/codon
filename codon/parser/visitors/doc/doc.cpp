@@ -99,7 +99,7 @@ llvm::json::Object DocVisitor::apply(const std::string &argv0,
 }
 
 std::shared_ptr<int> DocContext::find(const std::string &s) const {
-  auto i = Context<int>::find(s);
+  auto i = findLocal(s);
   if (!i && parent)
     return parent->find(s);
   if (!i && this != shared->modules[""].get())
@@ -278,7 +278,7 @@ std::shared_ptr<int> DocVisitor::resolve(Expr *expr) const {
     if (parent) {
       auto scope = ctx->shared->scopes.find(*parent);
       if (scope != ctx->shared->scopes.end())
-        return scope->second->Context<int>::find(member->getMember());
+        return scope->second->findLocal(member->getMember());
     }
   }
   return nullptr;
@@ -367,11 +367,10 @@ void DocVisitor::visit(FunctionStmt *stmt) {
                        : a.kind == Param::PositionalOnly ? "positional_only"
                        : a.kind == Param::KeywordOnly    ? "keyword_only"
                                                          : "positional_or_keyword";
-    llvm::json::Object jj{
-        {"name", a.name},
-        {"kind", kind},
-        {"generic", !a.isValue()},
-        {"hidden", a.isHiddenGeneric() || (ctx->parent && a.name == "Self")}};
+    llvm::json::Object jj{{"name", a.name},
+                          {"kind", kind},
+                          {"generic", !a.isValue()},
+                          {"hidden", ctx->parent && a.name == "Self"}};
     if (a.type)
       jj["type"] = transform(a.type);
     if (a.defaultValue) {
@@ -606,7 +605,7 @@ void DocVisitor::visit(ImportStmt *stmt) {
   } else {
     auto i = cast<IdExpr>(stmt->getWhat());
     auto imported = stmt->getDots() > 0 && !stmt->getFrom()
-                        ? ictx->Context<int>::find(i->getValue())
+                        ? ictx->findLocal(i->getValue())
                         : ictx->find(i->getValue());
     if (auto c = imported)
       resultStmt =

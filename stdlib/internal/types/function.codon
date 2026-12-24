@@ -19,6 +19,10 @@ class Function:
     def __raw__(self) -> Ptr[u8]:
         ret ptr %self
 
+    @pure
+    def __deepcopy__(self, memo=None) -> Function[T, TR]:
+        return self
+
     def __repr__(self) -> str:
        return Ptr._ptr_to_str(self.__raw__(), "function")
 

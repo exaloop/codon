@@ -341,7 +341,7 @@ print(x(1)) #: 2
 x = bar #! name 'bar' is not defined
 
 #%% assign_err_7,barebones
-foo() += bar #! local variable 'foo' referenced before assignment
+foo() += bar #! cannot assign to given expression
 
 #%% assign_update_eq,barebones
 a = 5
@@ -534,7 +534,7 @@ print(a, a.__class__.__name__) #: 1.0 float
 a: Optional[int] = None
 if 1:
     a = 5
-print(a.__class__.__name__, a) #: Optional[int] 5
+print(a.__class__.__name__, a) #: int 5
 
 b = 5
 c: Optional[int] = 6

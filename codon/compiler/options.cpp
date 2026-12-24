@@ -56,6 +56,11 @@ llvm::cl::list<std::string> Plugins("plugin", llvm::cl::desc("Load specified plu
 
 llvm::cl::opt<std::string> Log("log", llvm::cl::desc("Enable given log streams"));
 
+llvm::cl::opt<std::string> CompileProfile(
+    "compile-profile",
+    llvm::cl::desc("Write per-stage and per-realization compilation profile (TC, IR, "
+                   "LLVM) to specified JSON file"));
+
 llvm::cl::opt<NumericsEnum> Numerics(
     "numerics", llvm::cl::desc("numerical semantics"),
     llvm::cl::values(
@@ -122,6 +127,11 @@ void apply(Options *opt) {
   opt->gpuFeat = GpuFeatures;
   opt->gpuOutput = PTXOutput;
   opt->log = Log;
+  opt->compileProfile = CompileProfile;
+  if (opt->compileProfile.empty()) {
+    if (const char *envProf = getenv("CODON_COMPILE_PROFILE"))
+      opt->compileProfile = envProf;
+  }
   opt->march = llvm::codegen::getMArch();
   opt->mcpu = llvm::codegen::getCPUStr();
   opt->mattrs = llvm::codegen::getFeatureList();

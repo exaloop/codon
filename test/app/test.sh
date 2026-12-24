@@ -19,14 +19,22 @@ export codon="$arg/codon$exe_suffix"
 
 # build test
 trace="$arg/test_binary$exe_suffix.trace.json"
-rm -f "$trace" || exit 2
-"$codon" build -release -compile-trace -o "$arg/test_binary$exe_suffix" "$testdir/build.codon" || exit 2
+profile="$arg/test_binary$exe_suffix.profile.json"
+rm -f "$trace" "$profile" || exit 2
+"$codon" build -release -compile-trace -compile-profile="$profile" -o "$arg/test_binary$exe_suffix" "$testdir/build.codon" || exit 2
 [ "$("$arg/test_binary$exe_suffix")" == "hello" ] || exit 2
-"$python" - "$trace" <<'PY' || exit 2
+"$python" - "$trace" "$profile" <<'PY' || exit 2
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     spans = {e["name"] for e in json.load(f)["traceEvents"] if e["ph"] == "X"}
 assert {"Codon Parse File", "Codon LLVM"} <= spans, spans
+with open(sys.argv[2], encoding="utf-8") as f:
+    profile = json.load(f)
+for key in ("llvm_opt_passes", "llvm_opt_functions"):
+    assert profile[key], key
+    for row in profile[key]:
+        assert 0 <= row["self_ms"] <= row["ms"], row
+assert any(row["self_ms"] < row["ms"] for row in profile["llvm_opt_passes"])
 PY
 
 if "$codon" build --pyext --global-ctor=yes --module=hello -o "$arg/test_pyext_ctor.o" - \

@@ -360,6 +360,35 @@ def test_generator_exhaustion():
 test_generator_exhaustion()
 
 @test
+def test_generator_resume_invalidates_fields():
+    class Box:
+        value: Optional[int]
+
+    def values(box: Box, before: bool):
+        if before:
+            box.value = None
+        yield 1
+        box.value = None
+
+    def read(box: Box, before: bool):
+        it = values(box, before)
+        if box.value is not None:
+            for _ in it:
+                if before:
+                    return box.value + 10
+            return box.value + 10
+        return -1
+
+    for before in (True, False):
+        try:
+            read(Box(42), before)
+            assert False
+        except ValueError:
+            pass
+
+test_generator_resume_invalidates_fields()
+
+@test
 def test_zip_generators():
     def values(count):
         for value in range(count):

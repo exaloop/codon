@@ -8,6 +8,7 @@
 #include "codon/cir/util/inlining.h"
 #include "codon/cir/util/irtools.h"
 #include "codon/cir/util/matching.h"
+#include "codon/parser/cache.h"
 
 namespace codon {
 namespace ir {
@@ -533,7 +534,7 @@ void GeneratorLoopFusion::handle(ForFlow *loop) {
     auto *tuple = uses.valid() ? cast<CallInstr>(uses.assignment->getRhs()) : nullptr;
     auto *constructor = tuple ? util::getFunc(tuple->getCallee()) : nullptr;
     auto *type = constructor ? cast<RecordType>(constructor->getParentType()) : nullptr;
-    if (!type || type->getName() != "Tuple" ||
+    if (!type || type->getName() != ast::StdlibTypes::Tuple ||
         constructor->getUnmangledName() != Module::NEW_MAGIC_NAME)
       return;
 

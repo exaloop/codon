@@ -2,6 +2,7 @@
 
 #include "ctx.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -20,8 +21,8 @@ TypecheckItem::TypecheckItem(std::string canonicalName, InternedString baseName,
                              InternedString moduleName, types::TypePtr type,
                              int blockLevel)
     : canonicalName(std::move(canonicalName)), baseName(std::move(baseName)),
-      moduleName(std::move(moduleName)), type(std::move(type)), blockLevel(blockLevel),
-      alternative(nullptr) {}
+      moduleName(std::move(moduleName)), type(std::move(type)), blockLevel(blockLevel) {
+}
 
 TypecheckItem::TypecheckItem(std::string canonicalName, std::string_view baseName,
                              InternedString moduleName, types::TypePtr type,
@@ -29,38 +30,79 @@ TypecheckItem::TypecheckItem(std::string canonicalName, std::string_view baseNam
     : TypecheckItem(std::move(canonicalName), InternedString(baseName), moduleName,
                     std::move(type), blockLevel) {}
 
-TypeContext::TypeContext(Cache *cache, std::string filename)
-    : Context<TypecheckItem>(std::move(filename)), cache(cache) {
-  bases.emplace_back();
+TypeContext::TypeContext(Cache *cache, std::string filename) : cache(cache) {
+  state.filename = std::move(filename);
+  state.stack.emplace_front();
+  state.bases.emplace_back();
   auto e = cache->N<NoneExpr>();
   e->setSrcInfo(cache->generateSrcInfo());
   pushNode(e); // Always have srcInfo() around
 }
 
-TypeContext TypeContext::saveInferenceState() {
-  Map bindings;
-  bindings.swap(map);
-  try {
-    TypeContext saved(*this);
-    bindings.swap(map);
-    return saved;
-  } catch (...) {
-    bindings.swap(map);
-    throw;
+void TypeContext::recordBinding(const std::string &name) {
+  if (!activeCheckpoint)
+    return;
+  for (auto *checkpoint = activeCheckpoint; checkpoint;
+       checkpoint = checkpoint->previous) {
+    checkpoint->prepare();
+    if (checkpoint->bindings.count(name))
+      continue;
+    auto current = map.find(name);
+    if (current == map.end())
+      checkpoint->bindings.emplace(name, std::nullopt);
+    else
+      checkpoint->bindings.emplace(name, current->second);
   }
 }
 
-void TypeContext::restoreInferenceState(TypeContext &&saved) {
-  saved.map.swap(map);
-  *this = std::move(saved);
+void TypeContext::prepareCheckpoint() {
+  if (!activeCheckpoint)
+    return;
+  for (auto *checkpoint = activeCheckpoint; checkpoint;
+       checkpoint = checkpoint->previous)
+    checkpoint->prepare();
 }
 
-void TypeContext::add(const std::string &name, const TypeContext::Item &var) {
-  Context<TypecheckItem>::add(name, var);
+void TypeContext::add(const std::string &name, const Item &var) {
+  seqassertn(!name.empty(), "adding an empty identifier");
+  recordBinding(name);
+  auto &bindings = map[name];
+  bindings.insert(bindings.begin(), var);
+  state.stack.front().push_back(name);
+}
+
+void TypeContext::remove(const std::string &name) {
+  removeFromMap(name);
+  for (auto &s : state.stack) {
+    auto i = std::ranges::find(s, name);
+    if (i != s.end()) {
+      s.erase(i);
+      return;
+    }
+  }
+}
+
+void TypeContext::addBlock() {
+  if (activeCheckpoint)
+    prepareCheckpoint();
+  state.stack.emplace_front();
+}
+
+void TypeContext::popBlock() {
+  for (auto &name : state.stack.front())
+    removeFromMap(name);
+  state.stack.pop_front();
 }
 
 void TypeContext::removeFromMap(const std::string &name) {
-  Context<TypecheckItem>::removeFromMap(name);
+  auto i = map.find(name);
+  if (i == map.end())
+    return;
+  recordBinding(name);
+  seqassertn(i->second.size(), "identifier {} not found in the map", name);
+  i->second.erase(i->second.begin());
+  if (!i->second.size())
+    map.erase(i);
 }
 
 TypeContext::Item TypeContext::addVar(const std::string &name,
@@ -70,7 +112,7 @@ TypeContext::Item TypeContext::addVar(const std::string &name,
   seqassert(!canonicalName.empty(), "empty canonical name for '{}'", name);
   // seqassert(type->getLink(), "bad var");
   auto t = std::make_shared<TypecheckItem>(canonicalName, getBaseName(), getModule(),
-                                           type, blockLevel);
+                                           type, state.blockLevel);
   t->setSrcInfo(srcInfo);
   t->time = time;
   add(name, t);
@@ -85,7 +127,7 @@ TypeContext::Item TypeContext::addType(const std::string &name,
   seqassert(!canonicalName.empty(), "empty canonical name for '{}'", name);
   // seqassert(type->getClass(), "bad type");
   auto t = std::make_shared<TypecheckItem>(canonicalName, getBaseName(), getModule(),
-                                           type, blockLevel);
+                                           type, state.blockLevel);
   t->setSrcInfo(srcInfo);
   add(name, t);
   addAlwaysVisible(t);
@@ -99,7 +141,7 @@ TypeContext::Item TypeContext::addFunc(const std::string &name,
   seqassert(!canonicalName.empty(), "empty canonical name for '{}'", name);
   seqassert(type->getFunc(), "bad func");
   auto t = std::make_shared<TypecheckItem>(canonicalName, getBaseName(), getModule(),
-                                           type, blockLevel);
+                                           type, state.blockLevel);
   t->setSrcInfo(srcInfo);
   add(name, t);
   addAlwaysVisible(t);
@@ -110,11 +152,11 @@ TypeContext::Item TypeContext::addAlwaysVisible(const TypeContext::Item &item,
                                                 bool pop) {
   add(item->canonicalName, item);
   if (pop)
-    stack.front().pop_back(); // do not remove it later!
-  if (!cache->typeCtx->Context<TypecheckItem>::find(item->canonicalName)) {
+    state.stack.front().pop_back(); // do not remove it later!
+  if (!cache->typeCtx->findLocal(item->canonicalName)) {
     cache->typeCtx->add(item->canonicalName, item);
     if (pop)
-      cache->typeCtx->stack.front().pop_back(); // do not remove it later!
+      cache->typeCtx->state.stack.front().pop_back(); // do not remove it later!
 
     // Realizations etc.
     if (!in(cache->reverseIdentifierLookup, item->canonicalName))
@@ -125,25 +167,39 @@ TypeContext::Item TypeContext::addAlwaysVisible(const TypeContext::Item &item,
 
 TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
                                     const char *inBase) const {
+  Item forward = nullptr, typeOnly = nullptr;
   auto it = map.find(name);
   bool isMangled = in(name, ".");
   if (it != map.end()) {
     if (isMangled)
       return it->second.front();
     std::string_view base =
-        inBase ? std::string_view(inBase) : std::string_view(bases.back().name);
+        inBase ? std::string_view(inBase) : std::string_view(state.bases.back().name);
     for (auto &i : it->second) {
       const bool sameBase =
-          inBase ? i->baseName == base : i->baseName == bases.back().name;
+          inBase ? i->baseName == base : i->baseName == state.bases.back().name;
       if (!sameBase && !base.starts_with(i->baseName.str())) {
         continue; // avoid middle realizations
       }
-      if (!sameBase || !time || i->moduleName != getModule()) {
-        return i;
-      } else {
-        if (i->getTime() <= time)
-          return i;
+      if (sameBase && time && i->moduleName == getModule() && i->getTime() > time)
+        continue;
+      // Look past annotation-only imports, but don't expose the placeholder
+      // introduced by scoping for a conditional declaration as a runtime value.
+      if (i->typeOnlyImport && !state.inAnnotation && !state.typeOnlyImports) {
+        if (!typeOnly)
+          typeOnly = i;
+        continue;
       }
+      if (typeOnly && i->conditionalPlaceholder)
+        continue;
+      // Forward names are for annotations and should not shadow existing items
+      if (!state.deferTypeRealization && !inBase && name != i->getName() &&
+          i->isType() && cache->incompleteClasses.contains(i->getName())) {
+        if (!forward)
+          forward = i;
+        continue;
+      }
+      return i;
     }
   }
 
@@ -152,13 +208,13 @@ TypeContext::Item TypeContext::find(const std::string &name, int64_t time,
   TypeContext::Item t = nullptr;
   auto stdlib = cache->imports[STDLIB_IMPORT].ctx;
   if (stdlib.get() != this)
-    t = stdlib->Context<TypecheckItem>::find(name);
+    t = stdlib->findLocal(name);
 
   // Maybe we are looking for a canonical identifier?
   if (!t && cache->typeCtx.get() != this)
-    t = cache->typeCtx->Context<TypecheckItem>::find(name);
+    t = cache->typeCtx->findLocal(name);
 
-  return t;
+  return t ? t : (forward ? forward : typeOnly);
 }
 
 TypeContext::Item TypeContext::forceFind(const std::string &name) const {
@@ -169,7 +225,7 @@ TypeContext::Item TypeContext::forceFind(const std::string &name) const {
 
 /// Getters and setters
 
-InternedString TypeContext::getBaseName() const { return bases.back().name; }
+InternedString TypeContext::getBaseName() const { return state.bases.back().name; }
 
 void TypeContext::setModule(ImportFile module) {
   std::string base = module.status == ImportFile::STDLIB ? "std." : "";
@@ -177,11 +233,11 @@ void TypeContext::setModule(ImportFile module) {
   if (auto sz = startswith(base, "__main__"))
     base = base.substr(sz);
   InternedString identifier(base);
-  moduleInfo = std::move(module);
-  moduleIdentifier = identifier;
+  state.moduleInfo = std::move(module);
+  state.moduleIdentifier = identifier;
 }
 
-std::string TypeContext::getModulePath() const { return moduleInfo.path; }
+std::string TypeContext::getModulePath() const { return state.moduleInfo.path; }
 
 void TypeContext::dump() { dump(0); }
 
@@ -191,15 +247,18 @@ std::string TypeContext::generateCanonicalName(const std::string &name,
     return name;
   std::string newName = name;
   includeBase &= !(!name.empty() && name[0] == '%');
+  if (!includeBase && state.moduleInfo.module == "internal.core" && isGlobal() &&
+      !name.empty() && name[0] != '%')
+    newName = "." + newName;
   if (includeBase) {
     std::string base = getBaseName();
     if (base.empty())
       base = getModule();
     if (base == "std.internal.core") {
       noSuffix = true;
-      base = "";
+      base = "."; // core names are prefixed with .
     }
-    newName = (base.empty() ? "" : (base + ".")) + newName;
+    newName = (base.empty() ? "" : base == "." ? base : base + ".") + newName;
   }
   auto num = cache->identifierCount[newName]++;
   if (!noSuffix)
@@ -210,35 +269,31 @@ std::string TypeContext::generateCanonicalName(const std::string &name,
   return newName;
 }
 
-bool TypeContext::isGlobal() const { return bases.size() == 1; }
+bool TypeContext::isGlobal() const { return state.bases.size() == 1; }
 
-bool TypeContext::isConditional() const { return blockLevel > 0; }
+bool TypeContext::isConditional() const { return state.blockLevel > 0; }
 
 TypeContext::Base *TypeContext::getBase() {
-  return bases.empty() ? nullptr : &(bases.back());
+  return state.bases.empty() ? nullptr : &(state.bases.back());
 }
 
-bool TypeContext::inFunction() const { return !isGlobal() && !bases.back().isType(); }
+bool TypeContext::inFunction() const {
+  return !isGlobal() && !state.bases.back().isType();
+}
 
-bool TypeContext::inClass() const { return !isGlobal() && bases.back().isType(); }
+bool TypeContext::inClass() const { return !isGlobal() && state.bases.back().isType(); }
 
 bool TypeContext::isOuter(const Item &val) const {
   return getBaseName() != val->getBaseName() || getModule() != val->getModule();
 }
 
-TypeContext::Base *TypeContext::getClassBase() {
-  if (bases.size() >= 2 && bases[bases.size() - 2].isType())
-    return &(bases[bases.size() - 2]);
-  return nullptr;
-}
-
-size_t TypeContext::getRealizationDepth() const { return bases.size(); }
+size_t TypeContext::getRealizationDepth() const { return state.bases.size(); }
 
 std::string TypeContext::getRealizationStackName() const {
-  if (bases.empty())
+  if (state.bases.empty())
     return "";
   std::vector<std::string> s;
-  for (auto &b : bases)
+  for (auto &b : state.bases)
     if (b.type)
       s.push_back(b.type->realizedName());
   return join(s, ":");
@@ -247,7 +302,7 @@ std::string TypeContext::getRealizationStackName() const {
 void TypeContext::dump(int pad) {
   auto ordered =
       std::map<std::string, decltype(map)::mapped_type>(map.begin(), map.end());
-  LOG("current module: {} ({})", moduleInfo.module, moduleInfo.path);
+  LOG("current module: {} ({})", state.moduleInfo.module, state.moduleInfo.path);
   LOG("current base:   {} / {}", getRealizationStackName(), getBase()->name);
   for (auto &i : ordered) {
     std::string s;
@@ -260,11 +315,6 @@ void TypeContext::dump(int pad) {
     LOG("   ... type:      {}", t->type ? t->type->debugString(2) : "<null>");
     LOG("   ... gnrc/sttc: {} / {}", t->generic, static_cast<int>(t->getStaticKind()));
   }
-}
-
-std::string TypeContext::debugInfo() {
-  return fmt::format("[{}:i{}@{}]", getBase()->name, getBase()->iteration,
-                     getSrcInfo());
 }
 
 } // namespace codon::ast

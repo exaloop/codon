@@ -28,19 +28,16 @@ class __magic__:
 
 @tuple
 @__internal__
-@__notuple__
 class bool:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class Int[N: Literal[int]]:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class UInt[N: Literal[int]]:
     pass
 
@@ -61,37 +58,31 @@ byte = UInt[8]
 
 @tuple
 @__internal__
-@__notuple__
 class float:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class float32:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class float16:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class bfloat16:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class float128:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class Function[T, TR]:
     pass
 
@@ -107,26 +98,22 @@ class NoneType:
 
 @tuple
 @__internal__
-@__notuple__
 class Ptr[T]:
     pass
 cobj = Ptr[u8]
 
 @tuple
 @__internal__
-@__notuple__
 class Capsule[T]:
     val: Ptr[T]
 
 @tuple
 @__internal__
-@__notuple__
 class Generator[T]:
     pass
 
 @tuple
 @__internal__
-@__notuple__
 class Optional:
     T: type = NoneType
 
@@ -236,7 +223,6 @@ function = Function
 
 @tuple
 @__internal__
-@__notuple__
 class Union[TU]:
     @__generated__
     def __new__(val):
@@ -328,6 +314,10 @@ def isinstance(obj, what):
     # otherwise: Literal[False]
     pass
 
+@__generated__
+def issubclass(cls, classinfo):
+    pass
+
 @__attribute__
 def overload():
     pass
@@ -382,6 +372,12 @@ class FixedDict:
     def __new__(values: T = (), _KeysId: Literal[int] = 0, T: type) -> FixedDict[_KeysId, T]:
         %result = insertvalue { {=T} } undef, {=T} %values, 0
         ret { {=T} } %result
+
+
+@__internal__
+@tuple(init=False)
+class LiteralTuple:
+    pass
 
 
 @__internal__

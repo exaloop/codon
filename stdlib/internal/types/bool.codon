@@ -17,7 +17,7 @@ class bool:
     def __copy__(self) -> bool:
         return self
 
-    def __deepcopy__(self) -> bool:
+    def __deepcopy__(self, memo=None) -> bool:
         return self
 
     def __bool__(self, /) -> bool:

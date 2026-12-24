@@ -33,8 +33,9 @@ void TypecheckVisitor::visit(BreakStmt *stmt) {
                      N<BreakStmt>());
   } else {
     stmt->setDone();
-    if (!ctx->staticLoops.back().empty()) {
-      auto a = N<AssignStmt>(N<IdExpr>(ctx->staticLoops.back()), N<BoolExpr>(false));
+    if (!ctx->state.staticLoops.back().empty()) {
+      auto a =
+          N<AssignStmt>(N<IdExpr>(ctx->state.staticLoops.back()), N<BoolExpr>(false));
       a->setUpdate();
       resultStmt = transform(N<SuiteStmt>(a, stmt));
     }
@@ -48,7 +49,7 @@ void TypecheckVisitor::visit(ContinueStmt *stmt) {
   ctx->getBase()->getLoop()->flat = false;
 
   stmt->setDone();
-  if (!ctx->staticLoops.back().empty()) {
+  if (!ctx->state.staticLoops.back().empty()) {
     resultStmt = N<BreakStmt>();
     resultStmt->setDone();
   }
@@ -71,17 +72,30 @@ void TypecheckVisitor::visit(WhileStmt *stmt) {
         transform(N<AssignStmt>(N<IdExpr>(breakVar), N<BoolExpr>(true))));
   }
 
-  ctx->staticLoops.push_back(stmt->gotoVar.empty() ? "" : stmt->gotoVar);
+  ctx->state.staticLoops.push_back(stmt->gotoVar.empty() ? "" : stmt->gotoVar);
   ctx->getBase()->loops.emplace_back(breakVar);
+
+  killLoopMutations(stmt); // to avoid loop mutations messing up with narrowings
 
   stmt->getCond()->setExpectedType(getStdLibType(StdlibTypes::Bool));
   stmt->cond = transform(stmt->getCond());
+  auto cf = extractConditionFacts(stmt->getCond());
   wrapExpr(&stmt->cond, getStdLibType(StdlibTypes::Bool));
 
-  ctx->blockLevel++;
-  stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->blockLevel--;
-  ctx->staticLoops.pop_back();
+  {
+    NarrowingScope scope(ctx.get());
+    scope.enter(&cf.onTrue);
+
+    ctx->state.blockLevel++;
+    stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
+    ctx->state.blockLevel--;
+    ctx->state.staticLoops.pop_back();
+
+    auto afterLoop = scope.leave();
+    auto merged = scope.base;
+    intersectNarrowings(merged, afterLoop);
+    scope.commit(std::move(merged));
+  }
 
   // Complete while-else clause
   if (stmt->getElse() && stmt->getElse()->firstInBlock()) {
@@ -142,15 +156,17 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
   }
 
   // Case: iterating a non-generator. Wrap with `__iter__`
-  bool isGenerator =
-      iterType->name == (stmt->isAsync() ? "AsyncGenerator" : "Generator");
+  bool isGenerator = iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator
+                                                        : StdlibTypes::Generator);
   if (!isGenerator && !stmt->isWrapped()) {
-    stmt->iter = transform(N<CallExpr>(N<DotExpr>(stmt->getIter(), "__iter__")));
+    stmt->iter = transform(N<CallExpr>(
+        N<DotExpr>(stmt->getIter(), stmt->isAsync() ? "__aiter__" : "__iter__")));
     iterType = extractClassType(stmt->getIter());
     stmt->wrapped = true;
     if (!iterType)
       return;
-    isGenerator = iterType->name == (stmt->isAsync() ? "AsyncGenerator" : "Generator");
+    isGenerator = iterType->name == (stmt->isAsync() ? StdlibTypes::AsyncGenerator
+                                                     : StdlibTypes::Generator);
   }
 
   // Delay target unpacking until the yielded type is known. A compiler-owned
@@ -183,7 +199,11 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
                       N<BoolExpr>(true), nullptr, AssignStmt::UpdateMode::Update),
         stmt->getSuite());
   }
+  if (stmt->getVar())
+    stmt->getVar()->setAttribute(Attr::ExprNoNarrow);
   stmt->var = transform(stmt->getVar());
+  if (auto *vid = cast<IdExpr>(stmt->getVar()))
+    killNarrowingPath({vid->getValue(), {}});
 
   // Unify iterator variable and the iterator type
   if (iterType && !isGenerator)
@@ -191,11 +211,20 @@ void TypecheckVisitor::visit(ForStmt *stmt) {
   if (iterType)
     unify(stmt->getVar()->getType(), extractClassGeneric(iterType));
 
-  ctx->staticLoops.emplace_back();
-  ctx->blockLevel++;
-  stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
-  ctx->blockLevel--;
-  ctx->staticLoops.pop_back();
+  killLoopMutations(stmt);
+  {
+    NarrowingScope scope(ctx.get());
+    ctx->state.staticLoops.emplace_back();
+    ctx->state.blockLevel++;
+    stmt->suite = SuiteStmt::wrap(transform(stmt->getSuite()));
+    ctx->state.blockLevel--;
+    ctx->state.staticLoops.pop_back();
+
+    auto afterLoop = scope.leave();
+    auto merged = scope.base;
+    intersectNarrowings(merged, afterLoop);
+    scope.commit(std::move(merged));
+  }
 
   if (ctx->getBase()->getLoop()->flat)
     stmt->flat = true;
@@ -267,8 +296,8 @@ Expr *TypecheckVisitor::transformForDecorator(Expr *decorator) {
 std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *stmt) {
   auto loopVar = getTemporaryVar("loop");
   auto suite = clean_clone(stmt->getSuite());
-  auto [ok, delay, preamble, items] = transformStaticLoopCall(
-      stmt->getVar(), &suite, stmt->getIter(), [&](Stmt *assigns) {
+  auto [ok, delay, preamble, items] =
+      transformStaticLoopCall(stmt->getVar(), stmt->getIter(), [&](Stmt *assigns) {
         Stmt *ret = nullptr;
         if (!stmt->flat) {
           auto brk = N<BreakStmt>();
@@ -295,7 +324,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
     block->addStmt(cast<Stmt>(i));
   Stmt *loop = nullptr;
   if (!stmt->flat) {
-    ctx->blockLevel++;
+    ctx->state.blockLevel++;
     if (stmt->getElse()) {
       auto end = N<BreakStmt>();
       end->setDone();
@@ -310,7 +339,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
     if (stmt->getElse())
       result->addStmt(N<IfStmt>(N<IdExpr>(loopVar), clean_clone(stmt->getElse())));
     loop = transform(result);
-    ctx->blockLevel--;
+    ctx->state.blockLevel--;
   } else {
     if (stmt->getElse())
       block->addStmt(clean_clone(stmt->getElse()));
@@ -320,8 +349,7 @@ std::pair<bool, Stmt *> TypecheckVisitor::transformStaticForLoop(const ForStmt *
 }
 
 std::tuple<bool, bool, Stmt *, std::vector<ASTNode *>>
-TypecheckVisitor::transformStaticLoopCall(Expr *varExpr, SuiteStmt **varSuite,
-                                          Expr *iter,
+TypecheckVisitor::transformStaticLoopCall(Expr *varExpr, Expr *iter,
                                           const std::function<ASTNode *(Stmt *)> &wrap,
                                           bool allowNonHeterogenous) {
   if (!iter->getClassType())

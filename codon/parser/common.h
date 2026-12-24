@@ -52,9 +52,6 @@ size_t utf8_strlen(const std::string &s);
 /// otherwise).
 std::string utf8_substr(const std::string &s, std::size_t start, std::size_t count,
                         std::ptrdiff_t step = 1);
-/// Replace first occurence of a string with another string;
-std::string replace(const std::string &text, const std::string &match,
-                    const std::string &replace);
 /// Combine items separated by a delimiter into a string.
 /// Combine items separated by a delimiter into a string.
 template <typename T> std::string join(const T &items, const std::string &delim = " ") {
@@ -214,7 +211,6 @@ public:
 
 private:
   path_t argv0, module0;
-  std::vector<path_t> extraPaths;
 
 public:
   Filesystem(const std::string &argv0, const std::string &module0 = "");
@@ -228,9 +224,6 @@ public:
   /// Detect an absolute path of the current executable (whose argv0 is known).
   /// @return Absolute executable path or argv0 if one cannot be found.
   static path_t executable_path(const char *argv0);
-
-  /// @return The absolute canonical path of a given path.
-  static std::string get_absolute_path(const std::string &path);
 };
 
 class ResourceFilesystem : public Filesystem {

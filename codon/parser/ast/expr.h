@@ -11,7 +11,6 @@
 #include "codon/parser/ast/node.h"
 #include "codon/parser/ast/types.h"
 #include "codon/parser/common.h"
-#include "codon/util/serialize.h"
 
 namespace codon::ast {
 
@@ -21,31 +20,17 @@ namespace codon::ast {
   using AcceptorExtend::accept;                                                        \
   ASTNode *clone(bool c) const override;                                               \
   void accept(VISITOR &visitor) override;                                              \
-  std::string toPythonString(bool attributes = false, int indent = -1, int level = 0)  \
-      const override;                                                                  \
   detail::CodonString formatCodonString(bool attributes, int indent, int level)        \
       const override;                                                                  \
   std::string toString(int) const override;                                            \
   friend class TypecheckVisitor;                                                       \
   template <typename TE, typename TS> friend struct CallbackASTVisitor;                \
   friend struct ReplacingCallbackASTVisitor;                                           \
-  inline decltype(auto) match_members() const { return std::tie(__VA_ARGS__); }        \
-  SERIALIZE(CLASS, BASE(Expr), ##__VA_ARGS__)
+  inline decltype(auto) match_members() const { return std::tie(__VA_ARGS__); }
 
 // Forward declarations
 struct Stmt;
 struct Param;
-
-std::string pyQuote(const std::string &s);
-std::string pyList(const std::vector<std::string> &v, int indent, int level);
-std::string pyOperator(const std::string &op);
-std::string attrName(int key);
-std::string pyAttrs(const ASTNode *n);
-std::string pyArguments(const std::vector<Param> &params, bool attributes, int indent,
-                        int level);
-std::string pyNode(const std::string &name, const std::vector<std::string> &fields,
-                   const ASTNode *n, bool attrs, int indent, int level);
-std::string pyExpr(const Expr *e, bool attrs, int indent, int level);
 
 /**
  * A Seq AST expression.
@@ -67,15 +52,12 @@ struct Expr : public AcceptorExtend<Expr, ASTNode> {
   void setDone() { done = true; }
   Expr *getOrigExpr() const { return origExpr; }
   void setOrigExpr(Expr *orig) { origExpr = orig; }
-  types::Type *getExpectedType() const { return expectedType; }
-  void setExpectedType(types::Type *e) { expectedType = e; }
+  types::Type *getExpectedType() const { return expectedType.get(); }
+  void setExpectedType(types::Type *e) {
+    expectedType = e ? e->shared_from_this() : nullptr;
+  }
 
   static CODON_API const char NodeId;
-  virtual std::string toPythonString(bool attributes = false, int indent = -1,
-                                     int level = 0) const = 0;
-  SERIALIZE(Expr, BASE(ASTNode), /*type,*/ done, origExpr);
-
-  Expr *operator<<(types::Type *t);
 
 protected:
   /// Add a type to S-expression string.
@@ -89,8 +71,8 @@ private:
   bool done;
   /// Original (pre-transformation) expression
   Expr *origExpr;
-  /// Expected type of the expression. nullptr by default.
-  types::Type *expectedType;
+  /// Expected type of the expression. Retained for original literals after rewriting.
+  types::TypePtr expectedType;
 };
 
 /// Function signature parameter helper node (name: type = defaultValue).
@@ -100,11 +82,7 @@ struct Param : public codon::SrcObject {
   Expr *type;
   Expr *defaultValue;
   Kind kind;
-  enum {
-    Value,
-    Generic,
-    HiddenGeneric
-  } status; // 1 for normal generic, 2 for hidden generic
+  enum { Value, Generic } status;
 
   explicit Param(std::string name = "", Expr *type = nullptr,
                  Expr *defaultValue = nullptr, int generic = 0, Kind kind = Normal);
@@ -116,10 +94,8 @@ struct Param : public codon::SrcObject {
   Expr *getDefault() const { return defaultValue; }
   bool isValue() const { return status == Value; }
   bool isGeneric() const { return status == Generic; }
-  bool isHiddenGeneric() const { return status == HiddenGeneric; }
   std::pair<int, std::string> getNameWithStars() const;
 
-  SERIALIZE(Param, name, type, defaultValue, kind);
   Param clone(bool) const;
   std::string toString(int) const;
 };
@@ -203,8 +179,6 @@ struct StringExpr : public AcceptorExtend<StringExpr, Expr> {
     std::string text;
     std::string conversion;
     std::string spec;
-
-    SERIALIZE(FormatSpec, text, conversion, spec);
   };
 
   // Vector of {value, prefix} strings.
@@ -216,8 +190,6 @@ struct StringExpr : public AcceptorExtend<StringExpr, Expr> {
 
     explicit String(std::string v, std::string p = "", Expr *e = nullptr)
         : value(std::move(v)), prefix(std::move(p)), expr(e), format() {}
-
-    SERIALIZE(String, value, prefix, expr, format);
   };
 
   explicit StringExpr(std::string value = "", std::string prefix = "");
@@ -399,7 +371,6 @@ struct BinaryExpr : public AcceptorExtend<BinaryExpr, Expr> {
   BinaryExpr(const BinaryExpr &, bool);
 
   std::string getOp() const { return op; }
-  void setOp(const std::string &o) { op = o; }
   Expr *getLhs() const { return lexpr; }
   Expr *getRhs() const { return rexpr; }
   bool isInPlace() const { return inPlace; }
@@ -430,7 +401,6 @@ struct Pipe {
   std::string op;
   Expr *expr;
 
-  SERIALIZE(Pipe, op, expr);
   Pipe clone(bool) const;
 };
 
@@ -442,11 +412,6 @@ struct PipeExpr : public AcceptorExtend<PipeExpr, Expr>, Items<Pipe> {
   PipeExpr(const PipeExpr &, bool);
 
   ACCEPT(PipeExpr, ASTVisitor, items);
-
-private:
-  /// Output type of a "prefix" pipe ending at the index position.
-  /// Example: for a |> b |> c, inTypes[1] is typeof(a |> b).
-  std::vector<types::TypePtr> inTypes;
 };
 
 /// Index expression (expr[index]).
@@ -476,7 +441,6 @@ struct CallArg : public codon::SrcObject {
   Expr *getExpr() const { return value; }
   operator Expr *() const { return value; }
 
-  SERIALIZE(CallArg, name, value);
   CallArg clone(bool) const;
 };
 
@@ -493,17 +457,11 @@ struct CallExpr : public AcceptorExtend<CallExpr, Expr>, Items<CallArg> {
   CallExpr(const CallExpr &, bool);
 
   Expr *getExpr() const { return expr; }
-  bool isOrdered() const { return ordered; }
-  bool isPartial() const { return partial; }
 
-  ACCEPT(CallExpr, ASTVisitor, expr, items, ordered, partial);
+  ACCEPT(CallExpr, ASTVisitor, expr, items);
 
 private:
   Expr *expr;
-  /// True if type-checker has processed and re-ordered args.
-  bool ordered;
-  /// True if the call is partial
-  bool partial = false;
 };
 
 /// Dot (access) expression (expr.member).
@@ -699,8 +657,3 @@ struct fmt::formatter<codon::ast::Param> : fmt::formatter<std::string_view> {
     return fmt::format_to(ctx.out(), "{}", p.toString(0));
   }
 };
-
-namespace tser {
-void operator<<(codon::ast::Expr *t, BinaryArchive &a);
-void operator>>(codon::ast::Expr *&t, BinaryArchive &a);
-} // namespace tser
