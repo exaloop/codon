@@ -1960,7 +1960,7 @@ def _brace_value_append_parsed(
                 width if zero_fill else 0,
             )
 
-        text_default_left = field.conversion != 0 or (
+        text_default_left = text_value or (
             directive.conversion == 0x73  # s
             and not (isinstance(value, Int) or isinstance(value, UInt))
             and not isinstance(value, float)
@@ -2005,7 +2005,7 @@ def _brace_value_append_parsed(
 
     field.spec = original_spec
 
-    text_default_left = field.conversion != 0 or (
+    text_default_left = text_value or (
         directive.conversion == 0x73  # s
         and not (isinstance(value, Int) or isinstance(value, UInt))
         and not isinstance(value, float)
