@@ -670,6 +670,53 @@ def test_fsum():
 
 
 @test
+def test_sumprod():
+    sumprod = math.sumprod
+    inf, nan = math.inf, math.nan
+
+    assert sumprod(iter([10, 20, 30]), (1, 2, 3)) == 140
+    assert sumprod(range(4), range(4)) == 14
+    assert sumprod([1.5, 2.5], [3.5, 4.5]) == 16.5
+    assert sumprod((), ()) == 0
+    assert sumprod(List[int](), List[int]()) == 0
+    assert sumprod(List[float](), List[float]()) == 0.0
+    assert sumprod([1 + 2j], [3 - 1j]) == 5 + 5j
+
+    # Mixed types
+    assert sumprod([-1], [1.0]) == -1.0
+    assert sumprod([1.0], [-1]) == -1.0
+    assert sumprod([True, False, True], [2, 3, 4]) == 6
+
+    # Extended precision
+    assert sumprod([0.1] * 10, [1] * 10) == 1.0
+    assert sumprod([0.1] * 20, [True, False] * 10) == 1.0
+    assert sumprod([True, False] * 10, [0.1] * 20) == 1.0
+    assert sumprod([1.0, 10e100, 1.0, -10e100], [1.0] * 4) == 2.0
+
+    # Special values
+    assert sumprod([10.1, inf], [20.2, 30.3]) == inf
+    assert sumprod([10.1, inf], [inf, 30.3]) == inf
+    assert sumprod([10.1, -inf], [20.2, 30.3]) == -inf
+    assert sumprod([1e200, 1.0], [1e200, 1.0]) == inf
+    assert math.isnan(sumprod([10.1, inf], [-inf, inf]))
+    assert math.isnan(sumprod([10.1, nan], [20.2, 30.3]))
+    assert math.isnan(sumprod([10.1, inf], [20.3, nan]))
+
+    # Uneven lengths
+    def raises_value_error(p, q):
+        try:
+            sumprod(p, q)
+        except ValueError:
+            return True
+        return False
+
+    assert raises_value_error([10, 20], [30])
+    assert raises_value_error([10], [20, 30])
+    assert raises_value_error([1.0, 2.0], [3.0])
+    assert raises_value_error([inf], [1.0, 2.0])
+
+
+@test
 def test_prod():
     is_nan = lambda x: math.isnan(x)
     prod = math.prod
@@ -804,4 +851,5 @@ test_frexp()
 test_modf()
 test_isclose()
 test_fsum()
+test_sumprod()
 test_prod()
