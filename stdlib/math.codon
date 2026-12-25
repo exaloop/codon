@@ -482,3 +482,52 @@ def prod(iterable, /, *, start = 1):
         return prod_tuple(iterable, start)
     else:
         return prod_generator(iterable, start)
+
+def sumprod(p, q, /):
+    from C import fma(float, float, float) -> float
+
+    def two_sum(a: float, b: float):
+        # error-free transformation: a + b == x + y exactly
+        x = a + b
+        z = x - a
+        return x, (a - (x - z)) + (b - z)
+
+    def to_float(hi: float, lo: float, tiny: float):
+        total, err = two_sum(lo, hi)
+        return tiny + err + total
+
+    p_iter, q_iter = iter(p), iter(q)
+    P = type(p_iter._get())
+    Q = type(q_iter._get())
+
+    def advance():
+        p_more, q_more = p_iter._advance(), q_iter._advance()
+        if p_more != q_more:
+            raise ValueError("Inputs are not the same length")
+        return p_more
+
+    if (P is float and (Q is float or Q is int or Q is bool)) or (
+        Q is float and (P is int or P is bool)
+    ):
+        # triple-length running total, in the same order as CPython's sumprod
+        hi, lo, tiny = 0.0, 0.0, 0.0
+        while advance():
+            x, y = float(p_iter._get()), float(q_iter._get())
+            product = x * y
+            new_hi, hi_err = two_sum(hi, product)
+            if not isfinite(new_hi):
+                # overflow, inf or nan: finish with ordinary arithmetic
+                total = to_float(hi, lo, tiny) + product
+                while advance():
+                    total += float(p_iter._get()) * float(q_iter._get())
+                return total
+            new_lo, lo_err = two_sum(lo, fma(x, y, -product))
+            lo, carry_err = two_sum(new_lo, hi_err)
+            hi = new_hi
+            tiny = tiny + lo_err + carry_err
+        return to_float(hi, lo, tiny)
+    else:
+        total = type(p_iter._get() * q_iter._get())()
+        while advance():
+            total += p_iter._get() * q_iter._get()
+        return total
