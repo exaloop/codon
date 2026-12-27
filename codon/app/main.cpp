@@ -251,8 +251,7 @@ std::unique_ptr<codon::Compiler> processSource(const char *argv0,
   options->pyext = pyExtension;
   initLogFlags(options->log);
   if (!options->compileProfile.empty()) {
-    std::string modeName =
-        options->debug ? "debug" : (options->quick ? "release-quick" : "release");
+    std::string modeName = options->getModeName();
     std::string logFlags = options->log;
     if (const char *d = getenv("CODON_DEBUG"))
       logFlags += d;
@@ -381,8 +380,7 @@ int jitMode(const std::vector<const char *> &args) {
   options->jit = true;
   initLogFlags(options->log);
   if (!options->compileProfile.empty()) {
-    std::string modeName =
-        options->debug ? "debug" : (options->quick ? "release-quick" : "release");
+    std::string modeName = options->getModeName();
     std::string logFlags = options->log;
     if (const char *d = getenv("CODON_DEBUG"))
       logFlags += d;

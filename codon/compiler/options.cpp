@@ -6,7 +6,7 @@
 
 namespace codon {
 namespace {
-enum OptModeEnum { Debug, Release, ReleaseQuick };
+enum OptModeEnum { Debug, Release, ReleaseQuick, ReleaseWithDebug };
 enum NumericsEnum { C, Python };
 
 llvm::cl::opt<OptModeEnum> OptMode(
@@ -16,6 +16,8 @@ llvm::cl::opt<OptModeEnum> OptMode(
                    "Turn off compiler optimizations and show backtraces"),
         clEnumValN(Release, "release",
                    "Turn on compiler optimizations and disable debug info"),
+        clEnumValN(ReleaseWithDebug, "release-with-debug",
+                   "Turn on compiler optimizations and keep debug info"),
         clEnumValN(
             ReleaseQuick, "release-quick",
             "Optimize for shorter release builds (may reduce runtime performance)")),
@@ -111,6 +113,7 @@ llvm::cl::opt<unsigned> Threads(
 void apply(Options *opt) {
   opt->debug = (OptMode == Debug);
   opt->quick = (OptMode == ReleaseQuick);
+  opt->releaseWithDebug = (OptMode == ReleaseWithDebug);
   opt->native = !DisableNative;
   opt->pynum = (Numerics == Python);
   opt->noexc = DisableExceptions;

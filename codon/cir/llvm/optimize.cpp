@@ -68,13 +68,13 @@ std::unique_ptr<llvm::TargetMachine> getTargetMachine(llvm::Module *module,
 }
 
 namespace {
-void applyDebugTransformations(llvm::Module *module, bool debug, bool jit) {
-  if (debug) {
+void applyDebugTransformations(llvm::Module *module, const Options &options) {
+  if (options.debug) {
     auto ctor = LLVMVisitor::getGlobalCtorName();
     // remove tail calls and fix linkage for stack traces
     for (auto &f : *module) {
       // needed for debug symbols
-      if (!jit && f.getName() != ctor)
+      if (!options.jit && f.getName() != ctor)
         f.setLinkage(llvm::GlobalValue::ExternalLinkage);
       if (!f.hasFnAttribute(llvm::Attribute::AttrKind::AlwaysInline))
         f.addFnAttr(llvm::Attribute::AttrKind::NoInline);
@@ -91,7 +91,7 @@ void applyDebugTransformations(llvm::Module *module, bool debug, bool jit) {
         }
       }
     }
-  } else {
+  } else if (!options.emitDebugInfo()) {
     llvm::StripDebugInfo(*module);
   }
 }
@@ -1622,7 +1622,7 @@ void registerCodonLLVMOptimizationPasses(llvm::PassBuilder &pb, PluginManager *p
 
 void runLLVMOptimizationPasses(llvm::Module *module, PluginManager *plugins,
                                Options *options) {
-  applyDebugTransformations(module, options->debug, options->jit);
+  applyDebugTransformations(module, *options);
   if (options->fastmath)
     applyFastMathTransformations(module);
 
@@ -1716,7 +1716,7 @@ void runLLVMOptimizationPasses(llvm::Module *module, PluginManager *plugins,
   // Release owned guards between the existing O3 runs, allowing the next pipeline
   // to optimize ordinary loops exposed by coroutine lowering in this one.
   CoroUnrollControl::cleanup(*module);
-  applyDebugTransformations(module, options->debug, options->jit);
+  applyDebugTransformations(module, *options);
 }
 
 void verify(llvm::Module *module) {
