@@ -20,6 +20,19 @@ struct Options {
   /// Prefer a shorter release optimization pipeline for edit/run cycles.
   bool quick = false;
 
+  /// Keep debug information in the full release pipeline.
+  bool releaseWithDebug = false;
+
+  bool emitDebugInfo() const { return debug || releaseWithDebug; }
+
+  const char *getModeName() const {
+    if (debug)
+      return "debug";
+    if (releaseWithDebug)
+      return "release-with-debug";
+    return quick ? "release-quick" : "release";
+  }
+
   /// true if running tests (internal use only)
   bool test = false;
 

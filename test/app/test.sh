@@ -48,6 +48,17 @@ if ! grep -q -- '--global-ctor=yes is incompatible with --pyext' "$arg/pyext_cto
   exit 2
 fi
 
+# Release builds keep optimization enabled when emitting debug information.
+for mode in release release-with-debug; do
+  "$codon" build "-$mode" -llvm -o "$arg/test_$mode.ll" "$testdir/build.codon" || exit 2
+done
+if grep -q '!DICompileUnit(' "$arg/test_release.ll"; then
+  echo "Unexpected debug information in release build" >&2
+  exit 2
+fi
+grep -q '!DICompileUnit(.*isOptimized: true' "$arg/test_release-with-debug.ll" || exit 2
+grep -q '!DILocation(line:' "$arg/test_release-with-debug.ll" || exit 2
+
 # The short release pipeline must still lower generators and use release semantics.
 quick_result=$("$codon" run -release-quick - <<'EOF'
 def squares(n: int):

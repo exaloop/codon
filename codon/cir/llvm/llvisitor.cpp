@@ -201,7 +201,7 @@ void LLVMVisitor::registerGlobal(const Var *var) {
               llvm::Triple(M->getTargetTriple()).isWindowsMSVCEnvironment())
             storage->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
         }
-      } else if (options->debug &&
+      } else if (options->emitDebugInfo() &&
                  !(tls && llvm::Triple(M->getTargetTriple()).isOSWindows())) {
         // debug info
         // CodeView cannot describe LLVM's emulated TLS storage. Referring to the
@@ -239,7 +239,7 @@ llvm::Value *LLVMVisitor::getVar(const Var *var) {
         storage->setExternallyInitialized(true);
 
         // debug info
-        if (options->debug) {
+        if (options->emitDebugInfo()) {
           auto *srcInfo = getSrcInfo(var);
           auto *file = db.getFile(srcInfo->file);
           auto *scope = db.unit;
@@ -434,7 +434,7 @@ LLVMVisitor::takeModule(Module *module, const SrcInfo *src) {
 }
 
 void LLVMVisitor::setDebugInfoForNode(const Node *x) {
-  if (options->debug && x && func && func->getSubprogram()) {
+  if (options->emitDebugInfo() && x && func && func->getSubprogram()) {
     auto *srcInfo = getSrcInfo(x);
     B->SetCurrentDebugLocation(llvm::DILocation::get(
         *context, srcInfo->line, srcInfo->col, func->getSubprogram()));
@@ -884,7 +884,7 @@ void LLVMVisitor::writeToExecutable(const std::string &filename,
   // With -g, have lld emit a PDB so the runtime's dbghelp backtrace can symbolize
   // C-level frames (function names + file:line). The object file carries CodeView
   // debug info because of the "CodeView" module flag set in makeModule().
-  if (options->debug && !library) {
+  if (options->emitDebugInfo() && !library) {
     command.push_back("-g");
     command.push_back("-Wl,/debug");
     llvm::SmallString<128> pdbFile(filename);
@@ -905,7 +905,7 @@ void LLVMVisitor::writeToExecutable(const std::string &filename,
   }
 
 #if __APPLE__
-  if (options->debug) {
+  if (options->emitDebugInfo()) {
     CompileProfiler::StageScope dsymScope("dsymutil");
     TIME("llvm/dsymutil");
     executeCommand({"dsymutil", filename});
@@ -2501,7 +2501,7 @@ llvm::Function *LLVMVisitor::makeLLVMFunction(const Func *x, bool declarationOnl
         0, llvm::Attribute::get(*context, llvm::Attribute::StructRet, returnType));
   if (needsWinExportWrapper(x))
     f->addFnAttr("codon-c-export", getNameForFunction(x));
-  if (options->debug && !isExternal && !declarationOnly) {
+  if (options->emitDebugInfo() && !isExternal && !declarationOnly) {
     f->setSubprogram(getDISubprogramForFunc(x));
   }
   return f;
@@ -2633,11 +2633,11 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
     func = llvm::Function::Create(signature, llvm::GlobalValue::PrivateLinkage,
                                   getLLVMNameForFunction(x), M.get());
     func->addFnAttr(llvm::Attribute::AlwaysInline);
-    if (options->debug)
+    if (options->emitDebugInfo())
       func->setSubprogram(getDISubprogramForFunc(x));
     auto *entry = llvm::BasicBlock::Create(*context, "entry", func);
     llvm::IRBuilder<> builder(entry);
-    if (options->debug && func->getSubprogram()) {
+    if (options->emitDebugInfo() && func->getSubprogram()) {
       auto *src = getSrcInfo(x);
       builder.SetCurrentDebugLocation(
           llvm::DILocation::get(*context, src->line, src->col, func->getSubprogram()));
@@ -2706,7 +2706,7 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
   seqassertn(func, "function not linked in");
   func->setLinkage(llvm::GlobalValue::PrivateLinkage);
   func->addFnAttr(llvm::Attribute::AttrKind::AlwaysInline);
-  if (options->debug)
+  if (options->emitDebugInfo())
     func->setSubprogram(getDISubprogramForFunc(x));
 
   // set up debug info
@@ -2722,7 +2722,7 @@ void LLVMVisitor::visit(const LLVMFunc *x) {
         else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst))
           store->setAlignment(std::min(store->getAlign(), heapAlign));
       }
-      if (options->debug && !inst.getDebugLoc() && func->getSubprogram()) {
+      if (options->emitDebugInfo() && !inst.getDebugLoc() && func->getSubprogram()) {
         inst.setDebugLoc(llvm::DebugLoc(llvm::DILocation::get(
             *context, srcInfo->line, srcInfo->col, func->getSubprogram())));
       }
@@ -2782,7 +2782,7 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
     }
 
     // debug info
-    if (options->debug && storage) {
+    if (options->emitDebugInfo() && storage) {
       auto *srcInfo = getSrcInfo(var);
       auto *file = db.getFile(srcInfo->file);
       auto *scope = func->getSubprogram();
@@ -2808,7 +2808,7 @@ void LLVMVisitor::visit(const BodiedFunc *x) {
       insertVar(var, storage);
 
       // debug info
-      if (options->debug) {
+      if (options->emitDebugInfo()) {
         auto *srcInfo = getSrcInfo(var);
         auto *file = db.getFile(srcInfo->file);
         auto *scope = func->getSubprogram();
